@@ -23,6 +23,7 @@ SOURCE = Path(__file__).resolve().parent.parent
 WORKFLOWS = sorted((SOURCE / '.github' / 'workflows').glob('*.yml'))
 DEPENDABOT = SOURCE / '.github' / 'dependabot.yml'
 REQUIREMENTS = SOURCE / 'requirements.txt'
+DOCKERFILE = SOURCE / 'Dockerfile'
 
 TIMEZONE = 'Asia/Ho_Chi_Minh'
 # `uses: owner/repo@<40 hex> # tag`, the form Dependabot itself maintains.
@@ -91,3 +92,12 @@ def test_the_update_schedule_runs_on_our_clock():
     # The inherited file was written in German; a reader here should not have to
     # guess at the words that decide when a bot files a pull request.
     assert 'Abhängigkeiten' not in settings
+
+
+def test_dockerfile_excludes_unused_runtimes_and_predecessor_markers():
+    """The runtime image serves Python only; Node/Postgres and legacy names stay out."""
+    text = DOCKERFILE.read_text(encoding='utf-8')
+    lowered = text.lower()
+    for forbidden in ('nodejs', 'npm', 'postgresql-client', 'goclaw'):
+        assert forbidden not in lowered, (
+            f'Dockerfile must not reference {forbidden!r}')

@@ -37,6 +37,13 @@ def atomic_write_json(path, data, indent=2):
     """
     path = str(path)
     tmp = path + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f, indent=indent)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            fd = -1
+            json.dump(data, f, indent=indent)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     os.replace(tmp, path)

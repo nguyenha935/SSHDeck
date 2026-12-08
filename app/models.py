@@ -2,6 +2,7 @@ from flask import has_app_context
 from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
 from datetime import datetime, timezone
+import os
 import bcrypt
 from pathlib import Path
 
@@ -58,7 +59,8 @@ class User(db.Model, UserMixin):
         """Get user-specific data directory."""
         import config
         user_dir = config.DATA_DIR / 'users' / f"user_{self.id}"
-        user_dir.mkdir(parents=True, exist_ok=True)
+        user_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+        os.chmod(user_dir, 0o700)
         return user_dir
 
     def __repr__(self):
