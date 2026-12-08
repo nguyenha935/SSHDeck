@@ -163,10 +163,14 @@ def test_the_legitimate_sftp_surface_is_untouched():
     assert "channel.invoke_subsystem('sftp')" in handler, (
         'the SFTP transport itself was removed; Files needs it')
 
-    # 2) Browser <-> server upload and download.
-    for event in ('upload_file', 'download_file'):
-        assert event in events, f'browser<->server transfer lost {event}'
-    assert 'def upload_file_chunked(' in handler
+    # 2) Browser <-> server upload (HTTP streaming /api/upload) and download.
+    # Restated (class a): upload_file and upload_file_binary moved off Socket.IO
+    # onto streaming POST /api/upload so Engine.IO max_http_buffer_size stays
+    # bounded at 10 MB; download_file stays on Socket.IO.
+    assert 'upload_file' not in events
+    assert 'upload_file_binary' not in events
+    assert 'download_file' in events, 'browser<->server transfer lost download_file'
+    assert 'def upload_file_stream(' in handler
     assert 'def download_file_chunked(' in handler
 
     # 3) Dual-pane server-to-server over exec, never SFTP.

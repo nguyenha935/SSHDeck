@@ -174,6 +174,55 @@ def _handshake_evidence(flask_session):
     }
 
 
+import threading as _eio_threading
+
+_eio_auth_lock = _eio_threading.Lock()
+_authenticated_eio_sids = set()
+_sio_to_eio = {}
+
+
+def mark_authenticated_socket(sio_sid, eio_sid=None):
+    """Record an authenticated Socket.IO sid -> Engine.IO transport sid.
+
+    Rejects None/empty values so an unauthenticated polling POST without a
+    valid `?sid=` can never match the authenticated set.
+    """
+    if not isinstance(sio_sid, str) or not sio_sid:
+        return False
+    if eio_sid is None:
+        server = getattr(socketio, 'server', None)
+        manager = getattr(server, 'manager', None)
+        if manager is not None and hasattr(manager, 'eio_sid_from_sid'):
+            try:
+                eio_sid = manager.eio_sid_from_sid(sio_sid, '/')
+            except Exception:
+                eio_sid = None
+    if not isinstance(eio_sid, str) or not eio_sid:
+        return False
+    with _eio_auth_lock:
+        _sio_to_eio[sio_sid] = eio_sid
+        _authenticated_eio_sids.add(eio_sid)
+    return True
+
+
+def unmark_authenticated_socket(sio_sid):
+    """Deterministically revoke the Engine.IO sid owned by ``sio_sid``."""
+    if not isinstance(sio_sid, str) or not sio_sid:
+        return
+    with _eio_auth_lock:
+        eio_sid = _sio_to_eio.pop(sio_sid, None)
+        if eio_sid and eio_sid not in _sio_to_eio.values():
+            _authenticated_eio_sids.discard(eio_sid)
+
+
+def is_authenticated_eio_sid(eio_sid):
+    """Return True iff ``eio_sid`` is a non-empty authenticated Engine.IO sid."""
+    if not isinstance(eio_sid, str) or not eio_sid:
+        return False
+    with _eio_auth_lock:
+        return eio_sid in _authenticated_eio_sids
+
+
 @socketio.on('connect')
 def handle_connect():
     """Handle client connection - authenticate and restore sessions."""
@@ -212,6 +261,7 @@ def handle_connect():
     raw_bid = request.cookies.get(BROWSER_ID_COOKIE) or getattr(g, 'sshdeck_browser_id', None)
     browser_id = raw_bid if is_valid_browser_id(raw_bid) else None
     register_socket_session(user.id, socket_sid, user_agent, browser_id=browser_id)
+    mark_authenticated_socket(socket_sid)
 
     room = f'user_{user.id}'
     join_room(room)
@@ -241,6 +291,7 @@ def handle_disconnect(reason=None):
     any real failure here.
     """
     socket_sid = request.sid
+    unmark_authenticated_socket(socket_sid)
 
     # Every tmux client this socket held goes away with it: each view is
     # detached by tty and its channel closed, so a surviving device gets its
@@ -2155,56 +2206,6 @@ def handle_delete_key(data, current_user=None):
     except Exception as e:
         emit('error', {'error': 'Failed to delete key'})
 
-@socketio.on('upload_file')
-@socket_login_required
-def handle_upload_file(data, current_user=None):
-    """Handle file upload via SFTP."""
-    try:
-        session_id = data.get('session_id')
-        filename = data.get('filename')
-        file_data = data.get('file_data')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, filename, file_data, remote_path]):
-            emit('error', {'error': 'Missing required fields for file upload'})
-            return
-
-        max_size = config.MAX_UPLOAD_SIZE
-        estimated_size = len(file_data) * 0.75 if file_data else 0
-        if estimated_size > max_size:
-            max_mb = max_size // (1024 * 1024)
-            emit('error', {'error': f'File too large. Maximum size: {max_mb}MB'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session'})
-                return
-
-        file_bytes = base64.b64decode(file_data)
-
-        chunk_size = 65536
-        chunks = [file_bytes[i:i+chunk_size] for i in range(0, len(file_bytes), chunk_size)]
-
-        success, error = sftp_handler.upload_file_chunked(
-            session_id=session_id,
-            filename=filename,
-            chunks=chunks,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            emit('error', {'error': f'Upload failed: {error}'})
-        else:
-            log_file_upload(current_user.username, target_host='via-sftp', filename=filename,
-                          size=len(file_bytes), success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        emit('error', {'error': 'Upload failed'})
-
 @socketio.on('download_file')
 @socket_login_required
 def handle_download_file(data, current_user=None):
@@ -3012,44 +3013,6 @@ def verify_session_ownership(session_id, user_id):
         return str(ssh_session.user_id) == user_id_str
 
     return False
-
-@socketio.on('upload_file_binary')
-@socket_login_required
-def handle_upload_file_binary(data, current_user=None):
-    """Handle binary file upload (no base64 encoding)."""
-    try:
-        session_id = data.get('session_id')
-        filename = data.get('filename')
-        file_data = data.get('file_data')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, filename, file_data, remote_path]):
-            emit('error', {'error': 'Missing required fields for binary upload'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session/connection'})
-                return
-
-        success, error = binary_transfer.handle_binary_upload(
-            session_id=session_id,
-            filename=filename,
-            binary_data=file_data,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            emit('error', {'error': f'Upload failed: {error}'})
-        else:
-            log_file_upload(current_user.username, target_host='via-sftp', filename=filename,
-                          size=len(file_data), success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        emit('error', {'error': 'Upload failed'})
 
 @socketio.on('download_file_binary')
 @socket_login_required

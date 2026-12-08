@@ -274,15 +274,16 @@ def test_socket_quick_connect_sftp_crud_and_disconnects(
         created = wait_for_event(socket_client, 'directory_created')
         assert created['path'] == remote_dir
 
-        socket_client.emit('upload_file', {
+        import io as _io
+        upload_resp = socket_client.flask_test_client.post('/api/upload', data={
+            'file': (_io.BytesIO(payload), 'payload.bin'),
+            'file_size': str(len(payload)),
             'session_id': connection_id,
-            'filename': 'payload.bin',
-            'file_data': base64.b64encode(payload).decode('ascii'),
             'remote_path': remote_file,
+            'socket_sid': socket_client.eio_sid if hasattr(socket_client, 'eio_sid') else '',
         })
-        completed = wait_for_event(socket_client, 'file_complete')
-        assert completed['type'] == 'upload'
-        assert completed['remote_path'] == remote_file
+        assert upload_resp.status_code == 200, upload_resp.get_data(as_text=True)
+        assert upload_resp.get_json()['success'] is True
 
         socket_client.emit('list_directory', {
             'session_id': connection_id,

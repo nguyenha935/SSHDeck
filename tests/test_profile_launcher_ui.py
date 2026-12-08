@@ -269,7 +269,8 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v19: the [SFTP]/[FM] console lines are gone.
         # v20: the quick-connect captions mark the required fields.
         # v21: opening and closing the Files panel is chrome, not a resize.
-        "filename='js/sftp-file-manager.js'": '?v=21',
+        "filename='js/file-transfer.js'": '?v=3',
+        "filename='js/sftp-file-manager.js'": '?v=22',
         # New: the expanded Files browser; loads before sftp-file-manager.js,
         # which constructs it.
         # v2: the control that opened a menu closes it; Upload / Download in

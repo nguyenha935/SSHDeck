@@ -128,3 +128,262 @@ def test_an_upload_before_login_keeps_the_small_bound(app, client):
     app.config['WTF_CSRF_ENABLED'] = True
     response = upload(client, 5 * MB)
     assert response.status_code == 413
+
+
+def test_socketio_buffer_and_unauth_polling_caps_are_configured(app):
+    from app import socketio
+    assert config.SOCKETIO_MAX_HTTP_BUFFER_SIZE == max(
+        config.MAX_REQUEST_SIZE, config.MAX_EDITOR_FILE_SIZE * 2)
+    assert config.SOCKETIO_MAX_HTTP_BUFFER_SIZE == 10 * MB
+    assert config.SOCKETIO_UNAUTH_MAX_BODY == 64 * 1024
+    assert socketio.server.eio.max_http_buffer_size == config.SOCKETIO_MAX_HTTP_BUFFER_SIZE
+
+
+def test_wsgi_chain_places_proxyfix_outside_socket_polling_guard(monkeypatch):
+    from werkzeug.middleware.proxy_fix import ProxyFix
+    from app import create_app, SocketPollingSizeGuard
+
+    monkeypatch.setenv('TRUSTED_PROXIES', '1')
+    proxied_app = create_app()
+    assert isinstance(proxied_app.wsgi_app, ProxyFix)
+    assert isinstance(proxied_app.wsgi_app.app, SocketPollingSizeGuard)
+
+
+def test_unauthenticated_socketio_polling_over_64kb_is_refused_unread(app, client):
+    response, body = post_body(
+        client, '/socket.io/?EIO=4&transport=polling', 128 * 1024, 'text/plain')
+    assert response.status_code == 413
+    assert body.read_bytes == 0
+
+    # Empty or bogus sid also cannot bypass the guard.
+    for qs in ('?EIO=4&transport=polling&sid=', '?EIO=4&transport=polling&sid=bogus-sid'):
+        resp, b2 = post_body(client, f'/socket.io/{qs}', 128 * 1024, 'text/plain')
+        assert resp.status_code == 413
+        assert b2.read_bytes == 0
+
+
+def test_unauthenticated_chunked_socketio_polling_aborts_at_64kb_plus_one(app):
+    from app import SocketPollingSizeGuard
+
+    class ChunkedBody(io.RawIOBase):
+        def __init__(self, size):
+            self.left = size
+            self.read_bytes = 0
+
+        def readable(self):
+            return True
+
+        def readinto(self, buf):
+            n = min(len(buf), self.left, 8192)
+            buf[:n] = b'a' * n
+            self.left -= n
+            self.read_bytes += n
+            return n
+
+    def inner(environ, start_response):
+        stream = environ['wsgi.input']
+        while stream.read(16384):
+            pass
+        start_response('200 OK', [('Content-Type', 'text/plain')])
+        return [b'ok']
+
+    guard = SocketPollingSizeGuard(inner, max_unauth_bytes=64 * 1024)
+    body = ChunkedBody(256 * 1024)
+    statuses = []
+    guard({
+        'REQUEST_METHOD': 'POST',
+        'PATH_INFO': '/socket.io/',
+        'QUERY_STRING': 'EIO=4&transport=polling',
+        'wsgi.input': body,
+    }, lambda status, _hdrs: statuses.append(status))
+    assert statuses == ['413 Payload Too Large']
+    assert body.read_bytes <= 64 * 1024 + 1
+
+
+def test_authenticated_eio_sid_passes_guard_and_revokes_on_disconnect(app):
+    from app import SocketPollingSizeGuard
+    import app.socket_events as se
+
+    # None / empty can never be inserted into the authenticated set.
+    assert se.mark_authenticated_socket(None, None) is False
+    assert se.mark_authenticated_socket('sio-x', None) is False
+    assert se.mark_authenticated_socket('sio-x', '') is False
+    assert se.is_authenticated_eio_sid(None) is False
+    assert se.is_authenticated_eio_sid('') is False
+
+    seen = []
+    def inner(environ, start_response):
+        seen.append(environ.get('CONTENT_LENGTH'))
+        start_response('200 OK', [('Content-Type', 'text/plain')])
+        return [b'ok']
+
+    guard = SocketPollingSizeGuard(inner, max_unauth_bytes=64 * 1024)
+    assert se.mark_authenticated_socket('sio-auth-1', 'eio-auth-1') is True
+    try:
+        statuses = []
+        guard({
+            'REQUEST_METHOD': 'POST',
+            'PATH_INFO': '/socket.io/',
+            'QUERY_STRING': 'EIO=4&transport=polling&sid=eio-auth-1',
+            'CONTENT_LENGTH': str(2 * MB),
+            'wsgi.input': Body(2 * MB),
+        }, lambda status, _hdrs: statuses.append(status))
+        assert statuses == ['200 OK']
+        assert seen == [str(2 * MB)]
+    finally:
+        se.unmark_authenticated_socket('sio-auth-1')
+
+    # After disconnect/unmark, the same eio_sid is rejected unread again.
+    assert se.is_authenticated_eio_sid('eio-auth-1') is False
+    statuses2 = []
+    b_after = Body(2 * MB)
+    guard({
+        'REQUEST_METHOD': 'POST',
+        'PATH_INFO': '/socket.io/',
+        'QUERY_STRING': 'EIO=4&transport=polling&sid=eio-auth-1',
+        'CONTENT_LENGTH': str(2 * MB),
+        'wsgi.input': b_after,
+    }, lambda status, _hdrs: statuses2.append(status))
+    assert statuses2 == ['413 Payload Too Large']
+    assert b_after.read_bytes == 0
+
+
+def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed_in, monkeypatch):
+    from contextlib import contextmanager
+    from app import sftp_handler
+    from app.models import db, SSHSession, User
+
+    with app.app_context():
+        u = User.query.filter_by(username='sizeuser').first()
+        db.session.add(SSHSession(session_id='s-zero', user_id=u.id, host='h',
+                                  port=22, username='root', connected=True))
+        db.session.commit()
+
+    written = {}
+    class FakeRF:
+        def __init__(self, path):
+            self.path = path
+            written[path] = bytearray()
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def write(self, data): written[self.path].extend(data)
+    class FakeSFTP:
+        def file(self, path, mode): return FakeRF(path)
+
+    @contextmanager
+    def fake_sess(_sid):
+        yield FakeSFTP(), 'session'
+
+    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+
+    # 0-byte upload succeeds cleanly without ZeroDivisionError.
+    resp = signed_in.post('/api/upload', data={
+        'file': (io.BytesIO(b''), 'empty.txt'),
+        'file_size': '0',
+        'session_id': 's-zero',
+        'remote_path': '/tmp/empty.txt',
+    })
+    assert resp.status_code == 200
+    assert resp.get_json() == {'success': True, 'filename': 'empty.txt'}
+    assert written['/tmp/empty.txt'] == bytearray(b'')
+
+    # Stream hard cap aborts oversized stream cleanly.
+    ok, err = sftp_handler.upload_file_stream(
+        's-zero', 'big.bin', io.BytesIO(b'z' * 2048), '/tmp/big.bin',
+        total_size=1024, max_bytes=1024)
+    assert ok is False and 'File too large' in err
+
+    # Internal SFTP error details are filtered to safe JSON messages.
+    monkeypatch.setattr(sftp_handler, 'upload_file_stream',
+                        lambda **kw: (False, 'Traceback /secret/internal/path boom'))
+    resp_err = signed_in.post('/api/upload', data={
+        'file': (io.BytesIO(b'hi'), 'a.txt'),
+        'file_size': '2',
+        'session_id': 's-zero',
+        'remote_path': '/tmp/a.txt',
+    })
+    assert resp_err.status_code == 500
+    assert resp_err.get_json() == {'error': 'Upload failed'}
+
+
+def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_file(
+        app, signed_in, monkeypatch):
+    """QA-PR3-1: a spoofed small file_size or omitted file_size on a seekable
+    FileStorage larger than MAX_UPLOAD_SIZE must return HTTP 413 BEFORE opening
+    sftp.file (never truncating/corrupting an existing remote file)."""
+    from contextlib import contextmanager
+    import config
+    from app import sftp_handler
+    from app.models import db, SSHSession, User
+
+    with app.app_context():
+        u = User.query.filter_by(username='sizeuser').first()
+        db.session.add(SSHSession(session_id='s-spoof', user_id=u.id, host='h',
+                                  port=22, username='root', connected=True))
+        db.session.commit()
+
+    monkeypatch.setattr(config, 'MAX_UPLOAD_SIZE', 1024)
+
+    written = {}
+
+    class FakeRF:
+        def __init__(self, path):
+            self.path = path
+            written[path] = bytearray()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+        def write(self, data):
+            written[self.path].extend(data)
+
+    class FakeSFTP:
+        def file(self, path, mode):
+            return FakeRF(path)
+
+    @contextmanager
+    def fake_sess(_sid):
+        yield FakeSFTP(), 'session'
+
+    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+
+    from flask import request as flask_request
+
+    # (0) Werkzeug RequestEntityTooLarge inside api_upload must return 413 (never 500).
+    resp_werkzeug = signed_in.post('/api/upload', data={
+        'file': (io.BytesIO(b'w' * 2048), 'werkzeug.bin'),
+        'file_size': '10',
+        'session_id': 's-spoof',
+        'remote_path': '/tmp/existing-target.bin',
+    })
+    assert resp_werkzeug.status_code == 413
+    assert written == {}
+
+    def _widen_request_cap():
+        flask_request.max_content_length = 16384
+
+    app.before_request_funcs.setdefault(None, []).append(_widen_request_cap)
+    try:
+        # (a) Spoofed small file_size='10' with 2048-byte seekable stream
+        resp_spoof = signed_in.post('/api/upload', data={
+            'file': (io.BytesIO(b'x' * 2048), 'spoof.bin'),
+            'file_size': '10',
+            'session_id': 's-spoof',
+            'remote_path': '/tmp/existing-target.bin',
+        })
+        assert resp_spoof.status_code == 413
+        assert written == {}
+
+        # (b) Omitted file_size with 2048-byte seekable stream
+        resp_omit = signed_in.post('/api/upload', data={
+            'file': (io.BytesIO(b'y' * 2048), 'omit.bin'),
+            'session_id': 's-spoof',
+            'remote_path': '/tmp/existing-target.bin',
+        })
+        assert resp_omit.status_code == 413
+        assert written == {}
+    finally:
+        app.before_request_funcs[None].remove(_widen_request_cap)

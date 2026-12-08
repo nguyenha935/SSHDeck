@@ -285,7 +285,8 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # sftp-file-manager.js 19 -> 20: the quick-connect captions mark the
     # required fields.
     # 20 -> 21: opening and closing the Files panel is chrome, not a resize.
-    assert "filename='js/sftp-file-manager.js') }}?v=21" in idx
+    assert "filename='js/file-transfer.js') }}?v=3" in idx
+    assert "filename='js/sftp-file-manager.js') }}?v=22" in idx
     # app.js v69 -> v70 (S35 A, owner's composer/erase requirement): after the
     # empty-composer erase spends its last DEL, the draft is released from the
     # taint applyTerminalTruth set when it installed the shell's line. Measured on
@@ -419,7 +420,8 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # v109 resends stretches of the line when keys arrive in a burst.
     assert "filename='js/terminal-manager.js') }}?v=112" in idx
     assert "\"filename='css/style.css'\": '?v=77'," in tp
-    assert "\"filename='js/sftp-file-manager.js'\": '?v=21'," in tp
+    assert "\"filename='js/file-transfer.js'\": '?v=3'," in tp
+    assert "\"filename='js/sftp-file-manager.js'\": '?v=22'," in tp
     assert "\"filename='js/app.js'\": '?v=112'," in tp
     # session-manager v51 -> v52 (S35 P5): restore-driven pane eviction stopped
     # (displaceOccupant:false) and the remembered session selection is applied on

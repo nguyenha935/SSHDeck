@@ -3,6 +3,7 @@ from flask import (Flask, g, render_template, request, redirect, url_for, flash,
 from flask_socketio import SocketIO
 from flask_login import login_user, logout_user, login_required, current_user
 from flask_wtf.csrf import CSRFProtect, generate_csrf
+from werkzeug.exceptions import HTTPException
 from werkzeug.middleware.proxy_fix import ProxyFix
 from engineio import payload as engineio_payload
 import config
@@ -13,8 +14,10 @@ from .models import db
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
                    check_rate_limit, password_exceeds_bcrypt_limit,
                    BROWSER_ID_COOKIE, BROWSER_ID_MAX_AGE, is_valid_browser_id)
+from urllib.parse import parse_qs
 from .audit_logger import (log_rate_limit_exceeded, log_info, log_warning, log_error,
-                              log_login_attempt, log_logout, log_registration, log_password_change)
+                              log_login_attempt, log_logout, log_registration, log_password_change,
+                              log_file_upload)
 from .user_settings import VALID_THEMES, get_user_settings
 from . import app_settings
 from .app_settings import is_registration_enabled
@@ -24,6 +27,130 @@ from .version import REQUIRED_NOTICE, notice_payload
 
 socketio = SocketIO()
 csrf = CSRFProtect()
+
+
+class _UnauthPollingPayloadTooLarge(Exception):
+    """Raised when an unauthenticated /socket.io/ polling stream exceeds its cap."""
+
+
+class _BoundedWsgiInput:
+    """WSGI input wrapper enforcing a hard byte cap on unauthenticated streams."""
+
+    def __init__(self, stream, max_bytes):
+        self._stream = stream
+        self._max_bytes = int(max_bytes)
+        self._read = 0
+
+    def _consume(self, data):
+        self._read += len(data)
+        if self._read > self._max_bytes:
+            raise _UnauthPollingPayloadTooLarge()
+        return data
+
+    def read(self, size=-1):
+        remaining = self._max_bytes - self._read + 1
+        if size is None or size < 0 or size > remaining:
+            to_read = remaining
+        else:
+            to_read = size
+        return self._consume(self._stream.read(to_read))
+
+    def readline(self, size=-1):
+        remaining = self._max_bytes - self._read + 1
+        if size is None or size < 0 or size > remaining:
+            to_read = remaining
+        else:
+            to_read = size
+        return self._consume(self._stream.readline(to_read))
+
+    def readlines(self, hint=-1):
+        lines = []
+        while True:
+            line = self.readline()
+            if not line:
+                break
+            lines.append(line)
+        return lines
+
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        line = self.readline()
+        if not line:
+            raise StopIteration
+        return line
+
+
+class SocketPollingSizeGuard:
+    """WSGI guard placed outside _SocketIOMiddleware and inside outer ProxyFix.
+
+    Rejects unauthenticated POST /socket.io/ polling requests above
+    ``max_unauth_bytes`` (default 64 KiB) with HTTP 413 without reading the
+    body when Content-Length exceeds the cap, and aborts chunked/dishonest
+    streams at byte ``max_unauth_bytes + 1``.
+    """
+
+    def __init__(self, wsgi_app, max_unauth_bytes=65536, url_prefix=''):
+        self.wsgi_app = wsgi_app
+        self.max_unauth_bytes = int(max_unauth_bytes)
+        prefix = (url_prefix or '').rstrip('/')
+        self._targets = {'/socket.io'}
+        if prefix:
+            self._targets.add(f'{prefix}/socket.io')
+
+    @staticmethod
+    def _reject_413(start_response):
+        body = b'{"error":"Payload too large"}'
+        start_response('413 Payload Too Large', [
+            ('Content-Type', 'application/json'),
+            ('Content-Length', str(len(body))),
+        ])
+        return [body]
+
+    def __call__(self, environ, start_response):
+        method = (environ.get('REQUEST_METHOD') or '').upper()
+        path = (environ.get('PATH_INFO') or '').rstrip('/')
+        if method == 'POST' and path in self._targets:
+            from .socket_events import is_authenticated_eio_sid
+            qs = parse_qs(environ.get('QUERY_STRING') or '', keep_blank_values=False)
+            sids = qs.get('sid') or []
+            eio_sid = sids[0] if len(sids) == 1 else None
+            if not is_authenticated_eio_sid(eio_sid):
+                raw_cl = (environ.get('CONTENT_LENGTH') or '').strip()
+                if raw_cl:
+                    try:
+                        cl = int(raw_cl)
+                    except ValueError:
+                        return self._reject_413(start_response)
+                    if cl < 0 or cl > self.max_unauth_bytes:
+                        return self._reject_413(start_response)
+                stream = environ.get('wsgi.input')
+                if stream is not None:
+                    environ = dict(environ)
+                    environ['wsgi.input'] = _BoundedWsgiInput(
+                        stream, self.max_unauth_bytes)
+                try:
+                    return self.wsgi_app(environ, start_response)
+                except _UnauthPollingPayloadTooLarge:
+                    return self._reject_413(start_response)
+        return self.wsgi_app(environ, start_response)
+
+
+def _safe_upload_error(error):
+    """Filter SFTP upload errors so internal paths/tracebacks never leak."""
+    text = str(error or '').strip()
+    lower = text.lower()
+    if 'invalid remote path' in lower:
+        return 'Invalid remote path', 400
+    if 'file too large' in lower:
+        max_mb = config.MAX_UPLOAD_SIZE // (1024 * 1024)
+        return f'File too large. Maximum: {max_mb}MB', 413
+    if 'permission denied' in lower:
+        return 'Permission denied', 403
+    if 'not found' in lower or 'no such file' in lower:
+        return 'Remote directory not found', 400
+    return 'Upload failed', 500
 
 def get_client_ip():
     """
@@ -86,15 +213,6 @@ def create_app():
         }
 
     trusted_proxies = int(os.environ.get('TRUSTED_PROXIES', '0'))
-    if trusted_proxies > 0:
-        app.wsgi_app = ProxyFix(
-            app.wsgi_app,
-            x_for=trusted_proxies,
-            x_proto=trusted_proxies,
-            x_host=trusted_proxies,
-            x_prefix=trusted_proxies
-        )
-        log_info("ProxyFix enabled")
 
     if not config.DEBUG:
         if not os.environ.get('SECRET_KEY'):
@@ -196,10 +314,27 @@ def create_app():
         async_mode=config.SOCKETIO_ASYNC_MODE,
         ping_timeout=config.SOCKETIO_PING_TIMEOUT,
         ping_interval=config.SOCKETIO_PING_INTERVAL,
-        max_http_buffer_size=110 * 1024 * 1024,
+        max_http_buffer_size=config.SOCKETIO_MAX_HTTP_BUFFER_SIZE,
         logger=False,
         engineio_logger=False
     )
+
+    # WSGI chain (inner -> outer):
+    # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard -> outer ProxyFix.
+    app.wsgi_app = SocketPollingSizeGuard(
+        app.wsgi_app,
+        max_unauth_bytes=config.SOCKETIO_UNAUTH_MAX_BODY,
+        url_prefix=url_prefix,
+    )
+    if trusted_proxies > 0:
+        app.wsgi_app = ProxyFix(
+            app.wsgi_app,
+            x_for=trusted_proxies,
+            x_proto=trusted_proxies,
+            x_host=trusted_proxies,
+            x_prefix=trusted_proxies,
+        )
+        log_info("ProxyFix enabled")
 
     @app.after_request
     def add_security_headers(response):
@@ -839,52 +974,86 @@ def create_app():
     @app.route('/api/upload', methods=['POST'])
     @login_required
     def api_upload():
-        """HTTP file upload endpoint for SFTP."""
+        """HTTP streaming file upload endpoint for SFTP."""
         try:
             file = request.files.get('file')
             session_id = request.form.get('session_id')
             remote_path = request.form.get('remote_path')
 
-            if not all([file, session_id, remote_path]):
+            if file is None or not file.filename or not session_id or not remote_path:
                 return jsonify({'error': 'Missing required fields'}), 400
 
+            max_mb = config.MAX_UPLOAD_SIZE // (1024 * 1024)
+            raw_size = (request.form.get('file_size') or '').strip()
+            total_size = 0
+            if raw_size:
+                try:
+                    total_size = int(raw_size)
+                except ValueError:
+                    return jsonify({'error': 'Invalid file_size'}), 400
+                if total_size < 0:
+                    return jsonify({'error': 'Invalid file_size'}), 400
+                if total_size > config.MAX_UPLOAD_SIZE:
+                    return jsonify({'error': f'File too large. Maximum: {max_mb}MB'}), 413
+
+            try:
+                if file.stream.seekable():
+                    pos = file.stream.tell()
+                    file.stream.seek(0, os.SEEK_END)
+                    actual_size = file.stream.tell()
+                    file.stream.seek(pos)
+                    total_size = actual_size
+            except Exception:
+                pass
+
+            if total_size > config.MAX_UPLOAD_SIZE:
+                return jsonify({'error': f'File too large. Maximum: {max_mb}MB'}), 413
 
             from .socket_events import verify_session_ownership
+            from .models import SocketSession
             from . import connection_pool
             if not verify_session_ownership(session_id, current_user.id):
                 conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
                 if not conn_info or conn_info['user_id'] != str(current_user.id):
                     return jsonify({'error': 'Unauthorized'}), 403
 
-            # Read incrementally instead of file.read into one buffer plus a
-            # second full copy. The size is bounded before this view runs: the
-            # body cannot pass MAX_UPLOAD_SIZE (raise_the_upload_limit), with
-            # or without an honest Content-Length.
-            chunk_size = config.CHUNK_SIZE
-            chunks = []
-            while True:
-                chunk = file.read(chunk_size)
-                if not chunk:
-                    break
-                chunks.append(chunk)
+            requested_sid = (request.form.get('socket_sid') or '').strip()[:128]
+            to_sid = None
+            if requested_sid:
+                owned_sock = SocketSession.query.filter_by(
+                    socket_sid=requested_sid, user_id=current_user.id
+                ).first()
+                if owned_sock is not None:
+                    to_sid = requested_sid
 
-            success, error = sftp_handler.upload_file_chunked(
+            success, error = sftp_handler.upload_file_stream(
                 session_id=session_id,
                 filename=file.filename,
-                chunks=chunks,
+                stream=file.stream,
                 remote_path=remote_path,
-                socketio_instance=None
+                total_size=total_size,
+                max_bytes=config.MAX_UPLOAD_SIZE,
+                socketio_instance=socketio if to_sid else None,
+                to_sid=to_sid,
             )
 
             if error:
-                log_error("Upload failed in SFTP handler", error=str(error), user=current_user.username, path=remote_path)
-                return jsonify({'error': 'Upload failed'}), 500
+                log_error("Upload failed in SFTP handler", error=str(error),
+                          user=current_user.username, path=remote_path)
+                safe_msg, status = _safe_upload_error(error)
+                return jsonify({'error': safe_msg}), status
 
-            log_info(f"File uploaded via HTTP: {file.filename}", user=current_user.username, path=remote_path)
+            log_file_upload(current_user.username, target_host='via-sftp',
+                            filename=file.filename, size=total_size,
+                            success=True, ip_address=get_client_ip())
+            log_info(f"File uploaded via HTTP: {file.filename}",
+                     user=current_user.username, path=remote_path)
             return jsonify({'success': True, 'filename': file.filename}), 200
 
+        except HTTPException:
+            raise
         except Exception as e:
-            log_error(f"Upload failed", error=str(e))
+            log_error("Upload failed", error=str(e))
             return jsonify({'error': 'Upload failed'}), 500
 
     return app

@@ -2642,58 +2642,152 @@ class SFTPFileManager {
         e.target.value = '';
     }
 
+    _enqueueUpload(sessionId, taskFn) {
+        this._uploadQueues = this._uploadQueues || new Map();
+        const key = String(sessionId || 'default');
+        const prev = this._uploadQueues.get(key) || Promise.resolve();
+        const next = prev.then(() => taskFn(), () => taskFn());
+        const tail = next.then(() => {
+            if (this._uploadQueues.get(key) === tail) {
+                this._uploadQueues.delete(key);
+            }
+        }, () => {
+            if (this._uploadQueues.get(key) === tail) {
+                this._uploadQueues.delete(key);
+            }
+        });
+        this._uploadQueues.set(key, tail);
+        return next;
+    }
+
+    _mkdirRemoteAwait(sessionId, remotePath, timeoutMs = 15000) {
+        return new Promise((resolve, reject) => {
+            if (!this.socket) {
+                reject(new Error('Not connected'));
+                return;
+            }
+            const requestId = `mkdir-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+            let settled = false;
+            const cleanup = () => {
+                clearTimeout(timer);
+                this.socket.off?.('fm_result', onResult);
+            };
+            const onResult = (data) => {
+                if (!data || data.request_id !== requestId) return;
+                if (settled) return;
+                settled = true;
+                cleanup();
+                const first = Array.isArray(data.results) ? data.results[0] : null;
+                if (first && first.ok) {
+                    resolve(first);
+                } else {
+                    const err = (first && first.error) || 'Failed to create directory';
+                    // Existing directory on remote is safe for recursive folder upload.
+                    if (/exists/i.test(String(err))) {
+                        resolve(first || { path: remotePath, ok: true });
+                    } else {
+                        reject(new Error(err));
+                    }
+                }
+            };
+            const timer = setTimeout(() => {
+                if (settled) return;
+                settled = true;
+                cleanup();
+                reject(new Error('Directory creation timed out'));
+            }, timeoutMs);
+            this.socket.on?.('fm_result', onResult);
+            this.socket.emit('create_directory', {
+                session_id: sessionId,
+                remote_path: remotePath,
+                request_id: requestId,
+            });
+        });
+    }
+
+    _postFileUpload(file, fullRemotePath, sessionId, options = {}) {
+        const {
+            pane = null,
+            refreshOnDone = false,
+            notify = false,
+            isBatchUpload = false,
+        } = options;
+        const self = this;
+        return this._enqueueUpload(sessionId, async () => {
+            const transferId = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+            if (!isBatchUpload) {
+                self.queueTransfer({
+                    id: transferId,
+                    type: 'upload',
+                    filename: file.name,
+                    size: file.size ?? 0,
+                    source: 'local',
+                    destination: fullRemotePath,
+                });
+            }
+
+            const formData = new FormData();
+            formData.append('file', file);
+            formData.append('file_size', String(file.size ?? 0));
+            formData.append('session_id', sessionId);
+            formData.append('remote_path', fullRemotePath);
+            if (self.socket && self.socket.id) {
+                formData.append('socket_sid', self.socket.id);
+            }
+
+            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+                || document.querySelector('input[name="csrf_token"]')?.value;
+            const headers = {};
+            if (csrfToken) {
+                headers['X-CSRFToken'] = csrfToken;
+            }
+
+            try {
+                const response = await fetch((window.APP_ROOT || '') + '/api/upload', {
+                    method: 'POST',
+                    body: formData,
+                    headers: headers,
+                    credentials: 'same-origin',
+                });
+                let data = null;
+                try {
+                    data = await response.json();
+                } catch (_e) {
+                    data = null;
+                }
+                if (response.ok && data && data.success) {
+                    if (!isBatchUpload) self.completeTransferById(transferId);
+                    if (refreshOnDone && pane) self.refreshPane(pane);
+                    if (notify) {
+                        self.showNotification(
+                            `${file.name} ${self.t('fm.uploaded', 'uploaded')}`, 'success');
+                    }
+                    return true;
+                }
+                const errMsg = (data && data.error) || `Upload failed (${response.status})`;
+                if (!isBatchUpload) self.failTransferById(transferId, errMsg);
+                self.showNotification(
+                    `${self.t('fm.uploadError', 'Upload error')}: ${errMsg}`, 'error');
+                return false;
+            } catch (err) {
+                if (!isBatchUpload) self.failTransferById(transferId, err.message);
+                self.showNotification(
+                    `${self.t('fm.uploadError', 'Upload error')}: ${err.message}`, 'error');
+                return false;
+            }
+        });
+    }
+
     // `pane` is the surface that started the upload, which is the one to
     // refresh when it lands -- activePane may have moved on by then.
     uploadFileToBrowser(file, remotePath, sessionId, pane = this.activePane) {
-        const self = this;
-
         const fullRemotePath = remotePath.endsWith('/')
             ? remotePath + file.name
             : remotePath + '/' + file.name;
-
-        const transferId = `upload-${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;
-        self.queueTransfer({
-            id: transferId,
-            type: 'upload',
-            filename: file.name,
-            size: file.size,
-            source: 'local',
-            destination: remotePath
-        });
-
-        const formData = new FormData();
-        formData.append('file', file);
-        formData.append('session_id', sessionId);
-        formData.append('remote_path', fullRemotePath);
-
-        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
-            || document.querySelector('input[name="csrf_token"]')?.value;
-        const headers = {};
-        if (csrfToken) {
-            headers['X-CSRFToken'] = csrfToken;
-        }
-
-        fetch((window.APP_ROOT || '') + '/api/upload', {
-            method: 'POST',
-            body: formData,
-            headers: headers,
-            credentials: 'same-origin'
-        })
-        .then(response => response.json().then(data => ({ status: response.status, data })))
-        .then(({ status, data }) => {
-            if (status === 200 && data.success) {
-                self.completeTransferById(transferId);
-                self.refreshPane(pane);
-                self.showNotification(`${file.name} ${self.t('fm.uploaded', 'uploaded')}`, 'success');
-            } else {
-                self.failTransferById(transferId, data.error || 'Upload failed');
-                self.showNotification(`${self.t('fm.uploadError', 'Upload error')}: ${data.error || self.t('fm.unknown', 'Unknown')}`, 'error');
-            }
-        })
-        .catch(err => {
-            console.error('[FM] Upload error:', err);
-            self.failTransferById(transferId, err.message);
-            self.showNotification(`${self.t('fm.uploadError', 'Upload error')}: ${err.message}`, 'error');
+        return this._postFileUpload(file, fullRemotePath, sessionId, {
+            pane,
+            refreshOnDone: true,
+            notify: true,
         });
     }
 
@@ -2925,19 +3019,10 @@ class SFTPFileManager {
             await this.uploadBrowserFolderToSSH(item.handle, targetPath, sessionId);
         } else {
             try {
-                const data = await this.browserFS.readFile(item.handle);
-                this.socket.emit('upload_file_binary', {
-                    session_id: sessionId,
-                    filename: item.name,
-                    file_data: data,
-                    remote_path: targetPath
-                });
-                this.queueTransfer({
-                    type: 'upload',
-                    filename: item.name,
-                    targetPath: targetPath,
-                    size: data.byteLength
-                });
+                const file = item.handle?.getFile
+                    ? await item.handle.getFile()
+                    : new File([await this.browserFS.readFile(item.handle)], item.name);
+                await this._postFileUpload(file, targetPath, sessionId);
             } catch (e) {
                 this.showNotification(`${this.t('fm.failedToRead', 'Failed to read')} ${item.name}: ${e.message}`, 'error');
             }
@@ -2945,8 +3030,7 @@ class SFTPFileManager {
     }
 
     async uploadBrowserFolderToSSH(dirHandle, remotePath, sessionId) {
-        this.socket.emit('create_directory', { session_id: sessionId, remote_path: remotePath });
-        await new Promise(r => setTimeout(r, 100));
+        await this._mkdirRemoteAwait(sessionId, remotePath);
 
         for await (const entry of dirHandle.values()) {
             const entryPath = remotePath + '/' + entry.name;
@@ -2956,21 +3040,9 @@ class SFTPFileManager {
             } else {
                 try {
                     const file = await entry.getFile();
-                    const data = await file.arrayBuffer();
-                    this.socket.emit('upload_file_binary', {
-                        session_id: sessionId,
-                        filename: entry.name,
-                        file_data: data,
-                        remote_path: entryPath
-                    });
-                    this.queueTransfer({
-                        type: 'upload',
-                        filename: entry.name,
-                        targetPath: entryPath,
-                        size: data.byteLength
-                    });
+                    await this._postFileUpload(file, entryPath, sessionId);
                 } catch (e) {
-                    console.error('Failed to upload:', entry.name, e);
+                    this.showNotification(`${this.t('fm.uploadError', 'Upload error')}: ${entry.name}`, 'error');
                 }
             }
         }
@@ -3381,69 +3453,36 @@ class SFTPFileManager {
 
     uploadSingleFileToSSH(file, basePath, sessionId, isBatchUpload = false) {
         const remotePath = this.joinPath(basePath, file.name);
-
-        const reader = new FileReader();
-        reader.onload = () => {
-            this.socket.emit('upload_file_binary', {
-                session_id: sessionId,
-                filename: file.name,
-                file_data: reader.result,
-                remote_path: remotePath
-            });
-
-            if (!isBatchUpload) {
-                this.queueTransfer({
-                    type: 'upload',
-                    filename: file.name,
-                    targetPath: remotePath,
-                    size: file.size
-                });
-            }
-        };
-        reader.readAsArrayBuffer(file);
+        return this._postFileUpload(file, remotePath, sessionId, { isBatchUpload });
     }
 
     async uploadDirectoryToSSH(directoryEntry, basePath, sessionId, isBatchUpload = false) {
         const dirPath = this.joinPath(basePath, directoryEntry.name);
-
-        this.socket.emit('create_directory', {
-            session_id: sessionId,
-            remote_path: dirPath
-        });
+        await this._mkdirRemoteAwait(sessionId, dirPath);
 
         const reader = directoryEntry.createReader();
         const entries = await new Promise((resolve, reject) => {
             reader.readEntries(resolve, reject);
         });
 
-        const promises = [];
         for (const entry of entries) {
             if (entry.isFile) {
-                entry.file(file => {
-                    this.uploadSingleFileToSSH(file, dirPath, sessionId, isBatchUpload);
-                });
+                const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
+                await this.uploadSingleFileToSSH(file, dirPath, sessionId, isBatchUpload);
             } else if (entry.isDirectory) {
-                promises.push(this.uploadDirectoryToSSH(entry, dirPath, sessionId, isBatchUpload));
+                await this.uploadDirectoryToSSH(entry, dirPath, sessionId, isBatchUpload);
             }
         }
-
-        await Promise.all(promises);
     }
 
     async uploadDesktopFilesToSSH(files, targetPane) {
         const sessionId = targetPane.sessionId || targetPane.connectionId;
 
         for (const file of files) {
-            this.uploadSingleFileToSSH(file, targetPane.path, sessionId);
+            await this.uploadSingleFileToSSH(file, targetPane.path, sessionId);
         }
 
-        if (this.uploadRefreshTimer) {
-            clearTimeout(this.uploadRefreshTimer);
-        }
-        this.uploadRefreshTimer = setTimeout(() => {
-            this.refreshPane(this.getPaneForSession(sessionId));
-            this.uploadRefreshTimer = null;
-        }, 2000);
+        this.refreshPane(this.getPaneForSession(sessionId));
     }
 
     getPaneForSession(sessionId) {

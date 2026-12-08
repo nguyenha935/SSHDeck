@@ -59,6 +59,10 @@ def revoke_user_access(user_id, socketio_instance=None):
     if socketio_instance is None:
         from . import socketio as socketio_instance
 
+    from . import socket_events as _socket_events
+    for socket_sid in socket_sids:
+        _socket_events.unmark_authenticated_socket(socket_sid)
+
     server = getattr(socketio_instance, 'server', None)
     if server is not None:
         for socket_sid in socket_sids:
@@ -218,8 +222,10 @@ def logout_browser_session(user_id, browser_id=None, socket_sid=None,
     if socketio_instance is None:
         from . import socketio as socketio_instance
 
+    from . import socket_events as _socket_events
     server = getattr(socketio_instance, 'server', None)
     for sid in target_sids:
+        _socket_events.unmark_authenticated_socket(sid)
         try:
             ssh_manager.close_views_for_socket(sid, socketio_instance=socketio_instance)
             ssh_manager.forget_input_turns(sid)
