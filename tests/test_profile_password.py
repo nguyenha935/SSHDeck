@@ -239,3 +239,183 @@ def test_offer_says_whether_the_password_is_saved(app, monkeypatch):
         socket_events._offer_persistent_session(row(auth_type='key'), 'room')
     assert [offer['saved_password'] for offer in offers] == [True, False, False]
     assert all(SECRET not in json.dumps(offer) for offer in offers)
+
+
+def test_changing_endpoint_with_blank_password_drops_saved_password(app, monkeypatch):
+    from app import profile_manager
+
+    user_id, sid = create_socket_user(app, 'pw_retarget')
+    profile, _ = save(app, monkeypatch, sid, profile_payload(password=SECRET))
+    pid = profile['id']
+
+    for change in ({'host': 'other.example.com'}, {'port': 2222}, {'username': 'root'}):
+        save(app, monkeypatch, sid, profile_payload(id=pid, password=SECRET))
+        updated, _ = save(app, monkeypatch, sid, profile_payload(id=pid, **change))
+        assert updated['has_password'] is False, change
+        assert 'password_enc' not in stored_profiles(app, user_id), change
+        with app.app_context():
+            assert profile_manager.saved_password(
+                user_id,
+                change.get('host', 'example.com'),
+                change.get('port', 22),
+                change.get('username', 'deploy'),
+                pid,
+            ) is None
+
+
+def test_bastion_profile_password_never_leaks_to_direct_connect_or_offer(app, monkeypatch):
+    from app import jump_host_manager, profile_manager
+    import app.socket_events as socket_events
+
+    user_id, sid = create_socket_user(app, 'pw_bastion_iso')
+    with app.app_context():
+        jump, err = jump_host_manager.add_jump_host(
+            user_id, 'Bastion', 'bastion.example.com', 22, 'hop', 'password')
+        assert err is None
+    profile, _ = save(app, monkeypatch, sid, profile_payload(
+        password=SECRET, jump_host_id=jump['id'], jump_password='jump-secret'))
+
+    # Direct endpoint lookup (profile_id=None) must ignore bastion profiles.
+    with app.app_context():
+        assert profile_manager.has_saved_password(user_id, 'example.com', 22, 'deploy') is False
+        assert profile_manager.saved_password(user_id, 'example.com', 22, 'deploy') is None
+
+    # Direct connect naming the bastion profile_id WITHOUT proxy_jump must refuse.
+    calls, emitted = connect(app, monkeypatch, sid, {
+        'host': 'example.com', 'port': 22, 'username': 'deploy',
+        'auth_type': 'password', 'profile_id': profile['id']})
+    assert calls == [] and errors(emitted) == ['Password required']
+
+    # Direct connect with a foreign jump_host_id is refused.
+    other_id, _ = create_socket_user(app, 'pw_bastion_other')
+    with app.app_context():
+        foreign_jump, _ = jump_host_manager.add_jump_host(
+            other_id, 'Foreign', 'bastion.example.com', 22, 'hop', 'password')
+    calls, emitted = connect(app, monkeypatch, sid, {
+        'host': 'example.com', 'port': 22, 'username': 'deploy',
+        'auth_type': 'password', 'password': 'typed',
+        'jump_host_id': foreign_jump['id'],
+        'proxy_jump': {'host': 'bastion.example.com', 'port': 22,
+                       'username': 'hop', 'password': 'x'}})
+    assert calls == [] and errors(emitted) == ['Selected jump host not found']
+
+    # Valid bastion connect resolves both target and bastion passwords.
+    calls, emitted = connect(app, monkeypatch, sid, {
+        'host': 'example.com', 'port': 22, 'username': 'deploy',
+        'auth_type': 'password', 'profile_id': profile['id'],
+        'jump_host_id': jump['id'],
+        'proxy_jump': {'host': 'bastion.example.com', 'port': 22, 'username': 'hop'}})
+    assert 'Password required' not in errors(emitted)
+    assert 'Selected jump host not found' not in errors(emitted)
+    assert calls[0]['password'] == SECRET
+    assert calls[0]['proxy_jump_password'] == 'jump-secret'
+
+    # Persistent offer with via_jump/jump_host_id carries bastion fields and saved_password=False
+    # even when a direct profile also exists for the same target endpoint.
+    save(app, monkeypatch, sid, profile_payload(name='DirectBox', password=SECRET))
+    offers = []
+    monkeypatch.setattr(socket_events, 'emit',
+                        lambda event, data=None, **_kw: offers.append(data))
+    row = SimpleNamespace(
+        session_id='s-jh', host='example.com', port=22, username='deploy',
+        key_id=None, auth_type='password', tmux_session_name='t',
+        display_name=None, pane_index=None, user_id=user_id,
+        via_jump='bastion.example.com', jump_host_id=jump['id'])
+    with app.app_context():
+        socket_events._offer_persistent_session(row, 'room')
+    assert offers[0]['via_jump'] == 'bastion.example.com'
+    assert offers[0]['jump_host_id'] == jump['id']
+    assert offers[0]['saved_password'] is False
+
+
+def test_live_reconnect_refuses_jump_session_before_decrypt(app, monkeypatch):
+    from app import profile_manager, ssh_manager
+    from app.models import SSHSession, db
+    import app.socket_events as socket_events
+
+    user_id, sid = create_socket_user(app, 'pw_recon_jh')
+    save(app, monkeypatch, sid, profile_payload(password=SECRET))
+    with app.app_context():
+        db.session.add(SSHSession(
+            session_id='s-live-jh', user_id=user_id, host='example.com',
+            port=22, username='deploy', connected=True, auth_type='password',
+            via_jump='bastion.example.com', jump_host_id='jh-1'))
+        db.session.commit()
+
+    monkeypatch.setitem(ssh_manager.sessions, 's-live-jh', {
+        'user_id': user_id, 'host': 'example.com', 'port': 22, 'username': 'deploy',
+        'auth_type': 'password', 'connected': True,
+        'via_jump': 'bastion.example.com', 'jump_host_id': 'jh-1'})
+    decrypt_calls = []
+    monkeypatch.setattr(profile_manager, 'saved_password',
+                        lambda *a, **k: decrypt_calls.append((a, k)) or SECRET)
+    _, emitted = call_socket_handler(
+        app, monkeypatch, socket_events.handle_ssh_reconnect, sid,
+        {'session_id': 's-live-jh'})
+    assert decrypt_calls == []
+    assert any(ev == 'ssh_reconnect_failed' and d.get('code') == 'password_required'
+               for ev, d in emitted)
+
+
+def test_delete_jump_host_cleans_profiles_and_session_jump_id_but_keeps_via_jump(app, monkeypatch):
+    from app import jump_host_manager, profile_manager, ssh_manager
+    from app.models import SSHSession, db
+    import app.socket_events as socket_events
+
+    user_id, sid = create_socket_user(app, 'pw_del_jh')
+    with app.app_context():
+        jump, _ = jump_host_manager.add_jump_host(
+            user_id, 'Bastion', 'bastion.example.com', 22, 'hop', 'password')
+        db.session.add(SSHSession(
+            session_id='s-del-jh', user_id=user_id, host='example.com',
+            port=22, username='deploy', connected=True, auth_type='password',
+            via_jump='bastion.example.com', jump_host_id=jump['id']))
+        db.session.commit()
+    save(app, monkeypatch, sid, profile_payload(
+        jump_host_id=jump['id'], jump_password='jump-secret'))
+    monkeypatch.setitem(ssh_manager.sessions, 's-del-jh', {
+        'user_id': user_id, 'via_jump': 'bastion.example.com',
+        'jump_host_id': jump['id']})
+
+    room_emits = []
+    monkeypatch.setattr(socket_events.socketio, 'emit',
+                        lambda event, data=None, **kw: room_emits.append((event, data, kw)))
+    call_socket_handler(
+        app, monkeypatch, socket_events.handle_delete_jump_host, sid,
+        {'jump_host_id': jump['id']})
+
+    with app.app_context():
+        profs = profile_manager.load_profiles(user_id)
+        assert profs[0].get('jump_host_id') is None
+        assert 'jump_password_enc' not in profs[0]
+        row = SSHSession.query.filter_by(session_id='s-del-jh').first()
+        assert row.jump_host_id is None
+        assert row.via_jump == 'bastion.example.com'
+    assert ssh_manager.sessions['s-del-jh']['jump_host_id'] is None
+    assert ssh_manager.sessions['s-del-jh']['via_jump'] == 'bastion.example.com'
+    assert any(ev == 'profiles_list' and kw.get('room') == f'user_{user_id}'
+               for ev, _, kw in room_emits)
+
+
+def test_duplicate_endpoint_picks_most_recently_updated_profile(app, monkeypatch):
+    from app import profile_manager
+
+    user_id, sid = create_socket_user(app, 'pw_dup_q2a')
+    p1, _ = save(app, monkeypatch, sid, profile_payload(name='First', password='pw-old'))
+    p2, _ = save(app, monkeypatch, sid, profile_payload(name='Second', password='pw-new'))
+    # Explicitly order timestamps to verify updated_at wins deterministically.
+    with app.app_context():
+        profs = profile_manager.load_profiles(user_id)
+        for p in profs:
+            if p['id'] == p1['id']:
+                p['updated_at'] = '2026-12-08T10:00:00+00:00'
+            else:
+                p['updated_at'] = '2026-12-08T11:00:00+00:00'
+        profile_manager.save_profiles(user_id, profs)
+        assert profile_manager.saved_password(user_id, 'example.com', 22, 'deploy') == 'pw-new'
+        # Now update First later and verify First wins.
+        for p in profs:
+            if p['id'] == p1['id']:
+                p['updated_at'] = '2026-12-08T12:00:00+00:00'
+        profile_manager.save_profiles(user_id, profs)
+        assert profile_manager.saved_password(user_id, 'example.com', 22, 'deploy') == 'pw-old'

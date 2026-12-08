@@ -30,6 +30,18 @@ const ProfileManager = {
         });
         document.getElementById('profileEditorJumpHostSelect')?.addEventListener('change', () => {
             this.updateEditorVisibility();
+            this.syncEditorSecretHints();
+        });
+        [
+            'profileEditorHost',
+            'profileEditorPort',
+            'profileEditorUsername',
+            'profileEditorPassword',
+            'profileEditorJumpPassword',
+        ].forEach(id => {
+            const el = document.getElementById(id);
+            el?.addEventListener('input', () => this.syncEditorSecretHints());
+            el?.addEventListener('change', () => this.syncEditorSecretHints());
         });
         document.getElementById('profileEditorUseDefaultParameters')?.addEventListener('change', () => {
             this.updateEditorVisibility();
@@ -99,14 +111,17 @@ const ProfileManager = {
         return this.profiles.find(profile => profile && profile.id === profileId) || null;
     },
 
-    // Whether a profile saved the password of this user@host:port. The page
-    // only ever sees the flag; the password itself stays on the server.
+    // Whether a profile saved the password of this user@host:port within the
+    // same jump-host boundary. A bastion profile never satisfies a direct lookup.
     hasSavedPassword(endpoint) {
         if (!endpoint) return false;
+        if (endpoint.viaJump && !endpoint.jumpHostId) return false;
         const host = String(endpoint.host || '').trim().toLowerCase();
         const port = Number(endpoint.port) || 22;
+        const wantJump = endpoint.jumpHostId || null;
         return this.profiles.some(profile => profile
             && profile.auth_type === 'password' && profile.has_password === true
+            && (profile.jump_host_id || null) === wantJump
             && String(profile.host || '').trim().toLowerCase() === host
             && (Number(profile.port) || 22) === port
             && profile.username === endpoint.username);
@@ -561,6 +576,14 @@ const ProfileManager = {
             : null;
         if (profileId && !profile) return;
         this.editingProfileId = profile?.id || null;
+        this._editingOriginal = profile ? {
+            host: String(profile.host || '').trim().toLowerCase(),
+            port: Number(profile.port) || 22,
+            username: String(profile.username || '').trim(),
+            jump_host_id: profile.jump_host_id || '',
+            has_password: profile.has_password === true,
+            has_jump_password: profile.has_jump_password === true,
+        } : null;
         this.renderEditorSelects();
 
         document.getElementById('profileEditorForm')?.reset();
@@ -590,6 +613,7 @@ const ProfileManager = {
             : '';
 
         this.updateEditorVisibility();
+        this.syncEditorSecretHints();
         document.getElementById('profileManagementView')?.classList.add('hidden');
         document.getElementById('profileEditorView')?.classList.remove('hidden');
         document.getElementById('profileEditorName')?.focus();
@@ -604,11 +628,61 @@ const ProfileManager = {
             ?.classList.toggle('hidden', !saved);
         const hint = document.getElementById(`profileEditor${suffix}Hint`);
         if (hint) {
+            hint.classList.remove('hint-error');
             hint.textContent = saved
                 ? this.t('profiles.passwordKeepHint',
                     'Saved, encrypted on the server. Leave blank to keep it.')
                 : this.t('profiles.passwordSaveHint',
                     'Saved encrypted on the server, so the profile connects in one tap. Leave blank to type it each time.');
+        }
+    },
+
+    syncEditorSecretHints() {
+        const orig = this._editingOriginal;
+        if (!orig) return;
+        const host = String(document.getElementById('profileEditorHost')?.value || '').trim().toLowerCase();
+        const port = Number(document.getElementById('profileEditorPort')?.value) || 22;
+        const username = String(document.getElementById('profileEditorUsername')?.value || '').trim();
+        const endpointChanged = host !== orig.host || port !== orig.port || username !== orig.username;
+
+        const pwInput = document.getElementById('profileEditorPassword');
+        const pwHint = document.getElementById('profileEditorPasswordHint');
+        const pwClearRow = document.getElementById('profileEditorClearPasswordRow');
+        const pwClear = document.getElementById('profileEditorClearPassword');
+        if (orig.has_password && pwHint) {
+            const dropped = endpointChanged && !(pwInput && pwInput.value);
+            if (pwClearRow) pwClearRow.classList.toggle('hidden', endpointChanged);
+            if (endpointChanged && pwClear) pwClear.checked = false;
+            pwHint.classList.toggle('hint-error', dropped);
+            pwHint.textContent = dropped
+                ? this.t('profiles.passwordEndpointChangedHint',
+                    'Target changed — the previously saved password will be cleared unless you enter a new one.')
+                : (endpointChanged
+                    ? this.t('profiles.passwordSaveHint',
+                        'Saved encrypted on the server, so the profile connects in one tap. Leave blank to type it each time.')
+                    : this.t('profiles.passwordKeepHint',
+                        'Saved, encrypted on the server. Leave blank to keep it.'));
+        }
+
+        const jumpId = document.getElementById('profileEditorJumpHostSelect')?.value || '';
+        const jumpChanged = jumpId !== orig.jump_host_id;
+        const jpwInput = document.getElementById('profileEditorJumpPassword');
+        const jpwHint = document.getElementById('profileEditorJumpPasswordHint');
+        const jpwClearRow = document.getElementById('profileEditorClearJumpPasswordRow');
+        const jpwClear = document.getElementById('profileEditorClearJumpPassword');
+        if (orig.has_jump_password && jpwHint) {
+            const dropped = jumpChanged && !(jpwInput && jpwInput.value);
+            if (jpwClearRow) jpwClearRow.classList.toggle('hidden', jumpChanged);
+            if (jumpChanged && jpwClear) jpwClear.checked = false;
+            jpwHint.classList.toggle('hint-error', dropped);
+            jpwHint.textContent = dropped
+                ? this.t('profiles.passwordEndpointChangedHint',
+                    'Target changed — the previously saved password will be cleared unless you enter a new one.')
+                : (jumpChanged
+                    ? this.t('profiles.passwordSaveHint',
+                        'Saved encrypted on the server, so the profile connects in one tap. Leave blank to type it each time.')
+                    : this.t('profiles.passwordKeepHint',
+                        'Saved, encrypted on the server. Leave blank to keep it.'));
         }
     },
 

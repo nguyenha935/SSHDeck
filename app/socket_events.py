@@ -356,7 +356,8 @@ def _build_session_snapshot(session_id, db_session):
         'connected': connected,
         'auth_type': session.get('auth_type') or db_session.auth_type,
         'key_id': db_session.key_id,
-        'via_jump': session.get('via_jump'),
+        'via_jump': session.get('via_jump') or getattr(db_session, 'via_jump', None),
+        'jump_host_id': session.get('jump_host_id') or getattr(db_session, 'jump_host_id', None),
         'use_tmux': session.get('use_tmux', False) if connected
         else bool(db_session.is_persistent),
         'tmux_session_name': session.get('tmux_session_name')
@@ -477,6 +478,8 @@ def emit_attach_replay(session_id, chunks, meta, to_sid=None):
 
 def _offer_persistent_session(db_session, room):
     """Tell `room` that this saved tmux session can be reattached."""
+    via_jump = getattr(db_session, 'via_jump', None)
+    jump_host_id = getattr(db_session, 'jump_host_id', None)
     emit('persistent_session_available', {
         'snapshot_version': 1,
         'session_id': db_session.session_id,
@@ -485,10 +488,13 @@ def _offer_persistent_session(db_session, room):
         'username': db_session.username,
         'key_id': db_session.key_id,
         'auth_type': db_session.auth_type,
+        'via_jump': via_jump,
+        'jump_host_id': jump_host_id,
         'tmux_session_name': db_session.tmux_session_name,
         'display_name': db_session.display_name,
         'pane_index': db_session.pane_index,
         'saved_password': db_session.auth_type == 'password'
+        and not via_jump and not jump_host_id
         and profile_manager.has_saved_password(
             db_session.user_id, db_session.host, db_session.port,
             db_session.username),
@@ -686,40 +692,50 @@ def handle_ssh_connect(data, current_user=None):
                 emit_error(access_error)
                 return
 
-        # A saved profile password is resolved here, never sent by the page:
-        # by the profile the page launched, or -- for the reconnect routes,
-        # which carry no profile -- by any of this user's profiles for the
-        # same user@host:port.
         profile_id = data.get('profile_id')
         if not isinstance(profile_id, str):
             profile_id = None
-        if auth_type == 'password' and not password:
-            password = profile_manager.saved_password(
-                current_user.id, host, port, username, profile_id)
-        if auth_type == 'password' and not password:
-            emit_error('Password required')
+        raw_jump_host_id = data.get('jump_host_id')
+        if raw_jump_host_id is not None and not isinstance(raw_jump_host_id, str):
+            emit_error('Selected jump host not found')
+            return
+        if not proxy_jump and raw_jump_host_id:
+            emit_error('Selected jump host not found')
             return
 
-        if auth_type == 'key' and not key_id:
-            emit_error('Password or SSH key required')
-            return
-
-        if key_id:
-            key_content, key_error = key_manager.read_key_content(current_user.id, key_id)
-            if key_error:
-                emit_error(f'SSH key error: {key_error}')
-                return
-
-        # Resolve optional ProxyJump / bastion parameters. The bastion is reached
-        # directly by the server, so it is validated WITHOUT allow_internal.
+        # Resolve optional ProxyJump / bastion parameters BEFORE looking up any
+        # saved target password so a bastion profile's password can never be
+        # borrowed by a direct connection or a mismatched jump host.
         bastion_host = bastion_port = bastion_username = None
+        resolved_jump_host_id = None
         if proxy_jump:
+            if not isinstance(proxy_jump, dict):
+                emit_error('Jump host: invalid parameters')
+                return
             bastion_host, bastion_port, bastion_username, bastion_error = _validate_ssh_params(
                 proxy_jump.get('host'), proxy_jump.get('port', 22), proxy_jump.get('username')
             )
             if bastion_error:
                 emit_error(f'Jump host: {bastion_error}')
                 return
+            if raw_jump_host_id:
+                user_jumps = jump_host_manager.load_jump_hosts(current_user.id)
+                matched_jh = next(
+                    (j for j in user_jumps if j.get('id') == raw_jump_host_id), None)
+                if not matched_jh or not profile_manager._same_endpoint(
+                        matched_jh, bastion_host, bastion_port, bastion_username):
+                    emit_error('Selected jump host not found')
+                    return
+                resolved_jump_host_id = raw_jump_host_id
+            elif profile_id:
+                prof = profile_manager.get_profile(current_user.id, profile_id)
+                if prof and prof.get('jump_host_id'):
+                    user_jumps = jump_host_manager.load_jump_hosts(current_user.id)
+                    matched_jh = next(
+                        (j for j in user_jumps if j.get('id') == prof.get('jump_host_id')), None)
+                    if matched_jh and profile_manager._same_endpoint(
+                            matched_jh, bastion_host, bastion_port, bastion_username):
+                        resolved_jump_host_id = prof.get('jump_host_id')
             bastion_password = proxy_jump.get('password')
             bastion_key_id = proxy_jump.get('key_id')
             if not bastion_password and not bastion_key_id and profile_id:
@@ -736,6 +752,31 @@ def handle_ssh_connect(data, current_user=None):
                 if bastion_key_error:
                     emit_error(f'Jump host SSH key error: {bastion_key_error}')
                     return
+
+        # A saved profile password is resolved here, never sent by the page:
+        # bounded to both endpoint and jump-host identity.
+        if auth_type == 'password' and not password:
+            if not proxy_jump:
+                password = profile_manager.saved_password(
+                    current_user.id, host, port, username, profile_id,
+                    jump_host_id=None)
+            elif resolved_jump_host_id:
+                password = profile_manager.saved_password(
+                    current_user.id, host, port, username, profile_id,
+                    jump_host_id=resolved_jump_host_id)
+        if auth_type == 'password' and not password:
+            emit_error('Password required')
+            return
+
+        if auth_type == 'key' and not key_id:
+            emit_error('Password or SSH key required')
+            return
+
+        if key_id:
+            key_content, key_error = key_manager.read_key_content(current_user.id, key_id)
+            if key_error:
+                emit_error(f'SSH key error: {key_error}')
+                return
 
         use_tmux = bool(data.get('use_tmux')) and config.TMUX_ENABLED
         reconnect_tmux_name = None
@@ -857,6 +898,8 @@ def handle_ssh_connect(data, current_user=None):
                 log_error("SSH session disappeared after creation", session_id=session_id)
                 emit_error("Connection failed")
                 return
+            created_session['via_jump'] = bastion_host
+            created_session['jump_host_id'] = resolved_jump_host_id
             # What the host GAVE, not what was asked: on a host without tmux a
             # new connection falls back to a plain shell. Recording the request
             # stored is_persistent=True with no tmux name, and closing such a
@@ -884,6 +927,8 @@ def handle_ssh_connect(data, current_user=None):
                     ssh_session.key_id = key_id
                     ssh_session.auth_type = auth_type
                     ssh_session.tmux_session_name = created_tmux_name
+                    ssh_session.via_jump = bastion_host
+                    ssh_session.jump_host_id = resolved_jump_host_id
                     if display_name:
                         ssh_session.display_name = display_name
                     ssh_session.snapshot_version = 1
@@ -921,7 +966,9 @@ def handle_ssh_connect(data, current_user=None):
                         auth_type=auth_type,
                         tmux_session_name=created_tmux_name,
                         display_name=display_name,
-                        pane_index=carried_pane
+                        pane_index=carried_pane,
+                        via_jump=bastion_host,
+                        jump_host_id=resolved_jump_host_id,
                     )
                     db.session.add(ssh_session)
                 db.session.commit()
@@ -950,6 +997,7 @@ def handle_ssh_connect(data, current_user=None):
                 'username': username,
                 'client_request_id': client_request_id,
                 'via_jump': bastion_host,
+                'jump_host_id': resolved_jump_host_id,
                 'use_tmux': use_tmux,
                 # Unconditional. A non-tmux key session must reconnect
                 # silently after reload exactly like a tmux one.
@@ -1057,6 +1105,15 @@ def handle_ssh_reconnect(data, current_user=None):
             emit_failure('Session is not connected', 'not_live')
             return
 
+        # A jump-host session cannot be rebuilt silently without its bastion
+        # parameters. Check BEFORE any saved-password decryption so it always
+        # routes to the credential form instead of reconnecting directly.
+        if (live.get('via_jump') or live.get('jump_host_id')
+                or getattr(db_session, 'via_jump', None)
+                or getattr(db_session, 'jump_host_id', None)):
+            emit_failure('Password required', 'password_required')
+            return
+
         auth_type = live.get('auth_type') or db_session.auth_type or 'password'
         key_id = db_session.key_id
 
@@ -1067,7 +1124,7 @@ def handle_ssh_reconnect(data, current_user=None):
         if auth_type == 'password':
             password = profile_manager.saved_password(
                 current_user.id, db_session.host, db_session.port,
-                db_session.username)
+                db_session.username, jump_host_id=None)
             if not password:
                 emit_failure('Password required', 'password_required')
                 return
@@ -1093,14 +1150,6 @@ def handle_ssh_reconnect(data, current_user=None):
                 return
         else:
             emit_failure('Invalid authentication method', 'invalid_auth')
-            return
-
-        # A jump-host session cannot be rebuilt from the server alone: the
-        # session row does not record its bastion. Route it to the form rather than
-        # silently reconnecting DIRECTLY to a host that is only reachable (and
-        # only authorized) through its bastion.
-        if live.get('via_jump'):
-            emit_failure('Password required', 'password_required')
             return
 
         # One lifecycle owner: reject a second in-flight reconnect for the same
@@ -2008,8 +2057,28 @@ def handle_delete_jump_host(data, current_user=None):
             emit('error', {'error': 'Jump host ID required'})
             return
         if jump_host_manager.delete_jump_host(current_user.id, jump_host_id):
+            profile_manager.clear_deleted_jump_host(current_user.id, jump_host_id)
+            try:
+                SSHSession.query.filter_by(
+                    user_id=current_user.id, jump_host_id=jump_host_id
+                ).update({'jump_host_id': None}, synchronize_session=False)
+                db.session.commit()
+            except Exception as db_err:
+                db.session.rollback()
+                log_error("Failed to clear deleted jump_host_id on sessions", error=str(db_err))
+            with ssh_manager.sessions_lock:
+                for sess in ssh_manager.sessions.values():
+                    if (str(sess.get('user_id')) == str(current_user.id)
+                            and sess.get('jump_host_id') == jump_host_id):
+                        sess['jump_host_id'] = None
             emit('jump_host_deleted', {'jump_host_id': jump_host_id})
             handle_list_jump_hosts(current_user=current_user)
+            socketio.emit('profiles_list', {
+                'profiles': [
+                    profile_manager.public_profile(p)
+                    for p in profile_manager.load_profiles(current_user.id)
+                ]
+            }, room=f'user_{current_user.id}')
         else:
             emit('error', {'error': 'Failed to delete jump host'})
     except Exception as e:

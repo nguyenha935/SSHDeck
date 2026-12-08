@@ -439,6 +439,166 @@ const fillForm = async (page, { check } = {}) => {
     await ctx.close();
 }
 
+
+// ── §G2 manual host edit clears stale profile binding + Q2-A duplicate hint ──
+{
+    const { ctx, page, errors } = await newPage();
+    await page.evaluate(() => {
+        ProfileManager.setProfiles([{
+            id: 'p-edit-sync', name: 'Origin', host: 'origin.example', port: 22,
+            username: 'root', auth_type: 'password', jump_host_id: null,
+            has_password: true, has_jump_password: false,
+        }]);
+        window.openConnectionModalForPane(0);
+        window.selectConnectionProfile('p-edit-sync');
+    });
+    // Edit host manually: saved placeholder/required must revert, and submit must NOT carry stale profile_id.
+    await page.fill('#hostInput', 'other.example');
+    const afterEdit = await page.evaluate(() => {
+        const input = document.getElementById('passwordInput');
+        return { placeholder: input.placeholder, required: input.required };
+    });
+    check('§G2 editing host clears "Saved with the profile" and restores required',
+        [afterEdit.placeholder, afterEdit.required], ['Password', true]);
+    await page.fill('#passwordInput', 'fresh-pass');
+    await page.evaluate(() => {
+        window.__emits.length = 0;
+        document.getElementById('connectionForm').requestSubmit();
+    });
+    await page.waitForTimeout(100);
+    const frames = await page.evaluate(() =>
+        window.__emits.filter(e => e.name === 'ssh_connect').map(e => e.payload));
+    check('§G2 manual host edit does not attach the stale profile_id',
+        frames[0] ? [frames[0].host, 'profile_id' in frames[0]] : null,
+        ['other.example', false]);
+
+    // Q2-A duplicate endpoint hint when ticking Save as profile on existing endpoint.
+    await page.fill('#hostInput', 'origin.example');
+    await page.fill('#usernameInput', 'root');
+    await page.check('#saveProfileCheck');
+    const dupHint = await page.textContent('#profileHint');
+    check('§G2 ticking save-as-profile on existing endpoint shows Q2-A info hint',
+        dupHint.trim().length > 0, true);
+    check('§Z no page errors (§G2)', errors, []);
+    await ctx.close();
+}
+
+// ── §H2 profile editor warns and hides "forget" when endpoint or jump changes ─
+{
+    const { ctx, page, errors } = await newPage();
+    const visible = (id) => page.evaluate(
+        (id) => !document.getElementById(id).classList.contains('hidden'), id);
+    await page.evaluate(() => {
+        JumpHostManager.setJumpHosts([
+            { id: 'jh-1', name: 'Bastion 1', host: 'b1.example', port: 22, username: 'hop', auth_type: 'password' },
+            { id: 'jh-2', name: 'Bastion 2', host: 'b2.example', port: 22, username: 'hop', auth_type: 'password' },
+        ]);
+        ProfileManager.setProfiles([{
+            id: 'p-ed2', name: 'Editor2', host: 'ed2.example', port: 22,
+            username: 'root', auth_type: 'password', jump_host_id: 'jh-1',
+            has_password: true, has_jump_password: true,
+        }]);
+        window.ModalManager.open(document.getElementById('profileManagementModal'));
+        ProfileManager.openEditor('p-ed2');
+    });
+    const beforeHint = await page.textContent('#profileEditorPasswordHint');
+    await page.fill('#profileEditorHost', 'changed.example');
+    const afterHint = await page.textContent('#profileEditorPasswordHint');
+    check('§H2 changing host hides "forget password" row',
+        await visible('profileEditorClearPasswordRow'), false);
+    check('§H2 changing host switches hint to endpoint-changed warning',
+        afterHint !== beforeHint && afterHint.includes('Target changed'), true);
+    await page.selectOption('#profileEditorJumpHostSelect', 'jh-2');
+    check('§H2 changing jump host hides "forget jump password" row',
+        await visible('profileEditorClearJumpPasswordRow'), false);
+    check('§Z no page errors (§H2)', errors, []);
+    await ctx.close();
+}
+
+// ── §I2 & §I3 jump-host reconnect isolation + prefill bastion restore/guard ──
+{
+    const { ctx, page, errors } = await newPage();
+    const state = await page.evaluate(() => {
+        JumpHostManager.setJumpHosts([
+            { id: 'jh-a', name: 'Bastion A', host: 'bastion-a.example', port: 22, username: 'hop', auth_type: 'password' },
+        ]);
+        ProfileManager.setProfiles([{
+            id: 'p-jh-a', name: 'Behind A', host: 'inner.example', port: 22,
+            username: 'root', auth_type: 'password', jump_host_id: 'jh-a',
+            has_password: true, has_jump_password: false,
+        }]);
+        // Direct lookup must ignore bastion profile.
+        const directHas = ProfileManager.hasSavedPassword({ host: 'inner.example', port: 22, username: 'root' });
+        const bastionHas = ProfileManager.hasSavedPassword({ host: 'inner.example', port: 22, username: 'root', jumpHostId: 'jh-a' });
+
+        // Persistent offer carrying via_jump + jump_host_id must never auto-restore or directReconnect.
+        SessionManager.showPersistentSessionTab({
+            session_id: 'cand-jh', host: 'inner.example', port: 22, username: 'root',
+            auth_type: 'key', key_id: 'k1', use_tmux: true,
+            tmux_session_name: 'sshdeck_root_inner_example_22_abcd1234',
+            via_jump: 'bastion-a.example', jump_host_id: 'jh-a', saved_password: false,
+        });
+        window.__emits.length = 0;
+        const autoRes = SessionManager.maybeAutoRestore('cand-jh', 'key');
+        const needsCred = SessionManager.reconnectNeedsCredentials('cand-jh');
+
+        // Prefill connection form for a bastion session must re-select #jumpHostSelect and reveal bastion password group.
+        SessionManager.sessions['s-jh-pw'] = {
+            id: 's-jh-pw', host: 'inner.example', port: 22, username: 'root',
+            authType: 'password', connected: false, isPersistentCandidate: true,
+            useTmux: true, tmuxSessionName: 'sshdeck_root_inner_example_22_11112222',
+            viaJump: 'bastion-a.example', jumpHostId: 'jh-a',
+        };
+        SessionManager.prefillConnectionForm('s-jh-pw');
+        const selectedJh = document.getElementById('jumpHostSelect').value;
+        const jhPwVisible = !document.getElementById('jumpHostPasswordGroup').classList.contains('hidden');
+        const pwPlaceholder = document.getElementById('passwordInput').placeholder;
+
+        return { directHas, bastionHas, autoRes, needsCred, selectedJh, jhPwVisible, pwPlaceholder };
+    });
+    check('§I2 direct hasSavedPassword ignores bastion profile; bastion lookup matches',
+        [state.directHas, state.bastionHas], [false, true]);
+    check('§I2 jump-host candidate never auto-restores and always needs credentials form',
+        [state.autoRes, state.needsCred], [false, true]);
+    check('§I3 prefillConnectionForm restores #jumpHostSelect and shows bastion password input',
+        [state.selectedJh, state.jhPwVisible], ['jh-a', true]);
+    check('§I3 prefillConnectionForm keeps target password marked saved for matching bastion profile',
+        state.pwPlaceholder, 'Saved with the profile');
+
+    // Missing/deleted bastion: prefill warns and blocks direct-connect submit until user explicitly chooses.
+    const missingState = await page.evaluate(() => {
+        SessionManager.sessions['s-jh-gone'] = {
+            id: 's-jh-gone', host: 'inner2.example', port: 22, username: 'root',
+            authType: 'password', connected: false, isPersistentCandidate: true,
+            useTmux: true, tmuxSessionName: 'sshdeck_root_inner2_example_22_33334444',
+            viaJump: 'deleted-bastion.example', jumpHostId: 'jh-deleted',
+        };
+        SessionManager.prefillConnectionForm('s-jh-gone');
+        document.getElementById('passwordInput').value = 'some-pw';
+        window.__emits.length = 0;
+        document.getElementById('connectionForm').requestSubmit();
+        const warnVisible = !document.getElementById('jumpHostMissingWarning').classList.contains('hidden');
+        const blockedEmits = window.__emits.filter(e => e.name === 'ssh_connect').length;
+        // User explicitly selects Bastion A -> clears warning & allows submit with proxy_jump + jump_host_id.
+        const sel = document.getElementById('jumpHostSelect');
+        sel.value = 'jh-a';
+        sel.dispatchEvent(new Event('change'));
+        document.getElementById('jumpHostPasswordInput').value = 'bastion-pw';
+        document.getElementById('connectionForm').requestSubmit();
+        const afterEmits = window.__emits.filter(e => e.name === 'ssh_connect').map(e => e.payload);
+        const warnAfter = !document.getElementById('jumpHostMissingWarning').classList.contains('hidden');
+        return { warnVisible, blockedEmits, warnAfter, afterEmits };
+    });
+    check('§I3 deleted bastion shows warning and blocks accidental direct submit',
+        [missingState.warnVisible, missingState.blockedEmits], [true, 0]);
+    check('§I3 explicitly picking a jump host clears warning and emits proxy_jump + jump_host_id',
+        [missingState.warnAfter, missingState.afterEmits.length,
+            missingState.afterEmits[0]?.jump_host_id, missingState.afterEmits[0]?.proxy_jump?.host],
+        [false, 1, 'jh-a', 'bastion-a.example']);
+    check('§Z no page errors (§I2/§I3)', errors, []);
+    await ctx.close();
+}
+
 await browser.close();
 server.close();
 console.log(`\n${pass} passed, ${fail} failed.`);
