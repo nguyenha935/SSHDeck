@@ -476,6 +476,7 @@ const SessionManager = {
                 existing.isPersistentCandidate = true;
                 existing.useTmux = !!tmux_session_name;
                 existing.tmuxSessionName = tmux_session_name || null;
+                existing.savedPassword = data.saved_password === true;
                 this.updateSessionStatus(session_id, 'disconnected');
                 this.renderReconnectList();
             }
@@ -529,11 +530,14 @@ const SessionManager = {
             tmuxSessionName: tmux_session_name || null,
             isPersistentCandidate: true,
             keyId: key_id,
-            authType: auth_type || 'password'
+            authType: auth_type || 'password',
+            // A profile saved this endpoint's password on the server.
+            savedPassword: data.saved_password === true,
         };
 
-        // The server supplied all credentials needed for key/Tailscale
-        // candidates, so the exact tmux transport CAN be restored without asking.
+        // The server holds every credential a key/Tailscale candidate needs, and
+        // a password one's when a profile saved it, so the exact tmux transport
+        // CAN be restored without asking.
         // Whether it SHOULD be is maybeAutoRestore's decision, not this one.
         this.maybeAutoRestore(session_id, auth_type);
 
@@ -1887,7 +1891,8 @@ const SessionManager = {
          */
         if (session.isPersistentCandidate) {
             const authType = session.authType || (session.keyId ? 'key' : 'password');
-            if (session.keyId || authType === 'tailscale') {
+            if (session.keyId || authType === 'tailscale'
+                || !this.reconnectNeedsCredentials(sessionId)) {
                 this.directReconnect(sessionId);
             } else {
                 this.requestCandidateReconnect(sessionId);
@@ -2036,10 +2041,10 @@ const SessionManager = {
      *
      * Mirrors handle_ssh_reconnect's own refusals (socket_events.py:687-720)
      * rather than guessing: the server can only rebuild a transport from
-     * material it still holds, which is a stored key or a tailnet identity. A
-     * password session, a key session with no key_id, and any jump-host session
-     * (whose bastion secret is never persisted) all come back
-     * 'password_required'.
+     * material it still holds: a stored key, a tailnet identity, or a password
+     * a profile saved for this endpoint. A password session with no saved
+     * password, a key session with no key_id, and any jump-host session all
+     * come back 'password_required'.
      *
      * This is used ONLY to describe the action honestly in the dialog. The
      * server remains the authority: performLiveReconnect always asks it, and
@@ -2054,7 +2059,14 @@ const SessionManager = {
         const authType = session.authType || (session.keyId ? 'key' : 'password');
         if (authType === 'tailscale') return false;
         if (authType === 'key') return !session.keyId;
-        return true;
+        return !this.hasSavedPassword(session);
+    },
+
+    // A password session the server can re-authenticate on its own: the offer
+    // said so, or a loaded profile saved this endpoint's password.
+    hasSavedPassword(session) {
+        return session.savedPassword === true
+            || Boolean(window.ProfileManager?.hasSavedPassword?.(session));
     },
 
     /*
@@ -5055,8 +5067,8 @@ const SessionManager = {
      * itself. The stolen intent above is avoided by ORDER, not by doing less:
      * offers are reattached ONE AT A TIME through a queue (pumpAutoRestore), the
      * session the user was on first; an offer the user is already reconnecting
-     * is skipped, because that intent is the user's; and a password offer never
-     * enters the queue, having no stored secret. Each reattach keeps the
+     * is skipped, because that intent is the user's; and a password offer
+     * enters it only when a profile saved its password on the server. Each reattach keeps the
      * session's id (the server updates its row in place), so it lands in the
      * chip and the pane it already holds, and it is marked `automatic`, so it
      * never moves the user's view, closes the connection form or advances the
@@ -5066,9 +5078,12 @@ const SessionManager = {
      * record before any emit reads it.
      */
     maybeAutoRestore(sessionId, authType) {
-        if (authType !== 'key' && authType !== 'tailscale') return false;
         const session = this.sessions[sessionId];
         if (!session || !session.isPersistentCandidate) return false;
+        if (authType !== 'key' && authType !== 'tailscale'
+            && !(authType === 'password' && session.savedPassword === true)) {
+            return false;
+        }
         // Without a valid tmux name the reattach is refused with an error toast
         // (refuseReconnectWithoutTmuxIdentity): right for a press, wrong for a
         // page that is merely loading. Such an offer waits for the user.

@@ -127,6 +127,8 @@
         if (profileSelect) {
             profileSelect.value = '';
         }
+        ProfileManager.markSavedPassword('passwordInput', false);
+        ProfileManager.markSavedPassword('jumpHostPasswordInput', false);
 
         const deleteProfileBtn = document.getElementById('deleteProfileBtn');
         if (deleteProfileBtn) {
@@ -4609,16 +4611,11 @@
     /*
      * W14 item 8: assemble the STORABLE payload for save-as-profile.
      *
-     * This is deliberately NOT derived from `connectionData` (the connect
-     * frame): the connect frame carries the password for password auth and a
-     * proxy_jump credential block, and deriving from it would make "never
-     * persist the secret" depend on remembering to strip fields out of the
-     * wrong object. Instead each storable field is read from its own form
-     * Control here, exactly the way the profile editor's saveFromEditor
-     * builds its payload (profile-manager.js), and nothing secret is ever
-     * touched. Server-side, _validate_profile_payload reconstructs the stored
-     * record from an allow-list and never accepts credential fields, so this
-     * is defense in depth, not the only line.
+     * Deliberately NOT derived from `connectionData` (the connect frame):
+     * each field is read from its own form control, the way the profile
+     * editor's saveFromEditor builds its payload. The passwords ride along
+     * only when "Save the password" is ticked; the server encrypts them and
+     * never sends them back (profile_manager.public_profile).
      */
     function buildConnectionProfilePayload(name) {
         const payload = {
@@ -4635,6 +4632,12 @@
         if (jumpHostId) {
             payload.jump_host_id = jumpHostId;
         }
+        if (document.getElementById('saveProfilePasswordCheck')?.checked) {
+            const password = document.getElementById('passwordInput').value;
+            const jumpPassword = document.getElementById('jumpHostPasswordInput').value;
+            if (payload.auth_type === 'password' && password) payload.password = password;
+            if (jumpHostId && jumpPassword) payload.jump_password = jumpPassword;
+        }
         Object.assign(payload, ConnectionCommandManager.getPayload());
         return payload;
     }
@@ -4648,6 +4651,10 @@
         const check = document.getElementById('saveProfileCheck');
         if (check) {
             check.checked = false;
+        }
+        const passwordCheck = document.getElementById('saveProfilePasswordCheck');
+        if (passwordCheck) {
+            passwordCheck.checked = true;
         }
         const nameInput = document.getElementById('profileNameInput');
         if (nameInput) {
@@ -4731,7 +4738,13 @@
                 return;
             }
 
-            if (authType === 'password' && !password) {
+            // The profile the form was filled from, if any: its saved passwords
+            // are filled in by the server, never sent to this page.
+            const profileId = document.getElementById('profileSelect')?.value || '';
+            const selectedProfile = profileId ? ProfileManager.getProfile(profileId) : null;
+            const savedPassword = authType === 'password' && !password
+                && ProfileManager.hasSavedPassword({ host, port, username });
+            if (authType === 'password' && !password && !savedPassword) {
                 showNotification('Password is required', 'error');
                 document.getElementById('passwordInput').focus();
                 return;
@@ -4759,12 +4772,14 @@
                 };
                 if (jh.auth_type === 'password') {
                     const jhPass = document.getElementById('jumpHostPasswordInput').value;
-                    if (!jhPass) {
+                    const jumpSaved = selectedProfile?.has_jump_password === true
+                        && selectedProfile.jump_host_id === jumpHostId;
+                    if (!jhPass && !jumpSaved) {
                         showNotification('Jump host password is required', 'error');
                         document.getElementById('jumpHostPasswordInput').focus();
                         return;
                     }
-                    proxyJump.password = jhPass;
+                    if (jhPass) proxyJump.password = jhPass;
                 } else {
                     proxyJump.key_id = jh.key_id;
                 }
@@ -4809,7 +4824,8 @@
              * Reconnect and Reset reuse this same form with lifecycle intent, and
              * saving a profile out of a reconnect/reset attempt was never the
              * contract, so both are excluded. The payload is assembled now (before
-             * the form is reset) and carries no secret. Auto-launch
+             * the form is reset); it carries the passwords only when "Save the
+             * password" is ticked. Auto-launch
              * (launchProfileForPane -> requestSubmit) never checks this box, so it
              * records nothing and emits zero save_profile frames.
              */
@@ -4834,7 +4850,10 @@
             };
             Object.assign(connectionData, ConnectionCommandManager.getPayload());
 
-            if (authType === 'password') {
+            if (selectedProfile) {
+                connectionData.profile_id = selectedProfile.id;
+            }
+            if (authType === 'password' && password) {
                 connectionData.password = password;
             } else if (authType === 'key') {
                 connectionData.key_id = keyId;

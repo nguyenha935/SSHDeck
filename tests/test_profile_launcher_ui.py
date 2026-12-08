@@ -123,7 +123,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # auth.logoutLosesSessions in all six locales.
         "filename='js/i18n.js'": '?v=52',
         "filename='js/command-workspace.js'": '?v=4',
-        "filename='js/profile-manager.js'": '?v=5',
+        "filename='js/profile-manager.js'": '?v=6',
         "filename='js/jump-host-manager.js'": '?v=4',
         # v11: S17 FIX 4d completion -- the insert-at-prompt write goes through
         # window.emitTerminalInput, so it is no longer swallowed by tmux copy
@@ -263,7 +263,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v105: the keypad, Notes and its splitter are chrome, not a resize.
         # v108: the drop overlay leaves with a file drag that was not dropped.
         # v109: Send never focuses the composer.
-        "filename='js/app.js'": '?v=109',
+        "filename='js/app.js'": '?v=110',
         # v18: the Files browser hooks (expand, delegated render and menu, the
         # selection kept by name across a relist, one toast per error).
         # v19: the [SFTP]/[FM] console lines are gone.
@@ -377,7 +377,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
                 # refusal) as a notification.
                 # v69: a drag you can see -- the chip in hand follows the pointer
                 # with a tilt, displaced chips slide to their new slot (FLIP).
-                "filename='js/session-manager.js'": '?v=72',
+                "filename='js/session-manager.js'": '?v=73',
         # v33: S16/S3 -- W14-B-3 min-over-visible: TerminalManager
         # .reportVisibility emits client_visibility, the D3 cosmetic geometry
         # corrections (settled-frame recentre/pannable, fractional rect
@@ -820,14 +820,13 @@ def test_auto_launch_has_no_coupled_save_profile_state():
     assert 'pendingProfileSaveMap.has(data.client_request_id)' in source
     assert 'ProfileManager.saveProfile(profilePayload)' in source
 
-    # 4. The storable payload is built from individual fields and never reads
-    #    the password input; connectionData (which carries the password) is
-    #    never the source.
+    # 4. The storable payload is built from individual fields; connectionData
+    #    is never the source. OWNER RULING 2026-12-08: the passwords join it
+    #    only when "Save the password" is ticked.
     builder_start = source.index('function buildConnectionProfilePayload')
     builder_end = source.index('return payload;\n    }', builder_start)
     builder = source[builder_start:builder_end]
-    assert "'passwordInput'" not in builder
-    assert 'password' not in builder
+    assert "getElementById('saveProfilePasswordCheck')?.checked" in builder
     assert 'connectionData' not in builder
 
 

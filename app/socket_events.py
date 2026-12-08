@@ -487,7 +487,11 @@ def _offer_persistent_session(db_session, room):
         'auth_type': db_session.auth_type,
         'tmux_session_name': db_session.tmux_session_name,
         'display_name': db_session.display_name,
-        'pane_index': db_session.pane_index
+        'pane_index': db_session.pane_index,
+        'saved_password': db_session.auth_type == 'password'
+        and profile_manager.has_saved_password(
+            db_session.user_id, db_session.host, db_session.port,
+            db_session.username),
     }, room=room)
     log_info(f"Persistent tmux session available for reconnect",
              host=db_session.host, tmux_session=db_session.tmux_session_name)
@@ -682,6 +686,16 @@ def handle_ssh_connect(data, current_user=None):
                 emit_error(access_error)
                 return
 
+        # A saved profile password is resolved here, never sent by the page:
+        # by the profile the page launched, or -- for the reconnect routes,
+        # which carry no profile -- by any of this user's profiles for the
+        # same user@host:port.
+        profile_id = data.get('profile_id')
+        if not isinstance(profile_id, str):
+            profile_id = None
+        if auth_type == 'password' and not password:
+            password = profile_manager.saved_password(
+                current_user.id, host, port, username, profile_id)
         if auth_type == 'password' and not password:
             emit_error('Password required')
             return
@@ -708,6 +722,10 @@ def handle_ssh_connect(data, current_user=None):
                 return
             bastion_password = proxy_jump.get('password')
             bastion_key_id = proxy_jump.get('key_id')
+            if not bastion_password and not bastion_key_id and profile_id:
+                bastion_password = profile_manager.saved_jump_password(
+                    current_user.id, profile_id,
+                    bastion_host, bastion_port, bastion_username)
             if not bastion_password and not bastion_key_id:
                 emit_error('Jump host password or SSH key required')
                 return
@@ -992,12 +1010,14 @@ def handle_ssh_reconnect(data, current_user=None):
     placement, display name and DB row all survive. On any failure the old
     transport is still live and the client is told the session is unchanged.
 
-    Credentials are resolved server-side from the persisted key_id: the client
-    never re-sends key material, and a password session cannot reconnect
-    silently (it has no stored secret) -- that route stays the pre-filled modal.
+    Credentials are resolved server-side from the persisted key_id, or for a
+    password session from a profile that saved the password: the client never
+    re-sends a secret. A password session without one goes back to the
+    pre-filled modal.
     """
     session_id = None
     key_content = None
+    password = None
     claimed = False
     try:
         if not isinstance(data, dict):
@@ -1041,13 +1061,17 @@ def handle_ssh_reconnect(data, current_user=None):
         key_id = db_session.key_id
 
         # Only credentials the SERVER can re-supply on its own may swap
-        # silently. A password session has no stored secret, so it must go back
-        # through the form; saying so explicitly lets the client open the modal
-        # instead of showing a bare error.
+        # silently. A password session without a saved profile password must
+        # go back through the form; saying so explicitly lets the client open
+        # the modal instead of showing a bare error.
         if auth_type == 'password':
-            emit_failure('Password required', 'password_required')
-            return
-        if auth_type == 'key':
+            password = profile_manager.saved_password(
+                current_user.id, db_session.host, db_session.port,
+                db_session.username)
+            if not password:
+                emit_failure('Password required', 'password_required')
+                return
+        elif auth_type == 'key':
             if not key_id:
                 emit_failure('Password required', 'password_required')
                 return
@@ -1072,7 +1096,7 @@ def handle_ssh_reconnect(data, current_user=None):
             return
 
         # A jump-host session cannot be rebuilt from the server alone: the
-        # bastion secret is never persisted. Route it to the form rather than
+        # session row does not record its bastion. Route it to the form rather than
         # silently reconnecting DIRECTLY to a host that is only reachable (and
         # only authorized) through its bastion.
         if live.get('via_jump'):
@@ -1111,14 +1135,17 @@ def handle_ssh_reconnect(data, current_user=None):
         client_sid = request.sid
         app = current_app._get_current_object()
         pending_key_content = key_content
-        key_content = None
+        pending_password = password
+        key_content = password = None
 
         def _run_reconnect():
             transport_result = None
             local_key_content = pending_key_content
+            local_password = pending_password
             try:
                 transport_result, build_error = ssh_manager._build_transport(
                     host, port, username,
+                    password=local_password,
                     key_content=local_key_content,
                     use_tmux=use_tmux,
                     reconnect_tmux_name=tmux_name if use_tmux else None,
@@ -1128,7 +1155,7 @@ def handle_ssh_reconnect(data, current_user=None):
                     # invoke_shell fallback.
                     login_shell=live.get('login_shell'),
                 )
-                local_key_content = None
+                local_key_content = local_password = None
                 if build_error:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
@@ -1873,7 +1900,7 @@ def handle_list_profiles(data=None, current_user=None):
     try:
         profiles = []
         for stored_profile in profile_manager.load_profiles(current_user.id):
-            profile = dict(stored_profile)
+            profile = profile_manager.public_profile(stored_profile)
             if profile.get('auth_type') == 'tailscale':
                 profile['tailscale_authorized'] = (
                     profile_is_authorized_for_launch(current_user, profile)
@@ -1906,7 +1933,8 @@ def handle_save_profile(data, current_user=None):
             emit('error', {'error': error})
             return {'success': False, 'error': error}
         else:
-            payload = {'success': True, 'profile': profile}
+            payload = {'success': True,
+                       'profile': profile_manager.public_profile(profile)}
             emit('profile_saved', payload)
             handle_list_profiles(current_user=current_user)
             return payload
@@ -2823,7 +2851,7 @@ def handle_convert_legacy_command_set(data, current_user=None):
     payload = {
         'success': True,
         'command_set': command_set,
-        'profile': updated_profile,
+        'profile': profile_manager.public_profile(updated_profile),
     }
     emit('command_set_converted', payload)
     handle_list_command_sets(current_user=current_user)

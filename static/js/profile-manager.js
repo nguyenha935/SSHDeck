@@ -28,6 +28,9 @@ const ProfileManager = {
         document.getElementById('profileEditorPostConnectMode')?.addEventListener('change', () => {
             this.updateEditorVisibility();
         });
+        document.getElementById('profileEditorJumpHostSelect')?.addEventListener('change', () => {
+            this.updateEditorVisibility();
+        });
         document.getElementById('profileEditorUseDefaultParameters')?.addEventListener('change', () => {
             this.updateEditorVisibility();
         });
@@ -94,6 +97,19 @@ const ProfileManager = {
 
     getProfile(profileId) {
         return this.profiles.find(profile => profile && profile.id === profileId) || null;
+    },
+
+    // Whether a profile saved the password of this user@host:port. The page
+    // only ever sees the flag; the password itself stays on the server.
+    hasSavedPassword(endpoint) {
+        if (!endpoint) return false;
+        const host = String(endpoint.host || '').trim().toLowerCase();
+        const port = Number(endpoint.port) || 22;
+        return this.profiles.some(profile => profile
+            && profile.auth_type === 'password' && profile.has_password === true
+            && String(profile.host || '').trim().toLowerCase() === host
+            && (Number(profile.port) || 22) === port
+            && profile.username === endpoint.username);
     },
 
     getLaunchMode(profile) {
@@ -336,14 +352,33 @@ const ProfileManager = {
             document.getElementById('keySelect').value = profile.key_id;
         }
 
-        // Jump host (bastion) reference — the password is entered at connect time.
+        // A saved password is never sent to the page: the field stays empty and
+        // says so, and the server fills it in from the profile.
+        this.markSavedPassword('passwordInput', profile.has_password === true);
+
+        // Jump host (bastion) reference; its password may be saved the same way.
         const jumpHostSelect = document.getElementById('jumpHostSelect');
         if (jumpHostSelect) {
             jumpHostSelect.value = profile.jump_host_id || '';
             document.getElementById('jumpHostPasswordInput').value = '';
+            this.markSavedPassword('jumpHostPasswordInput',
+                profile.has_jump_password === true);
             if (window.JumpHostManager) {
                 window.JumpHostManager.updatePasswordVisibility();
             }
+        }
+    },
+
+    markSavedPassword(inputId, saved) {
+        const input = document.getElementById(inputId);
+        if (!input) return;
+        input.value = '';
+        input.placeholder = saved
+            ? this.t('profiles.passwordSaved', 'Saved with the profile')
+            : this.t('auth.password', 'Password');
+        if (inputId === 'passwordInput') {
+            input.required = !saved
+                && document.getElementById('authTypeSelect')?.value === 'password';
         }
     },
 
@@ -543,6 +578,8 @@ const ProfileManager = {
         document.getElementById('profileEditorCommandSelect').value = profile?.command_id || '';
         document.getElementById('profileEditorCommandSetSelect').value = profile?.command_set_id || '';
         document.getElementById('profileEditorStartupCommands').value = profile?.startup_commands || '';
+        this.resetEditorPassword('Password', profile?.has_password === true);
+        this.resetEditorPassword('JumpPassword', profile?.has_jump_password === true);
 
         const hasOverride = Object.prototype.hasOwnProperty.call(
             profile || {}, 'parameters_override'
@@ -558,10 +595,36 @@ const ProfileManager = {
         document.getElementById('profileEditorName')?.focus();
     },
 
+    resetEditorPassword(suffix, saved) {
+        const input = document.getElementById(`profileEditor${suffix}`);
+        if (input) input.value = '';
+        const clear = document.getElementById(`profileEditorClear${suffix}`);
+        if (clear) clear.checked = false;
+        document.getElementById(`profileEditorClear${suffix}Row`)
+            ?.classList.toggle('hidden', !saved);
+        const hint = document.getElementById(`profileEditor${suffix}Hint`);
+        if (hint) {
+            hint.textContent = saved
+                ? this.t('profiles.passwordKeepHint',
+                    'Saved, encrypted on the server. Leave blank to keep it.')
+                : this.t('profiles.passwordSaveHint',
+                    'Saved encrypted on the server, so the profile connects in one tap. Leave blank to type it each time.');
+        }
+    },
+
     updateEditorVisibility() {
         const authType = document.getElementById('profileEditorAuthType')?.value;
         document.getElementById('profileEditorKeyGroup')?.classList.toggle(
             'hidden', authType !== 'key'
+        );
+        document.getElementById('profileEditorPasswordGroup')?.classList.toggle(
+            'hidden', authType !== 'password'
+        );
+        const jumpHostId = document.getElementById('profileEditorJumpHostSelect')?.value;
+        const jumpHost = (window.JumpHostManager?.jumpHosts || [])
+            .find(item => item && item.id === jumpHostId);
+        document.getElementById('profileEditorJumpPasswordGroup')?.classList.toggle(
+            'hidden', jumpHost?.auth_type !== 'password'
         );
         const mode = document.getElementById('profileEditorPostConnectMode')?.value || 'none';
         document.getElementById('profileEditorCommandSetGroup')?.classList.toggle(
@@ -647,6 +710,17 @@ const ProfileManager = {
             startup_mode: mode,
         };
         if (this.editingProfileId) payload.id = this.editingProfileId;
+        // Only a typed password travels; blank keeps what is saved.
+        const password = document.getElementById('profileEditorPassword').value;
+        const jumpPassword = document.getElementById('profileEditorJumpPassword').value;
+        if (password) payload.password = password;
+        if (jumpPassword) payload.jump_password = jumpPassword;
+        if (document.getElementById('profileEditorClearPassword').checked) {
+            payload.clear_password = true;
+        }
+        if (document.getElementById('profileEditorClearJumpPassword').checked) {
+            payload.clear_jump_password = true;
+        }
         if (mode === 'command_set') {
             payload.command_set_id = document.getElementById(
                 'profileEditorCommandSetSelect'

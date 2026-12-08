@@ -140,7 +140,7 @@ the existing maximum 4096 characters for the resolved command text.
 Profiles are managed independently from connecting under the account menu.
 They can be created, inspected, updated, or deleted without opening an SSH
 session. A profile stores the selected post-connect mode and only its relevant
-reference or free text; credentials are never stored. Editing a referenced set
+reference or free text. Editing a referenced set
 or library command therefore updates every profile that uses its saved
 definition. A set cannot be deleted while a profile references it, and a
 user-created library command cannot be deleted while a set or profile
@@ -178,7 +178,7 @@ external service is required. Command sets are stored per user in the existing
 
 - **Password, SSH key or [Tailscale SSH](docs/tailscale-ssh.md)**, directly or through a **jump host**.
 - **Keys**: import RSA, Ed25519 or ECDSA private keys; they are stored encrypted at rest. Passphrase-protected imported keys and DSA keys are not supported.
-- **Profiles** save host, user, authentication choice, jump host and what to run after connecting. Profiles never store SSH passwords.
+- **Profiles** save host, user, authentication choice, jump host and what to run after connecting. A password profile can also save its password (and its jump host's), encrypted on the server with the account's key and never sent back to the browser, so it connects and reconnects in one tap. Leave the password blank to type it each time.
 - Tailscale SSH uses the SSHDeck node's shared identity and is limited to administrators and explicitly allowed users.
 
 <details>

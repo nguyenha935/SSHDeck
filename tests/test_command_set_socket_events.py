@@ -268,7 +268,8 @@ def test_convert_legacy_profile_creates_set_then_assigns_it(app, monkeypatch):
 
     with app.app_context():
         stored = profile_manager.get_profile(user_id, profile['id'])
-        assert stored == converted['profile']
+        # The page gets the public shape: secrets replaced by has_* flags.
+        assert profile_manager.public_profile(stored) == converted['profile']
 
 
 def test_convert_rejects_profile_without_legacy_commands(app, monkeypatch):

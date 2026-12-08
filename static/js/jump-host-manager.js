@@ -1,7 +1,8 @@
 /*
  * Jump host (bastion) management: a per-user list of reusable jump hosts the
- * user can pick in the New Connection dialog. Passwords are never stored — when
- * a password-auth jump host is selected, its password is entered at connect time.
+ * user can pick in the New Connection dialog. The list never stores a password:
+ * a password-auth jump host's password is typed at connect time, or saved
+ * encrypted with a profile that uses it (profile_manager.py).
  */
 window.JumpHostManager = {
     jumpHosts: [],
