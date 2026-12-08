@@ -2,7 +2,8 @@
 
 Mirrors profile_manager: a JSON file per user under their data dir. Stores only
 non-secret connection metadata (name/host/port/username/auth_type/key_id) — never
-a password, consistent with connection profiles.
+a password. A profile that references a jump host may optionally store an
+encrypted jump_password_enc in profiles.json (never returned to the browser).
 """
 import json
 import re

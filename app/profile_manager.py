@@ -111,7 +111,10 @@ def _merge_secrets(user_id, validated, payload, existing):
             validated[stored] = encrypt_key_content(user_id, value).decode('ascii')
         elif existing.get(stored) and payload.get(f'clear_{field}') is not True:
             validated[stored] = existing[stored]
-    if validated.get('auth_type') != 'password':
+    endpoint_changed = bool(existing) and not _same_endpoint(
+        existing, validated['host'], validated['port'], validated['username'])
+    if validated.get('auth_type') != 'password' or (
+            endpoint_changed and not payload.get('password')):
         validated.pop('password_enc', None)
     jump_host_id = validated.get('jump_host_id')
     if not jump_host_id or (existing.get('jump_host_id') != jump_host_id
@@ -135,30 +138,78 @@ def _same_endpoint(profile, host, port, username):
             and profile.get('username') == username)
 
 
-def _password_profile(user_id, host, port, username, profile_id=None):
-    for profile in load_profiles(user_id):
+def _password_profile(user_id, host, port, username, profile_id=None,
+                      jump_host_id=None):
+    want_jump = jump_host_id or None
+    matches = []
+    for idx, profile in enumerate(load_profiles(user_id)):
         if profile_id and profile.get('id') != profile_id:
+            continue
+        prof_jump = profile.get('jump_host_id') or None
+        if prof_jump != want_jump:
             continue
         if (profile.get('auth_type') == 'password' and profile.get('password_enc')
                 and _same_endpoint(profile, host, port, username)):
-            return profile
-    return None
+            matches.append((idx, profile))
+    if not matches:
+        return None
+    if profile_id or len(matches) == 1:
+        return matches[0][1]
+    # Q2-A: among multiple saved profiles for the same endpoint, use the most
+    # recently updated (falling back to created_at, then list order).
+    return max(
+        matches,
+        key=lambda item: (
+            item[1].get('updated_at') or item[1].get('created_at') or '',
+            item[0],
+        ),
+    )[1]
 
 
-def has_saved_password(user_id, host, port, username):
+def has_saved_password(user_id, host, port, username, jump_host_id=None):
     """Whether a reconnect to user@host:port can be served without the form."""
-    return _password_profile(user_id, host, port, username) is not None
+    return _password_profile(
+        user_id, host, port, username, jump_host_id=jump_host_id) is not None
 
 
-def saved_password(user_id, host, port, username, profile_id=None):
+def saved_password(user_id, host, port, username, profile_id=None,
+                   jump_host_id=None):
     """The saved target password for user@host:port, or None.
 
     With a profile id only that profile is used, and only when it still points
-    at the endpoint being connected; without one, any password profile of this
-    user for the same endpoint (the reconnect routes carry no profile id).
+    at the endpoint and jump-host boundary being connected; without one, only
+    profiles matching the same endpoint and jump_host_id (direct lookup uses
+    jump_host_id=None and never borrows a bastion profile's password).
     """
-    profile = _password_profile(user_id, host, port, username, profile_id)
+    profile = _password_profile(
+        user_id, host, port, username, profile_id, jump_host_id=jump_host_id)
     return _decrypt(user_id, profile['password_enc']) if profile else None
+
+
+def clear_deleted_jump_host(user_id, jump_host_id):
+    """Drop dangling jump_host_id and jump_password_enc after jump host deletion."""
+    if not jump_host_id:
+        return False
+    try:
+        with storage_lock(f'profiles:{user_id}'):
+            profiles, error = _load_profiles_for_write(user_id)
+            if error:
+                return False
+            changed = False
+            now = datetime.now(timezone.utc).isoformat()
+            for profile in profiles:
+                if profile.get('jump_host_id') == jump_host_id:
+                    profile.pop('jump_host_id', None)
+                    profile.pop('jump_password_enc', None)
+                    profile['updated_at'] = now
+                    changed = True
+            if changed:
+                return save_profiles(user_id, profiles)
+            return True
+    except Exception as exc:
+        log_error('Error clearing deleted jump host from profiles',
+                  user_id=user_id, error=str(exc))
+        return False
 
 
 def saved_jump_password(user_id, profile_id, host, port, username):

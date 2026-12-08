@@ -123,7 +123,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # auth.logoutLosesSessions in all six locales.
         "filename='js/i18n.js'": '?v=52',
         "filename='js/command-workspace.js'": '?v=4',
-        "filename='js/profile-manager.js'": '?v=6',
+        "filename='js/profile-manager.js'": '?v=7',
         "filename='js/jump-host-manager.js'": '?v=4',
         # v11: S17 FIX 4d completion -- the insert-at-prompt write goes through
         # window.emitTerminalInput, so it is no longer swallowed by tmux copy
@@ -263,7 +263,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v105: the keypad, Notes and its splitter are chrome, not a resize.
         # v108: the drop overlay leaves with a file drag that was not dropped.
         # v109: Send never focuses the composer.
-        "filename='js/app.js'": '?v=110',
+        "filename='js/app.js'": '?v=111',
         # v18: the Files browser hooks (expand, delegated render and menu, the
         # selection kept by name across a relist, one toast per error).
         # v19: the [SFTP]/[FM] console lines are gone.
@@ -377,7 +377,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
                 # refusal) as a notification.
                 # v69: a drag you can see -- the chip in hand follows the pointer
                 # with a tilt, displaced chips slide to their new slot (FLIP).
-                "filename='js/session-manager.js'": '?v=73',
+                "filename='js/session-manager.js'": '?v=74',
         # v33: S16/S3 -- W14-B-3 min-over-visible: TerminalManager
         # .reportVisibility emits client_visibility, the D3 cosmetic geometry
         # corrections (settled-frame recentre/pannable, fractional rect

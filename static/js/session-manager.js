@@ -224,7 +224,8 @@ const SessionManager = {
             port: data.port,
             username: data.username,
             auth_type: data.auth_type,
-            via_jump: data.via_jump,
+            via_jump: data.via_jump || null,
+            jump_host_id: data.jump_host_id || null,
             display_name: data.display_name,
             use_tmux: data.use_tmux || false,
             tmux_session_name: data.tmux_session_name || null,
@@ -476,6 +477,8 @@ const SessionManager = {
                 existing.isPersistentCandidate = true;
                 existing.useTmux = !!tmux_session_name;
                 existing.tmuxSessionName = tmux_session_name || null;
+                if (data.via_jump !== undefined) existing.viaJump = data.via_jump || null;
+                if (data.jump_host_id !== undefined) existing.jumpHostId = data.jump_host_id || null;
                 existing.savedPassword = data.saved_password === true;
                 this.updateSessionStatus(session_id, 'disconnected');
                 this.renderReconnectList();
@@ -509,7 +512,8 @@ const SessionManager = {
             terminalId,
             os: 'all',
             displayName: display_name || null,
-            viaJump: null,
+            viaJump: data.via_jump || null,
+            jumpHostId: data.jump_host_id || null,
             /*
              * useTmux mirrors the tmux IDENTITY the row actually carries, not the
              * fact that a candidate was offered.
@@ -642,7 +646,7 @@ const SessionManager = {
             tmuxSessionName: sessionData.tmux_session_name || null,
             keyId: sessionData.key_id || (pending && pending.keyId) || null,
             authType: sessionData.auth_type || (pending && pending.authType) || 'password',
-            jumpHostId: (pending && pending.jumpHostId) || null,
+            jumpHostId: sessionData.jump_host_id || (pending && pending.jumpHostId) || null,
             /*
              * Tri-state locale measurement from the backend probe.
              * `true`  = the attached tmux pane predates the UTF-8 locale fix;
@@ -748,7 +752,7 @@ const SessionManager = {
             keyId: sessionData.key_id || (pending && pending.keyId) || session.keyId || null,
             authType: sessionData.auth_type || (pending && pending.authType)
                 || session.authType || 'password',
-            jumpHostId: (pending && pending.jumpHostId) || session.jumpHostId || null,
+            jumpHostId: sessionData.jump_host_id || (pending && pending.jumpHostId) || session.jumpHostId || null,
             legacyTmuxLocale: sessionData.legacy_tmux_locale ?? null,
         });
         this.updateSessionStatus(sessionId, 'connected');
@@ -1890,9 +1894,7 @@ const SessionManager = {
          *     so, instead of opening the same bare connect modal Reset opens.
          */
         if (session.isPersistentCandidate) {
-            const authType = session.authType || (session.keyId ? 'key' : 'password');
-            if (session.keyId || authType === 'tailscale'
-                || !this.reconnectNeedsCredentials(sessionId)) {
+            if (!this.reconnectNeedsCredentials(sessionId)) {
                 this.directReconnect(sessionId);
             } else {
                 this.requestCandidateReconnect(sessionId);
@@ -2263,6 +2265,24 @@ const SessionManager = {
             authTypeSelect.value = authType;
             authTypeSelect.dispatchEvent(new Event('change'));
         }
+
+        if (session.keyId) {
+            const selectKey = () => {
+                const keySelect = document.getElementById('keySelect');
+                if (keySelect) {
+                    for (let opt of keySelect.options) {
+                        if (opt.value === session.keyId) {
+                            opt.selected = true;
+                            break;
+                        }
+                    }
+                }
+            };
+            selectKey();
+            setTimeout(selectKey, 200);
+        }
+
+        this.restoreReconnectJumpHost(session);
 
         // Same rule as prefillConnectionForm (defect 6): owning a tmux session
         // name is tmux intent, so a live reconnect of an attached session
@@ -4911,7 +4931,7 @@ const SessionManager = {
 
         // If persistent session with key_id, auto-select the key
         if (session.keyId) {
-            setTimeout(() => {
+            const selectKey = () => {
                 const keySelect = document.getElementById('keySelect');
                 if (keySelect) {
                     for (let opt of keySelect.options) {
@@ -4921,8 +4941,12 @@ const SessionManager = {
                         }
                     }
                 }
-            }, 200);
+            };
+            selectKey();
+            setTimeout(selectKey, 200);
         }
+
+        this.restoreReconnectJumpHost(session);
 
         /*
          * Pre-check tmux for any session that HAS a tmux identity, not only for
@@ -5077,9 +5101,40 @@ const SessionManager = {
      * Deferred with setTimeout so the caller finishes building the candidate
      * record before any emit reads it.
      */
+    restoreReconnectJumpHost(session) {
+        if (!session) return;
+        const jumpHostSelect = document.getElementById('jumpHostSelect');
+        if (!jumpHostSelect) return;
+        if (!session.jumpHostId && !session.viaJump) {
+            window.syncConnectionFormSecretState?.();
+            return;
+        }
+        let jh = null;
+        if (session.jumpHostId && window.JumpHostManager?.getById) {
+            jh = window.JumpHostManager.getById(session.jumpHostId);
+        }
+        if (!jh && session.viaJump && Array.isArray(window.JumpHostManager?.jumpHosts)) {
+            const needle = String(session.viaJump).trim().toLowerCase();
+            const matches = window.JumpHostManager.jumpHosts.filter(
+                item => item && String(item.host || '').trim().toLowerCase() === needle
+            );
+            if (matches.length === 1) {
+                jh = matches[0];
+            }
+        }
+        if (jh) {
+            jumpHostSelect.value = jh.id;
+            window.JumpHostManager?.updatePasswordVisibility?.();
+            window.syncConnectionFormSecretState?.();
+        } else {
+            window.setMissingBastionWarning?.(session.viaJump || session.jumpHostId);
+        }
+    },
+
     maybeAutoRestore(sessionId, authType) {
         const session = this.sessions[sessionId];
         if (!session || !session.isPersistentCandidate) return false;
+        if (session.viaJump || session.jumpHostId) return false;
         if (authType !== 'key' && authType !== 'tailscale'
             && !(authType === 'password' && session.savedPassword === true)) {
             return false;

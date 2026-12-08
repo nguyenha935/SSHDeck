@@ -119,13 +119,152 @@
         }
     };
 
+    const MISSING_BASTION_VALUE = '__missing_bastion__';
+
+    window.clearMissingBastionWarning = () => {
+        const form = document.getElementById('connectionForm');
+        if (form) {
+            delete form.dataset.missingBastion;
+        }
+        const opt = document.getElementById('jumpHostMissingOption');
+        if (opt) opt.remove();
+        const select = document.getElementById('jumpHostSelect');
+        if (select) {
+            select.classList.remove('is-invalid');
+            if (select.value === MISSING_BASTION_VALUE) {
+                select.value = '';
+            }
+        }
+        const warn = document.getElementById('jumpHostMissingWarning');
+        if (warn) {
+            warn.classList.add('hidden');
+            warn.textContent = '';
+        }
+    };
+
+    window.setMissingBastionWarning = (bastionLabel) => {
+        const form = document.getElementById('connectionForm');
+        const select = document.getElementById('jumpHostSelect');
+        const warn = document.getElementById('jumpHostMissingWarning');
+        if (form) {
+            form.dataset.missingBastion = 'true';
+        }
+        if (select) {
+            let opt = document.getElementById('jumpHostMissingOption');
+            if (!opt) {
+                opt = document.createElement('option');
+                opt.id = 'jumpHostMissingOption';
+                opt.value = MISSING_BASTION_VALUE;
+                opt.disabled = true;
+                select.insertBefore(opt, select.firstChild);
+            }
+            const label = bastionLabel ? ` (${bastionLabel})` : '';
+            opt.textContent = window.i18n
+                ? `${i18n.t('connection.jumpHost', 'Jump Host')} — ${bastionLabel || '?'}`
+                : `Missing jump host${label}`;
+            select.value = MISSING_BASTION_VALUE;
+            select.classList.add('is-invalid');
+        }
+        window.JumpHostManager?.updatePasswordVisibility?.();
+        if (warn) {
+            const msg = window.i18n
+                ? i18n.t('connection.missingBastionWarning')
+                : 'The jump host this session used is no longer available. Choose a jump host or select None before connecting.';
+            warn.textContent = bastionLabel ? `${msg} (${bastionLabel})` : msg;
+            warn.classList.remove('hidden');
+        }
+    };
+
+    function selectedProfileMatchesForm(profile) {
+        if (!profile) return false;
+        const host = String(document.getElementById('hostInput')?.value || '').trim().toLowerCase();
+        const port = Number(document.getElementById('portInput')?.value) || 22;
+        const username = String(document.getElementById('usernameInput')?.value || '').trim();
+        const authType = document.getElementById('authTypeSelect')?.value || 'password';
+        const keyId = document.getElementById('keySelect')?.value || '';
+        const rawJump = document.getElementById('jumpHostSelect')?.value || '';
+        if (rawJump === MISSING_BASTION_VALUE) return false;
+        if (String(profile.host || '').trim().toLowerCase() !== host) return false;
+        if ((Number(profile.port) || 22) !== port) return false;
+        if (String(profile.username || '').trim() !== username) return false;
+        if ((profile.auth_type || 'password') !== authType) return false;
+        if (authType === 'key' && (profile.key_id || '') !== keyId) return false;
+        if ((profile.jump_host_id || '') !== rawJump) return false;
+        return true;
+    }
+
+    function updateDuplicateEndpointHint() {
+        const check = document.getElementById('saveProfileCheck');
+        const hint = document.getElementById('profileHint');
+        if (!hint || !check) return;
+        if (!check.checked) return;
+        const host = String(document.getElementById('hostInput')?.value || '').trim().toLowerCase();
+        const port = Number(document.getElementById('portInput')?.value) || 22;
+        const username = String(document.getElementById('usernameInput')?.value || '').trim();
+        const rawJump = document.getElementById('jumpHostSelect')?.value || '';
+        const wantJump = (rawJump && rawJump !== MISSING_BASTION_VALUE) ? rawJump : null;
+        const hasDup = Boolean(host && username && (ProfileManager.profiles || []).some(p =>
+            p && String(p.host || '').trim().toLowerCase() === host
+            && (Number(p.port) || 22) === port
+            && String(p.username || '').trim() === username
+            && (p.jump_host_id || null) === wantJump
+        ));
+        if (hasDup) {
+            hint.classList.remove('hint-error');
+            hint.textContent = window.i18n
+                ? i18n.t('profiles.duplicateEndpointHint')
+                : 'A saved profile already points to this host; saving creates another profile.';
+        } else if (!document.getElementById('profileNameInput')?.value?.trim()) {
+            hint.textContent = '';
+        }
+    }
+
+    window.syncConnectionFormSecretState = () => {
+        const host = String(document.getElementById('hostInput')?.value || '').trim();
+        const port = Number(document.getElementById('portInput')?.value) || 22;
+        const username = String(document.getElementById('usernameInput')?.value || '').trim();
+        const authType = document.getElementById('authTypeSelect')?.value || 'password';
+        const rawJump = document.getElementById('jumpHostSelect')?.value || '';
+        const jumpHostId = (rawJump && rawJump !== MISSING_BASTION_VALUE) ? rawJump : null;
+        const profileId = document.getElementById('profileSelect')?.value || '';
+        const selectedProfile = profileId ? ProfileManager.getProfile(profileId) : null;
+        const matches = selectedProfile && selectedProfileMatchesForm(selectedProfile);
+
+        const targetSaved = authType === 'password' && (
+            (matches && selectedProfile.has_password === true)
+            || (rawJump !== MISSING_BASTION_VALUE && ProfileManager.hasSavedPassword({
+                host, port, username, jumpHostId,
+            }))
+        );
+        const jumpSaved = Boolean(matches && selectedProfile.has_jump_password === true
+            && selectedProfile.jump_host_id === jumpHostId);
+
+        const pwInput = document.getElementById('passwordInput');
+        if (pwInput && !pwInput.value) {
+            ProfileManager.markSavedPassword('passwordInput', targetSaved);
+        } else if (pwInput) {
+            pwInput.required = !targetSaved && authType === 'password';
+        }
+        const jpwInput = document.getElementById('jumpHostPasswordInput');
+        if (jpwInput && !jpwInput.value) {
+            ProfileManager.markSavedPassword('jumpHostPasswordInput', jumpSaved);
+        }
+        updateDuplicateEndpointHint();
+    };
+
     window.clearConnectionProfileState = () => {
         window.ConnectionCommandManager?.clear();
         ProfileManager.clearLegacyCommands();
+        window.clearMissingBastionWarning();
 
         const profileSelect = document.getElementById('profileSelect');
         if (profileSelect) {
             profileSelect.value = '';
+        }
+        const jumpHostSelect = document.getElementById('jumpHostSelect');
+        if (jumpHostSelect) {
+            jumpHostSelect.value = '';
+            window.JumpHostManager?.updatePasswordVisibility?.();
         }
         ProfileManager.markSavedPassword('passwordInput', false);
         ProfileManager.markSavedPassword('jumpHostPasswordInput', false);
@@ -1883,6 +2022,7 @@
             ConnectionCommandManager.clear();
             deleteBtn.style.display = 'none';
             delete deleteBtn.dataset.profileId;
+            window.syncConnectionFormSecretState();
             return null;
         }
 
@@ -1895,9 +2035,11 @@
             delete deleteBtn.dataset.profileId;
             return null;
         }
+        window.clearMissingBastionWarning();
         ProfileManager.selectProfile(profileId);
         deleteBtn.style.display = 'block';
         deleteBtn.dataset.profileId = profileId;
+        window.syncConnectionFormSecretState();
         return profile;
     }
 
@@ -4738,12 +4880,34 @@
                 return;
             }
 
-            // The profile the form was filled from, if any: its saved passwords
-            // are filled in by the server, never sent to this page.
+            const connectionForm = document.getElementById('connectionForm');
+            const jumpHostSelect = document.getElementById('jumpHostSelect');
+            const jumpHostId = jumpHostSelect ? jumpHostSelect.value : '';
+            if (connectionForm?.dataset.missingBastion === 'true'
+                || jumpHostId === MISSING_BASTION_VALUE) {
+                showNotification(
+                    window.i18n
+                        ? i18n.t('connection.missingBastionWarning')
+                        : 'The jump host this session used is no longer available. Choose a jump host or select None before connecting.',
+                    'error'
+                );
+                jumpHostSelect?.focus();
+                return;
+            }
+
+            // The profile the form was filled from, if it still matches what is
+            // currently in the form: its saved passwords are filled in by the
+            // server, never sent to this page.
             const profileId = document.getElementById('profileSelect')?.value || '';
-            const selectedProfile = profileId ? ProfileManager.getProfile(profileId) : null;
+            const rawSelectedProfile = profileId ? ProfileManager.getProfile(profileId) : null;
+            const selectedProfile = (rawSelectedProfile && selectedProfileMatchesForm(rawSelectedProfile))
+                ? rawSelectedProfile
+                : null;
             const savedPassword = authType === 'password' && !password
-                && ProfileManager.hasSavedPassword({ host, port, username });
+                && (selectedProfile?.has_password === true
+                    || ProfileManager.hasSavedPassword({
+                        host, port, username, jumpHostId: jumpHostId || null,
+                    }));
             if (authType === 'password' && !password && !savedPassword) {
                 showNotification('Password is required', 'error');
                 document.getElementById('passwordInput').focus();
@@ -4756,7 +4920,6 @@
             }
 
             // Optional jump host (bastion) — chosen from the saved list
-            const jumpHostId = document.getElementById('jumpHostSelect').value;
             let proxyJump = null;
             if (jumpHostId) {
                 const jh = window.JumpHostManager ? window.JumpHostManager.getById(jumpHostId) : null;
@@ -4861,6 +5024,7 @@
 
             if (proxyJump) {
                 connectionData.proxy_jump = proxyJump;
+                connectionData.jump_host_id = jumpHostId;
             }
 
             const useTmuxCheck = document.getElementById('useTmuxCheck');
@@ -5022,6 +5186,13 @@
 
         document.getElementById('authTypeSelect').addEventListener('change', (e) => {
             ProfileManager.handleAuthTypeChange(e.target.value);
+            window.syncConnectionFormSecretState();
+        });
+
+        ['hostInput', 'portInput', 'usernameInput', 'keySelect'].forEach(id => {
+            const el = document.getElementById(id);
+            el?.addEventListener('input', () => window.syncConnectionFormSecretState());
+            el?.addEventListener('change', () => window.syncConnectionFormSecretState());
         });
 
         /*
@@ -5036,14 +5207,19 @@
                 group.classList.toggle('hidden', !e.target.checked);
             }
             if (e.target.checked) {
+                updateDuplicateEndpointHint();
                 document.getElementById('profileNameInput')?.focus();
             }
         });
 
-        document.getElementById('jumpHostSelect').addEventListener('change', () => {
+        document.getElementById('jumpHostSelect').addEventListener('change', (e) => {
+            if (e.target.value !== MISSING_BASTION_VALUE) {
+                window.clearMissingBastionWarning();
+            }
             if (window.JumpHostManager) {
                 window.JumpHostManager.updatePasswordVisibility();
             }
+            window.syncConnectionFormSecretState();
         });
 
         document.getElementById('manageKeysBtn').addEventListener('click', () => {

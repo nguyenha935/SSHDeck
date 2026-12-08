@@ -192,6 +192,10 @@ class SSHSession(db.Model):
     # rollback container is backward-compatible with the migrated schema).
     pane_index = db.Column(db.Integer, nullable=True)
     snapshot_version = db.Column(db.Integer, nullable=False, default=1)
+    # Bastion identity persisted alongside the row so reconnect never
+    # degrades a jump-host session into a direct connection after restart.
+    via_jump = db.Column(db.String(256), nullable=True)
+    jump_host_id = db.Column(db.String(64), nullable=True)
 
     def __repr__(self):
         return f'<SSHSession id={self.session_id[:8]}... {self.username}@{self.host}:{self.port}>'
@@ -273,6 +277,10 @@ def ensure_ssh_session_columns():
         additions.append("ALTER TABLE ssh_sessions ADD COLUMN pane_index INTEGER")
     if 'snapshot_version' not in existing:
         additions.append("ALTER TABLE ssh_sessions ADD COLUMN snapshot_version INTEGER NOT NULL DEFAULT 1")
+    if 'via_jump' not in existing:
+        additions.append("ALTER TABLE ssh_sessions ADD COLUMN via_jump VARCHAR(256)")
+    if 'jump_host_id' not in existing:
+        additions.append("ALTER TABLE ssh_sessions ADD COLUMN jump_host_id VARCHAR(64)")
     for stmt in additions:
         db.session.execute(text(stmt))
     if added_auth_type:
