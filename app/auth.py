@@ -165,7 +165,19 @@ def sync_admin_users():
     if changed:
         db.session.commit()
 
-def register_socket_session(user_id, socket_sid, user_agent=None):
+import re as _re_browser
+
+BROWSER_ID_COOKIE = 'sshdeck_browser_id'
+BROWSER_ID_MAX_AGE = 365 * 24 * 60 * 60
+_BROWSER_ID_RE = _re_browser.compile(r'^[0-9a-f]{32}$')
+
+
+def is_valid_browser_id(value):
+    """Validate the 32-hex per-browser cookie token."""
+    return isinstance(value, str) and bool(_BROWSER_ID_RE.match(value))
+
+
+def register_socket_session(user_id, socket_sid, user_agent=None, browser_id=None):
     """
     Register a SocketIO session for a user.
 
@@ -184,11 +196,13 @@ def register_socket_session(user_id, socket_sid, user_agent=None):
     # a blanket clear.
     from .worker_guard import boot_id
 
+    valid_bid = browser_id if is_valid_browser_id(browser_id) else None
     socket_session = SocketSession(
         user_id=user_id,
         socket_sid=socket_sid,
         user_agent=user_agent,
-        worker_boot_id=boot_id()
+        worker_boot_id=boot_id(),
+        browser_id=valid_bid,
     )
     db.session.add(socket_session)
     db.session.commit()

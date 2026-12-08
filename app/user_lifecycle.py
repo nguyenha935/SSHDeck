@@ -148,6 +148,159 @@ def revoke_user_access(user_id, socketio_instance=None):
     return result
 
 
+def logout_browser_session(user_id, browser_id=None, socket_sid=None,
+                           socketio_instance=None):
+    """Sign out ONE browser cleanly while preserving remote tmux sessions (Q1-A).
+
+    OWNER RULING 2026-09-19 (docs/DECISIONS.md): logging out only ends
+    connections that have no tmux session; persistent tmux sessions survive
+    logout and are offered back on the next login.
+
+    Socket selection uses the dual key ``sshdeck_browser_id`` (HttpOnly, 1 year
+    so it outlives remember_token self-heal after the 30 min Flask session
+    expires) UNION ``form.socket_sid`` (for tabs open before the cookie existed).
+    When no browser_id is present and socket_sid is missing or unmatched,
+    revocation fails CLOSED and disconnects every SocketSession of the user
+    (still with ``kill_tmux=False`` and keeping persistent SSHSession rows).
+    If other devices of the same user remain connected, their SSH transports
+    are left untouched.
+    """
+    from .auth import is_valid_browser_id
+    from . import worker_guard
+
+    user_id = int(user_id)
+    result = {
+        'sockets': 0,
+        'remaining_sockets': 0,
+        'ssh_sessions': 0,
+        'pool_connections': 0,
+        'fail_closed': False,
+        'errors': [],
+    }
+
+    claim = db.session.get(WorkerClaim, worker_guard.CLAIM_ROW_ID)
+    if (claim is not None
+            and not worker_guard.guard_is_held()
+            and not worker_guard._claim_is_dead(claim)):
+        result['errors'].append(f"locality:{claim.pid}:{claim.boot_id}")
+        log_error(
+            "Refusing logout cleanup from a non-serving process: another live "
+            "worker holds the single-worker guard",
+            user_id=user_id, holder_pid=claim.pid,
+            holder_boot_id=claim.boot_id, pid=os.getpid())
+        return result
+
+    valid_bid = browser_id if is_valid_browser_id(browser_id) else None
+    valid_sid = (socket_sid.strip()[:128]
+                 if isinstance(socket_sid, str) and socket_sid.strip() else None)
+
+    all_rows = SocketSession.query.filter_by(user_id=user_id).all()
+    if not valid_bid and not valid_sid:
+        target_rows = list(all_rows)
+        result['fail_closed'] = True
+    elif valid_bid:
+        target_rows = [
+            row for row in all_rows
+            if row.browser_id == valid_bid
+            or (valid_sid and row.socket_sid == valid_sid)
+        ]
+    else:
+        target_rows = [row for row in all_rows if row.socket_sid == valid_sid]
+        if not target_rows and all_rows:
+            # No browser_id cookie and socket_sid did not match any live socket:
+            # fail closed so an unlabelled/stale logout cannot leave a socket open.
+            target_rows = list(all_rows)
+            result['fail_closed'] = True
+
+    target_sids = [row.socket_sid for row in target_rows]
+    result['sockets'] = len(target_sids)
+
+    if socketio_instance is None:
+        from . import socketio as socketio_instance
+
+    server = getattr(socketio_instance, 'server', None)
+    for sid in target_sids:
+        try:
+            ssh_manager.close_views_for_socket(sid, socketio_instance=socketio_instance)
+            ssh_manager.forget_input_turns(sid)
+        except Exception as exc:
+            result['errors'].append(f'view:{sid}:{exc}')
+        if server is not None:
+            try:
+                server.disconnect(sid, namespace='/')
+            except Exception as exc:
+                result['errors'].append(f'socket:{sid}:{exc}')
+                log_warning(
+                    "Failed to disconnect logged-out Socket.IO session",
+                    user_id=user_id, sid=sid, error=str(exc),
+                )
+
+    if target_sids:
+        try:
+            SocketSession.query.filter(
+                SocketSession.user_id == user_id,
+                SocketSession.socket_sid.in_(target_sids),
+            ).delete(synchronize_session=False)
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            result['errors'].append(f'database:sockets:{exc}')
+
+    remaining = SocketSession.query.filter_by(user_id=user_id).count()
+    result['remaining_sockets'] = remaining
+
+    if remaining == 0:
+        with ssh_manager.sessions_lock:
+            ssh_entries = [
+                (session_id, session_obj)
+                for session_id, session_obj in ssh_manager.sessions.items()
+                if str(session_obj.get('user_id')) == str(user_id)
+            ]
+
+        for session_id, session_obj in ssh_entries:
+            try:
+                if ssh_manager.close_session(
+                        session_id, kill_tmux=False, expected_session=session_obj):
+                    result['ssh_sessions'] += 1
+                else:
+                    result['errors'].append(f'ssh:{session_id}:close failed')
+            except Exception as exc:
+                result['errors'].append(f'ssh:{session_id}:{exc}')
+                log_warning(
+                    "Failed to detach SSH session on logout",
+                    user_id=user_id, session_id=session_id, error=str(exc),
+                )
+
+        try:
+            result['pool_connections'] = (
+                connection_pool.temp_connection_pool.close_all_user_connections(str(user_id))
+            )
+        except Exception as exc:
+            result['errors'].append(f'pool:{exc}')
+
+        try:
+            SSHSession.query.filter_by(
+                user_id=user_id, is_persistent=False
+            ).delete(synchronize_session=False)
+            SSHSession.query.filter_by(
+                user_id=user_id, is_persistent=True
+            ).update({'connected': False}, synchronize_session=False)
+            db.session.commit()
+        except Exception as exc:
+            db.session.rollback()
+            result['errors'].append(f'database:ssh:{exc}')
+
+    log_info(
+        "Browser session logged out",
+        user_id=user_id,
+        sockets=result['sockets'],
+        remaining_sockets=result['remaining_sockets'],
+        ssh_sessions=result['ssh_sessions'],
+        fail_closed=result['fail_closed'],
+    )
+    return result
+
+
 def quarantine_user_data(user_id):
     """Atomically move a user's files outside the active user namespace."""
     user_id = int(user_id)

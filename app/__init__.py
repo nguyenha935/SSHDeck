@@ -1,16 +1,18 @@
-from flask import (Flask, render_template, request, redirect, url_for, flash, jsonify,
+from flask import (Flask, g, render_template, request, redirect, url_for, flash, jsonify,
                    make_response, session, send_from_directory)
 from flask_socketio import SocketIO
 from flask_login import login_user, logout_user, login_required, current_user
-from flask_wtf.csrf import CSRFProtect
+from flask_wtf.csrf import CSRFProtect, generate_csrf
 from werkzeug.middleware.proxy_fix import ProxyFix
 from engineio import payload as engineio_payload
 import config
 import os
+import secrets
 from datetime import timezone
 from .models import db
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
-                   check_rate_limit, password_exceeds_bcrypt_limit)
+                   check_rate_limit, password_exceeds_bcrypt_limit,
+                   BROWSER_ID_COOKIE, BROWSER_ID_MAX_AGE, is_valid_browser_id)
 from .audit_logger import (log_rate_limit_exceeded, log_info, log_warning, log_error,
                               log_login_attempt, log_logout, log_registration, log_password_change)
 from .user_settings import VALID_THEMES, get_user_settings
@@ -120,10 +122,26 @@ def create_app():
     # form -- the whole body -- ahead of every view.
     app.config['MAX_CONTENT_LENGTH'] = config.MAX_REQUEST_SIZE
 
+    def _ensure_browser_id():
+        existing = request.cookies.get(BROWSER_ID_COOKIE)
+        if is_valid_browser_id(existing):
+            g.sshdeck_browser_id = existing
+            return existing
+        minted = secrets.token_hex(16)
+        g.sshdeck_browser_id = minted
+        g.sshdeck_set_browser_id = True
+        return minted
+
     @app.before_request
     def raise_the_upload_limit():
         if request.endpoint == 'api_upload' and current_user.is_authenticated:
             request.max_content_length = config.MAX_UPLOAD_SIZE
+
+    @app.before_request
+    def ensure_browser_identity_cookie():
+        if (request.endpoint not in ('logout', 'static')
+                and current_user.is_authenticated):
+            _ensure_browser_id()
 
     @app.errorhandler(413)
     def request_too_large(error):
@@ -214,6 +232,26 @@ def create_app():
 
         if not config.DEBUG:
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
+
+        cookie_path = url_prefix or '/'
+        if getattr(g, 'sshdeck_clear_browser_id', False):
+            response.delete_cookie(
+                BROWSER_ID_COOKIE,
+                path=cookie_path,
+                httponly=True,
+                samesite='Lax',
+                secure=config.SESSION_COOKIE_SECURE,
+            )
+        elif getattr(g, 'sshdeck_set_browser_id', False) and getattr(g, 'sshdeck_browser_id', None):
+            response.set_cookie(
+                BROWSER_ID_COOKIE,
+                g.sshdeck_browser_id,
+                max_age=BROWSER_ID_MAX_AGE,
+                httponly=True,
+                samesite='Lax',
+                secure=config.SESSION_COOKIE_SECURE,
+                path=cookie_path,
+            )
 
         return response
 
@@ -365,6 +403,7 @@ def create_app():
                 session.clear()
                 remember_me = request.form.get('remember') == 'on'
                 login_user(user, remember=remember_me)
+                _ensure_browser_id()
                 log_login_attempt(username, True, client_ip, request.user_agent.string)
                 return redirect(safe_next() or url_for('index'))
             else:
@@ -401,6 +440,7 @@ def create_app():
                 if user:
                     session.clear()
                     login_user(user)
+                    _ensure_browser_id()
                     log_registration(username, True, client_ip)
                     flash('Account created successfully!', 'success')
                     return redirect(url_for('index'))
@@ -409,15 +449,42 @@ def create_app():
                     flash(error, 'error')
         return render_template('register.html', lang=reader_language(), theme=reader_theme())
 
+    @app.route('/api/auth/csrf', methods=['GET'])
+    @login_required
+    def api_auth_csrf():
+        """Mint/refresh a CSRF token bound to the current Flask session.
+
+        When the 30-min `session` cookie expires while `remember_token` and
+        `sshdeck_browser_id` remain valid, a same-origin GET here lets
+        Flask-Login re-hydrate `session` from `remember_token` and return a
+        fresh `csrf_token` so POST /logout succeeds cleanly without weakening
+        CSRF protection.
+        """
+        g.pop('csrf_token', None)
+        resp = jsonify({'csrf_token': generate_csrf()})
+        resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
+        resp.headers['Pragma'] = 'no-cache'
+        return resp
+
     @app.route('/logout', methods=['POST'])
     @login_required
     def logout():
         from . import user_lifecycle
 
         user_id = current_user.id
+        raw_bid = request.cookies.get(BROWSER_ID_COOKIE)
+        browser_id = raw_bid if is_valid_browser_id(raw_bid) else None
+        raw_sid = (request.form.get('socket_sid') or '').strip()[:128] or None
         log_logout(current_user.username, get_client_ip())
-        user_lifecycle.revoke_user_access(user_id, socketio)
+        user_lifecycle.logout_browser_session(
+            user_id,
+            browser_id=browser_id,
+            socket_sid=raw_sid,
+            socketio_instance=socketio,
+        )
+        session.clear()
         logout_user()
+        g.sshdeck_clear_browser_id = True
         return redirect(url_for('login'))
 
     @app.route('/change-password')

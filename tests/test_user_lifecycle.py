@@ -171,25 +171,310 @@ class TestUserAccessRevocation:
         assert response.get_json()['user']['is_locked'] is True
         assert revoked == [target_id]
 
-    def test_logout_revokes_current_user_access(self, app, client, monkeypatch):
+    def test_logout_uses_browser_session_cleanup_not_destructive_revoke(
+            self, app, client, monkeypatch):
+        """Restated (class a, OWNER RULING 2026-09-19 docs/DECISIONS.md):
+        POST /logout calls logout_browser_session (which preserves tmux and
+        other signed-in devices) rather than revoke_user_access (kill_tmux=True),
+        and clears the sshdeck_browser_id cookie."""
         with app.app_context():
             user = _create_user('logoutuser')
             user_id = user.id
 
-        _login(client, 'logoutuser')
-        revoked = []
+        login_resp = client.post('/login', data={
+            'username': 'logoutuser',
+            'password': 'password123',
+        })
+        assert login_resp.status_code == 302
+        set_cookies = login_resp.headers.getlist('Set-Cookie')
+        assert any('sshdeck_browser_id=' in c and 'HttpOnly' in c for c in set_cookies)
 
+        called = []
+        destructive = []
         import app.user_lifecycle as lifecycle
         monkeypatch.setattr(
             lifecycle,
+            'logout_browser_session',
+            lambda uid, browser_id=None, socket_sid=None, socketio_instance=None: called.append(
+                (uid, browser_id, socket_sid)),
+        )
+        monkeypatch.setattr(
+            lifecycle,
             'revoke_user_access',
-            lambda user_id, socketio_instance=None: revoked.append(user_id),
+            lambda *a, **k: destructive.append((a, k)),
         )
 
-        response = client.post('/logout')
+        response = client.post('/logout', data={'socket_sid': 'sid-from-form'})
 
         assert response.status_code == 302
-        assert revoked == [user_id]
+        assert destructive == []
+        assert len(called) == 1
+        assert called[0][0] == user_id
+        assert called[0][1] is not None and len(called[0][1]) == 32
+        assert called[0][2] == 'sid-from-form'
+        logout_cookies = response.headers.getlist('Set-Cookie')
+        assert any('sshdeck_browser_id=;' in c or 'Max-Age=0' in c for c in logout_cookies)
+
+    def test_logout_preserves_tmux_and_persistent_rows_when_last_device(
+            self, app, monkeypatch):
+        from types import SimpleNamespace
+        from app import ssh_manager
+        from app.models import db, SocketSession, SSHSession
+        from app.user_lifecycle import logout_browser_session
+
+        with app.app_context():
+            user = _create_user('logout_last')
+            bid = 'a' * 32
+            db.session.add_all([
+                SocketSession(user_id=user.id, socket_sid='sid-a', browser_id=bid),
+                SSHSession(session_id='s-tmux', user_id=user.id, host='h', port=22,
+                           username='root', connected=True, is_persistent=True,
+                           tmux_session_name='tmux_keep'),
+                SSHSession(session_id='s-plain', user_id=user.id, host='h', port=22,
+                           username='root', connected=True, is_persistent=False),
+            ])
+            db.session.commit()
+            uid = user.id
+
+        monkeypatch.setitem(ssh_manager.sessions, 's-tmux', {'user_id': uid, 'use_tmux': True})
+        monkeypatch.setitem(ssh_manager.sessions, 's-plain', {'user_id': uid, 'use_tmux': False})
+        closed = []
+        disconnected = []
+        monkeypatch.setattr(
+            ssh_manager, 'close_session',
+            lambda sid, kill_tmux=False, expected_session=None: (
+                closed.append((sid, kill_tmux)) or True),
+        )
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+
+        with app.app_context():
+            res = logout_browser_session(uid, browser_id=bid, socket_sid='sid-a',
+                                         socketio_instance=fake_sio)
+            assert res['sockets'] == 1 and res['remaining_sockets'] == 0
+            assert disconnected == ['sid-a']
+            assert sorted(closed) == [('s-plain', False), ('s-tmux', False)]
+            assert SocketSession.query.filter_by(user_id=uid).count() == 0
+            kept = SSHSession.query.filter_by(session_id='s-tmux').first()
+            assert kept is not None and kept.is_persistent is True and kept.connected is False
+            assert SSHSession.query.filter_by(session_id='s-plain').first() is None
+
+    def test_logout_isolates_other_devices_and_keeps_transports_alive(
+            self, app, monkeypatch):
+        from types import SimpleNamespace
+        from app import ssh_manager
+        from app.models import db, SocketSession, SSHSession
+        from app.user_lifecycle import logout_browser_session
+
+        with app.app_context():
+            user = _create_user('logout_multi')
+            bid_a = 'a' * 32
+            bid_b = 'b' * 32
+            db.session.add_all([
+                SocketSession(user_id=user.id, socket_sid='sid-a1', browser_id=bid_a),
+                SocketSession(user_id=user.id, socket_sid='sid-a2', browser_id=bid_a),
+                SocketSession(user_id=user.id, socket_sid='sid-b1', browser_id=bid_b),
+                SSHSession(session_id='s-shared', user_id=user.id, host='h', port=22,
+                           username='root', connected=True, is_persistent=True,
+                           tmux_session_name='tmux_shared'),
+            ])
+            db.session.commit()
+            uid = user.id
+
+        monkeypatch.setitem(ssh_manager.sessions, 's-shared', {'user_id': uid, 'use_tmux': True})
+        closed = []
+        disconnected = []
+        monkeypatch.setattr(ssh_manager, 'close_session',
+                            lambda *a, **k: closed.append((a, k)) or True)
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+
+        with app.app_context():
+            res = logout_browser_session(uid, browser_id=bid_a, socketio_instance=fake_sio)
+            assert res['remaining_sockets'] == 1
+            assert sorted(disconnected) == ['sid-a1', 'sid-a2']
+            assert closed == []
+            remaining = [r.socket_sid for r in SocketSession.query.filter_by(user_id=uid).all()]
+            assert remaining == ['sid-b1']
+            row = SSHSession.query.filter_by(session_id='s-shared').first()
+            assert row is not None and row.connected is True
+
+    def test_logout_revokes_socket_self_healed_via_remember_token(
+            self, app, client, monkeypatch):
+        """QA #1 regression pin: after the 30-min Flask session expires and
+        handle_connect self-heals via remember_token, sshdeck_browser_id still
+        links the self-healed SocketSession to POST /logout."""
+        from flask import request
+        from types import SimpleNamespace
+        from app.models import db, SocketSession
+        import app.socket_events as socket_events
+        import app.user_lifecycle as lifecycle
+
+        with app.app_context():
+            user = _create_user('remember_user')
+            uid = user.id
+
+        resp = client.post('/login', data={
+            'username': 'remember_user',
+            'password': 'password123',
+            'remember': 'on',
+        })
+        assert resp.status_code == 302
+        rem_cookie = client.get_cookie('remember_token')
+        bid_cookie = client.get_cookie('sshdeck_browser_id')
+        assert rem_cookie is not None and bid_cookie is not None
+        bid = bid_cookie.value
+        remember = rem_cookie.value
+
+        # Simulate expired Flask session: drop `session` cookie, keep remember_token + sshdeck_browser_id.
+        client.delete_cookie('session')
+        monkeypatch.setattr(socket_events, 'emit', lambda *_a, **_k: None)
+        monkeypatch.setattr(socket_events, 'join_room', lambda *_a, **_k: None)
+        monkeypatch.setattr(socket_events, 'restore_user_sessions', lambda *_a, **_k: None)
+        cookie_hdr = f'remember_token={remember}; sshdeck_browser_id={bid}'
+        with app.test_request_context('/socket.io', headers={'Cookie': cookie_hdr}):
+            request.sid = 'healed-sid-1'
+            assert socket_events.handle_connect() is not False
+
+        with app.app_context():
+            row = SocketSession.query.filter_by(socket_sid='healed-sid-1').first()
+            assert row is not None and row.user_id == uid and row.browser_id == bid
+
+        disconnected = []
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+        monkeypatch.setattr('app.socketio', fake_sio)
+
+        logout_resp = client.post('/logout')
+        assert logout_resp.status_code == 302
+        assert disconnected == ['healed-sid-1']
+        assert client.get('/login').status_code == 200
+        with app.app_context():
+            assert SocketSession.query.filter_by(user_id=uid).count() == 0
+
+    def test_logout_supports_form_sid_fallback_and_fail_closed(self, app, monkeypatch):
+        from types import SimpleNamespace
+        from app.models import db, SocketSession
+        from app.user_lifecycle import logout_browser_session
+
+        with app.app_context():
+            user = _create_user('logout_fallback')
+            uid = user.id
+            db.session.add_all([
+                SocketSession(user_id=uid, socket_sid='predeploy-sid', browser_id=None),
+                SocketSession(user_id=uid, socket_sid='other-dev-sid', browser_id='c' * 32),
+            ])
+            db.session.commit()
+
+        disconnected = []
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+
+        # Pre-deploy tab without browser_id cookie sends form.socket_sid -> disconnects only that tab.
+        with app.app_context():
+            res = logout_browser_session(uid, browser_id=None, socket_sid='predeploy-sid',
+                                         socketio_instance=fake_sio)
+            assert disconnected == ['predeploy-sid']
+            assert res['remaining_sockets'] == 1
+            assert res['fail_closed'] is False
+
+        # Bare curl/empty logout (both browser_id and socket_sid absent) -> fail-closed revokes remaining socket.
+        disconnected.clear()
+        with app.app_context():
+            res = logout_browser_session(uid, browser_id=None, socket_sid=None,
+                                         socketio_instance=fake_sio)
+            assert disconnected == ['other-dev-sid']
+            assert res['fail_closed'] is True
+            assert SocketSession.query.filter_by(user_id=uid).count() == 0
+
+    def test_logout_succeeds_with_csrf_enabled_after_session_cookie_expires(
+            self, app, client, monkeypatch):
+        """With WTF_CSRF_ENABLED=True (production default), expiring the 30-min
+        `session` cookie invalidates the page's stale <meta name="csrf-token">.
+        Calling GET /api/auth/csrf re-hydrates `session` via `remember_token` and
+        returns a fresh CSRF token so POST /logout succeeds and revokes the
+        self-healed SocketSession."""
+        import re
+        from types import SimpleNamespace
+        from flask import request
+        from app.models import SocketSession
+        import app.socket_events as socket_events
+
+        monkeypatch.setitem(app.config, 'WTF_CSRF_ENABLED', True)
+
+        with app.app_context():
+            user = _create_user('csrf_remember_user')
+            uid = user.id
+
+        login_page = client.get('/login')
+        assert login_page.status_code == 200
+        login_html = login_page.get_data(as_text=True)
+        m_login = (
+            re.search(r'name=["\']csrf_token["\'][^>]*value=["\']([^"\']+)["\']', login_html)
+            or re.search(r'value=["\']([^"\']+)["\'][^>]*name=["\']csrf_token["\']', login_html)
+        )
+        assert m_login is not None, "Expected csrf_token hidden input on /login"
+        login_csrf = m_login.group(1)
+
+        login_resp = client.post('/login', data={
+            'username': 'csrf_remember_user',
+            'password': 'password123',
+            'remember': 'on',
+            'csrf_token': login_csrf,
+        })
+        assert login_resp.status_code == 302
+
+        index_resp = client.get('/')
+        assert index_resp.status_code == 200
+        index_html = index_resp.get_data(as_text=True)
+        m_meta = (
+            re.search(r'name=["\']csrf-token["\'][^>]*content=["\']([^"\']+)["\']', index_html)
+            or re.search(r'content=["\']([^"\']+)["\'][^>]*name=["\']csrf-token["\']', index_html)
+        )
+        assert m_meta is not None, "Expected csrf-token meta tag on /"
+        stale_csrf = m_meta.group(1)
+
+        rem_cookie = client.get_cookie('remember_token')
+        bid_cookie = client.get_cookie('sshdeck_browser_id')
+        assert rem_cookie is not None and bid_cookie is not None
+        remember = rem_cookie.value
+        bid = bid_cookie.value
+
+        # Expire `session` cookie while keeping remember_token + sshdeck_browser_id.
+        # Posting the stale meta CSRF token directly must fail with 400.
+        client.delete_cookie('session')
+        stale_resp = client.post('/logout', data={'csrf_token': stale_csrf})
+        assert stale_resp.status_code == 400
+
+        # Reset expired-session state and self-heal a socket via remember_token.
+        client.delete_cookie('session')
+        monkeypatch.setattr(socket_events, 'emit', lambda *_a, **_k: None)
+        monkeypatch.setattr(socket_events, 'join_room', lambda *_a, **_k: None)
+        monkeypatch.setattr(socket_events, 'restore_user_sessions', lambda *_a, **_k: None)
+        cookie_hdr = f'remember_token={remember}; sshdeck_browser_id={bid}'
+        with app.test_request_context('/socket.io', headers={'Cookie': cookie_hdr}):
+            request.sid = 'healed-csrf-sid'
+            assert socket_events.handle_connect() is not False
+
+        # Refresh CSRF over same-origin GET /api/auth/csrf.
+        csrf_resp = client.get('/api/auth/csrf')
+        assert csrf_resp.status_code == 200
+        assert 'no-store' in csrf_resp.headers.get('Cache-Control', '')
+        fresh_csrf = (csrf_resp.get_json() or {}).get('csrf_token')
+        assert isinstance(fresh_csrf, str) and len(fresh_csrf) > 10
+
+        disconnected = []
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+        monkeypatch.setattr('app.socketio', fake_sio)
+
+        logout_resp = client.post('/logout', data={'csrf_token': fresh_csrf})
+        assert logout_resp.status_code == 302
+        assert '/login' in logout_resp.headers.get('Location', '')
+        assert disconnected == ['healed-csrf-sid']
+        assert client.get('/login').status_code == 200
+        with app.app_context():
+            assert SocketSession.query.filter_by(user_id=uid).count() == 0
 
 
 class TestRevokeLocality:

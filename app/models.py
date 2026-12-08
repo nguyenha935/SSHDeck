@@ -124,6 +124,10 @@ class SocketSession(db.Model):
     # blanket-clear: only rows whose boot id is stale or NULL are removed, and
     # only while the single-worker guard is held (see app/worker_guard.py).
     worker_boot_id = db.Column(db.String(36), nullable=True, index=True)
+    # Per-browser HttpOnly cookie identity (sshdeck_browser_id) so POST /logout
+    # revokes every socket of the logging-out browser even after flask.session
+    # expired and self-healed through remember_token, without touching other devices.
+    browser_id = db.Column(db.String(64), nullable=True, index=True)
 
     def __repr__(self):
         return f'<SocketSession user_id={self.user_id} sid={self.socket_sid[:8]}...>'
@@ -219,6 +223,9 @@ def ensure_socket_session_columns():
     if 'worker_boot_id' not in existing:
         additions.append(
             "ALTER TABLE socket_sessions ADD COLUMN worker_boot_id VARCHAR(36)")
+    if 'browser_id' not in existing:
+        additions.append(
+            "ALTER TABLE socket_sessions ADD COLUMN browser_id VARCHAR(64)")
     for stmt in additions:
         db.session.execute(text(stmt))
     if additions:

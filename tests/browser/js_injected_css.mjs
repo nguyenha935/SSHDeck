@@ -661,7 +661,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v107: the connect counter says when tmux is being installed.
         // v108: the drop overlay leaves with a file drag that was not dropped.
         // v109: Send never focuses the composer.
-        ['js/app.js', 111],
+        ['js/app.js', 112],
         // v9: 0209f10 raise. v10: P1 D2 trigger-anchored More-sheet position
         // (top = trigger.bottom+1, bottom auto, measured maxHeight) — Entry 27 R4.
         // v14: the theme and language pickers moved to Settings.
