@@ -10,6 +10,7 @@ Key derivation:
 """
 
 import base64
+import functools
 import hashlib
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives import hashes
@@ -19,6 +20,8 @@ from .audit_logger import log_info, log_warning, log_error
 
 _DERIVATION_SALT = b'sshdeck_key_encryption_v1'
 
+
+@functools.lru_cache(maxsize=256)
 def _derive_key(secret: str, user_id: str) -> bytes:
     """
     Derive a Fernet-compatible encryption key from secret and user_id.
@@ -43,6 +46,12 @@ def _derive_key(secret: str, user_id: str) -> bytes:
 
     key = kdf.derive(combined)
     return base64.urlsafe_b64encode(key)
+
+
+def clear_derived_key_cache() -> None:
+    """Clear cached PBKDF2-derived per-user Fernet keys."""
+    _derive_key.cache_clear()
+
 
 def get_user_fernet(user_id: str) -> Fernet:
     """
