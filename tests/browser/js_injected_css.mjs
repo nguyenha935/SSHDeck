@@ -446,7 +446,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v18: the Files browser hooks (expand, delegated render and menu).
         // v20: the quick-connect captions mark the required fields.
         // v21: opening and closing the Files panel is chrome, not a resize.
-        ['js/sftp-file-manager.js', 21],
+        ['js/file-transfer.js', 3],
+        ['js/sftp-file-manager.js', 22],
         // v2: the control that opened a menu closes it; Upload / Download in
         // the phone's menu.
         ['js/files-browser.js', 3],

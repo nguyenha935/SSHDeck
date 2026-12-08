@@ -45,6 +45,19 @@ MAX_UPLOAD_SIZE = 1024 * 1024 * 100
 # Every other HTTP request body is bounded by this (app.create_app).
 MAX_REQUEST_SIZE = int(os.environ.get('MAX_REQUEST_SIZE', str(1024 * 1024)))
 MAX_EDITOR_FILE_SIZE = int(os.environ.get('MAX_EDITOR_FILE_SIZE', str(5 * 1024 * 1024)))
+# Engine.IO buffer cap for authenticated sockets (large enough for inline editor
+# save_file JSON/UTF-8 overhead up to 2x MAX_EDITOR_FILE_SIZE = 10 MB; file
+# uploads stream over HTTP POST /api/upload instead of WebSocket frames).
+SOCKETIO_MAX_HTTP_BUFFER_SIZE = int(
+    os.environ.get(
+        'SOCKETIO_MAX_HTTP_BUFFER_SIZE',
+        str(max(MAX_REQUEST_SIZE, MAX_EDITOR_FILE_SIZE * 2)),
+    )
+)
+# Hard WSGI cap for unauthenticated POST /socket.io/ polling bodies.
+SOCKETIO_UNAUTH_MAX_BODY = int(
+    os.environ.get('SOCKETIO_UNAUTH_MAX_BODY', str(64 * 1024))
+)
 
 # Admin panel: comma-separated usernames granted admin on startup; the first
 # ever-registered user also becomes admin automatically (handled in auth).

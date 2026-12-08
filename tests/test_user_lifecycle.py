@@ -717,3 +717,31 @@ class TestSafeUserDeletion:
             assert db.session.get(User, target_id) is not None
             assert db.session.get(User, target_id).is_locked is True
             assert marker.read_text(encoding='utf-8') == 'restore-me'
+
+
+    def test_logout_browser_session_unmarks_authenticated_eio_sid(self, app):
+        from types import SimpleNamespace
+        from app.models import db, SocketSession
+        from app.user_lifecycle import logout_browser_session
+        import app.socket_events as socket_events
+
+        with app.app_context():
+            user = _create_user('logout_eio_unmark')
+            uid = user.id
+            bid = 'e' * 32
+            db.session.add(SocketSession(
+                user_id=uid, socket_sid='sid-logout-eio', browser_id=bid))
+            db.session.commit()
+
+        assert socket_events.mark_authenticated_socket('sid-logout-eio', 'eio-logout-1') is True
+        assert socket_events.is_authenticated_eio_sid('eio-logout-1') is True
+
+        disconnected = []
+        fake_sio = SimpleNamespace(server=SimpleNamespace(
+            disconnect=lambda sid, namespace='/': disconnected.append(sid)))
+
+        with app.app_context():
+            res = logout_browser_session(uid, browser_id=bid, socketio_instance=fake_sio)
+            assert res['sockets'] == 1
+            assert disconnected == ['sid-logout-eio']
+        assert socket_events.is_authenticated_eio_sid('eio-logout-1') is False

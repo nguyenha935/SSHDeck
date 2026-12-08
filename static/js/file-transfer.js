@@ -27,30 +27,66 @@ const FileTransferManager = {
         });
     },
 
+    _activeHttpUploads: null,
+    _completedBySocket: null,
+
     uploadFile(sessionId, file, remotePath) {
-        const reader = new FileReader();
+        this._activeHttpUploads = this._activeHttpUploads || new Set();
+        this._completedBySocket = this._completedBySocket || new Set();
+        const key = `${sessionId}:${remotePath}:${file.name}`;
+        this._activeHttpUploads.add(key);
+        this._completedBySocket.delete(key);
+        this.showUploadProgress(0);
 
-        reader.onload = (e) => {
-            const arrayBuffer = e.target.result;
-            const base64Data = this.arrayBufferToBase64(arrayBuffer);
+        const formData = new FormData();
+        formData.append('file', file);
+        formData.append('file_size', String(file.size ?? 0));
+        formData.append('session_id', sessionId);
+        formData.append('remote_path', remotePath);
+        if (window.socket && window.socket.id) {
+            formData.append('socket_sid', window.socket.id);
+        }
 
-            if (window.socket) {
-                window.socket.emit('upload_file', {
-                    session_id: sessionId,
-                    filename: file.name,
-                    file_data: base64Data,
-                    remote_path: remotePath
-                });
+        const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
+            || document.querySelector('input[name="csrf_token"]')?.value;
+        const headers = {};
+        if (csrfToken) {
+            headers['X-CSRFToken'] = csrfToken;
+        }
 
-                this.showUploadProgress(0);
+        return fetch((window.APP_ROOT || '') + '/api/upload', {
+            method: 'POST',
+            body: formData,
+            headers: headers,
+            credentials: 'same-origin',
+        })
+        .then(async (response) => {
+            let data = null;
+            try {
+                data = await response.json();
+            } catch (_e) {
+                data = null;
             }
-        };
-
-        reader.onerror = (e) => {
-            window.showNotification('File read error', 'error');
-        };
-
-        reader.readAsArrayBuffer(file);
+            if (!response.ok || !data || !data.success) {
+                const msg = (data && data.error) || `Upload failed (${response.status})`;
+                throw new Error(msg);
+            }
+            this.hideUploadProgress();
+            if (!this._completedBySocket.has(key) && !window._currentUploadBatchId) {
+                window.showNotification(`Uploaded: ${file.name}`, 'success');
+            }
+            document.getElementById('uploadForm')?.reset();
+            return data;
+        })
+        .catch((err) => {
+            this.hideUploadProgress();
+            window.showNotification(err?.message || 'Upload failed', 'error');
+            return null;
+        })
+        .finally(() => {
+            this._activeHttpUploads.delete(key);
+            this._completedBySocket.delete(key);
+        });
     },
 
     downloadFile(sessionId, remotePath) {
@@ -131,25 +167,20 @@ const FileTransferManager = {
     handleTransferComplete(data) {
         if (data.type === 'upload') {
             this.hideUploadProgress();
+            const key = `${data.session_id || ''}:${data.remote_path || ''}:${data.filename || ''}`;
+            if (this._activeHttpUploads && this._activeHttpUploads.has(key)) {
+                this._completedBySocket = this._completedBySocket || new Set();
+                this._completedBySocket.add(key);
+            }
 
             if (!window._currentUploadBatchId) {
                 window.showNotification(`Uploaded: ${data.filename}`, 'success');
             }
 
-            document.getElementById('uploadForm').reset();
+            document.getElementById('uploadForm')?.reset();
         } else if (data.type === 'download') {
             this.hideDownloadProgress();
         }
-    },
-
-    arrayBufferToBase64(buffer) {
-        let binary = '';
-        const bytes = new Uint8Array(buffer);
-        const len = bytes.byteLength;
-        for (let i = 0; i < len; i++) {
-            binary += String.fromCharCode(bytes[i]);
-        }
-        return btoa(binary);
     },
 
     /* ------------------------------------------------------------------------

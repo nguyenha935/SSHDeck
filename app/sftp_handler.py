@@ -569,42 +569,69 @@ def emit_transfer_event(socketio_instance, to_sid, event, payload):
         socketio_instance.emit(event, payload, to=to_sid)
 
 
-def upload_file_chunked(session_id, filename, chunks, remote_path, socketio_instance=None,
-                        to_sid=None):
-    """Upload file from chunks sent by client."""
+def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
+                       max_bytes=None, socketio_instance=None, to_sid=None):
+    """Stream an uploaded file directly to SFTP in CHUNK_SIZE increments.
+
+    Never buffers the whole file in memory, handles 0-byte files cleanly
+    without division by zero, and enforces ``max_bytes`` while reading.
+    """
     try:
         safe_path = sanitize_path(remote_path)
         if safe_path is None:
             return False, "Invalid remote path"
 
-        total_size = sum(len(chunk) for chunk in chunks)
+        chunk_size = getattr(config, 'CHUNK_SIZE', 65536)
+        declared_total = max(0, int(total_size or 0))
         transferred = 0
 
         with sftp_session(session_id) as (sftp, source_type):
             with sftp.file(safe_path, 'wb') as remote_file:
-                for i, chunk in enumerate(chunks):
-                    remote_file.write(chunk)
+                while True:
+                    chunk = stream.read(chunk_size)
+                    if not chunk:
+                        break
                     transferred += len(chunk)
+                    if max_bytes is not None and transferred > max_bytes:
+                        max_mb = max_bytes // (1024 * 1024)
+                        return False, f"File too large. Maximum: {max_mb}MB"
+                    remote_file.write(chunk)
 
+                    denom = max(declared_total, transferred)
+                    percent = min(100, int((transferred * 100) // denom))
                     emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
                         'session_id': session_id,
                         'type': 'upload',
                         'filename': filename,
                         'transferred': transferred,
-                        'total': total_size,
-                        'percent': int((transferred / total_size) * 100)
+                        'total': denom,
+                        'percent': percent,
                     })
+
+            if transferred == 0:
+                emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
+                    'session_id': session_id,
+                    'type': 'upload',
+                    'filename': filename,
+                    'transferred': 0,
+                    'total': 0,
+                    'percent': 100,
+                })
 
         emit_transfer_event(socketio_instance, to_sid, 'file_complete', {
             'session_id': session_id,
             'type': 'upload',
             'filename': filename,
-            'remote_path': safe_path
+            'remote_path': safe_path,
         })
 
         return True, None
     except SFTPOperationError as e:
         return False, str(e)
+    except PermissionError:
+        return False, "Permission denied: Cannot write to remote path"
+    except FileNotFoundError:
+        return False, "Remote directory not found"
     except Exception as e:
         return False, str(e)
 
