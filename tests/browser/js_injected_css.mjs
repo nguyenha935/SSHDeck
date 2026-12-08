@@ -538,7 +538,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // stale offer in place).
         // v68: screen_diagnostic_saved shown as a notification.
         // v69: the chip drag is animated (follow + tilt, displaced chips slide).
-        ['js/session-manager.js', 72],
+        ['js/session-manager.js', 73],
         // v7: W14 item 6 broadcast target picker semantics (allMode/custom
         // subset), stable under the review contract.
         // v8: S17 FIX 4d completion -- sendAll routes each session through
@@ -661,7 +661,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v107: the connect counter says when tmux is being installed.
         // v108: the drop overlay leaves with a file drag that was not dropped.
         // v109: Send never focuses the composer.
-        ['js/app.js', 109],
+        ['js/app.js', 110],
         // v9: 0209f10 raise. v10: P1 D2 trigger-anchored More-sheet position
         // (top = trigger.bottom+1, bottom auto, measured maxHeight) — Entry 27 R4.
         // v14: the theme and language pickers moved to Settings.

@@ -202,7 +202,11 @@ def test_connection_and_profile_payloads_send_only_selected_set_id():
     builder_start = source.index('function buildConnectionProfilePayload')
     builder = source[builder_start:source.index('return payload;\n    }', builder_start)]
     assert 'ConnectionCommandManager.getPayload()' in builder
-    assert 'password' not in builder
+    # OWNER RULING 2026-12-08: a profile may save its passwords. They join the
+    # payload only behind the "Save the password" box, and never from the
+    # connect frame (see test_profile_password.py for the server side).
+    assert "getElementById('saveProfilePasswordCheck')?.checked" in builder
+    assert 'connectionData' not in builder
 
 
 def test_profile_selection_supports_set_references_and_legacy_conversion():
@@ -370,7 +374,13 @@ def test_profile_management_is_independent_from_connect_submit():
         re.DOTALL,
     )
     assert profile_modal
-    assert 'type="password"' not in profile_modal.group('body')
+    # OWNER RULING 2026-12-08: the editor may take a password to save. The
+    # fields never carry a value from the server (the page never has one).
+    body = profile_modal.group('body')
+    assert body.count('type="password"') == 2
+    assert 'type="password" id="profileEditorPassword"' in body
+    assert 'type="password" id="profileEditorJumpPassword"' in body
+    assert ' value=' not in body.split('id="profileEditorPassword"')[1].split('>')[0]
     assert "window.socket.emit('save_profile'" in profile_source
     assert "window.socket.emit('ssh_connect'" not in profile_source
     assert 'renderEditorCommandPreview()' in profile_source

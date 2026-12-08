@@ -40,7 +40,7 @@ test('key and Tailscale profiles connect when every reference is available', () 
     }), { keys, jumpHosts }), 'connect');
 });
 
-test('target and jump-host passwords always require the dialog', () => {
+test('target and jump-host passwords not saved with the profile require the dialog', () => {
     assert.equal(determineLaunchMode(profile({
         auth_type: 'password',
         key_id: null,
@@ -52,6 +52,25 @@ test('target and jump-host passwords always require the dialog', () => {
         auth_type: 'password',
         key_id: null,
         jump_host_id: 'jump-with-key',
+    }), { keys, jumpHosts }), 'password');
+});
+
+test('passwords saved with the profile connect in one step', () => {
+    assert.equal(determineLaunchMode(profile({
+        auth_type: 'password', key_id: null, has_password: true,
+    }), { keys, jumpHosts }), 'connect');
+    assert.equal(determineLaunchMode(profile({
+        jump_host_id: 'jump-with-password', has_jump_password: true,
+    }), { keys, jumpHosts }), 'connect');
+    // Each secret is judged on its own: a saved target password does not
+    // stand in for the bastion's, nor the other way round.
+    assert.equal(determineLaunchMode(profile({
+        auth_type: 'password', key_id: null, has_password: true,
+        jump_host_id: 'jump-with-password',
+    }), { keys, jumpHosts }), 'jump-host-password');
+    assert.equal(determineLaunchMode(profile({
+        auth_type: 'password', key_id: null, has_jump_password: true,
+        jump_host_id: 'jump-with-password',
     }), { keys, jumpHosts }), 'password');
 });
 

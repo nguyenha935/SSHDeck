@@ -5,6 +5,7 @@ import uuid
 from datetime import datetime, timezone
 
 from .audit_logger import log_error
+from .key_encryption import decrypt_key_content, encrypt_key_content
 from .post_connect_manager import validate_configuration
 from .storage_utils import storage_lock, atomic_write_json
 from .startup_commands import normalize_startup_commands
@@ -82,8 +83,100 @@ def save_profiles(user_id, profiles):
         log_error(f"Error saving profiles", user_id=user_id, error=str(e))
         return False
 
+SECRET_FIELDS = {'password': 'password_enc', 'jump_password': 'jump_password_enc'}
+MAX_SECRET_LENGTH = 1024
+
+
+def public_profile(profile):
+    """The profile as a page may see it: secrets replaced by has_* flags."""
+    result = {k: v for k, v in profile.items() if k not in SECRET_FIELDS.values()}
+    result['has_password'] = bool(profile.get('password_enc'))
+    result['has_jump_password'] = bool(profile.get('jump_password_enc'))
+    return result
+
+
+def _merge_secrets(user_id, validated, payload, existing):
+    """Carry, replace or clear the encrypted secrets of one profile.
+
+    A blank field keeps what is saved; `clear_<field>` removes it. A secret
+    that no longer applies (auth type or jump host changed) is dropped.
+    """
+    for field, stored in SECRET_FIELDS.items():
+        value = payload.get(field)
+        if value is not None and not isinstance(value, str):
+            return 'Invalid password'
+        if value and len(value) > MAX_SECRET_LENGTH:
+            return 'Password is too long'
+        if value:
+            validated[stored] = encrypt_key_content(user_id, value).decode('ascii')
+        elif existing.get(stored) and payload.get(f'clear_{field}') is not True:
+            validated[stored] = existing[stored]
+    if validated.get('auth_type') != 'password':
+        validated.pop('password_enc', None)
+    jump_host_id = validated.get('jump_host_id')
+    if not jump_host_id or (existing.get('jump_host_id') != jump_host_id
+                            and not payload.get('jump_password')):
+        validated.pop('jump_password_enc', None)
+    return None
+
+
+def _decrypt(user_id, token):
+    try:
+        return decrypt_key_content(user_id, token.encode('ascii'))
+    except Exception as exc:
+        log_error('Saved profile password could not be decrypted',
+                  user_id=user_id, error=type(exc).__name__)
+        return None
+
+
+def _same_endpoint(profile, host, port, username):
+    return (str(profile.get('host', '')).strip().lower() == str(host).strip().lower()
+            and int(profile.get('port') or 22) == int(port or 22)
+            and profile.get('username') == username)
+
+
+def _password_profile(user_id, host, port, username, profile_id=None):
+    for profile in load_profiles(user_id):
+        if profile_id and profile.get('id') != profile_id:
+            continue
+        if (profile.get('auth_type') == 'password' and profile.get('password_enc')
+                and _same_endpoint(profile, host, port, username)):
+            return profile
+    return None
+
+
+def has_saved_password(user_id, host, port, username):
+    """Whether a reconnect to user@host:port can be served without the form."""
+    return _password_profile(user_id, host, port, username) is not None
+
+
+def saved_password(user_id, host, port, username, profile_id=None):
+    """The saved target password for user@host:port, or None.
+
+    With a profile id only that profile is used, and only when it still points
+    at the endpoint being connected; without one, any password profile of this
+    user for the same endpoint (the reconnect routes carry no profile id).
+    """
+    profile = _password_profile(user_id, host, port, username, profile_id)
+    return _decrypt(user_id, profile['password_enc']) if profile else None
+
+
+def saved_jump_password(user_id, profile_id, host, port, username):
+    """The saved bastion password of one profile, if its jump host is user@host:port."""
+    from .jump_host_manager import load_jump_hosts
+
+    profile = get_profile(user_id, profile_id) if profile_id else None
+    if not profile or not profile.get('jump_password_enc'):
+        return None
+    jump_host = next((j for j in load_jump_hosts(user_id)
+                      if j.get('id') == profile.get('jump_host_id')), None)
+    if not jump_host or not _same_endpoint(jump_host, host, port, username):
+        return None
+    return _decrypt(user_id, profile['jump_password_enc'])
+
+
 def _validate_profile_payload(user_id, payload):
-    """Validate storable profile fields without accepting credentials."""
+    """Validate the non-secret profile fields; secrets go through _merge_secrets."""
     if not isinstance(payload, dict):
         return None, 'Invalid profile data'
 
@@ -161,6 +254,11 @@ def upsert_profile(user_id, payload, preserve_legacy_fallback=False):
 
                 profile_id = payload.get('id')
                 now = datetime.now(timezone.utc).isoformat()
+                existing = next((p for p in profiles if profile_id
+                                 and p.get('id') == profile_id), {})
+                error = _merge_secrets(user_id, validated, payload, existing)
+                if error:
+                    return None, error
                 if profile_id:
                     for index, existing in enumerate(profiles):
                         if existing.get('id') == profile_id:

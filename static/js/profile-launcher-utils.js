@@ -21,7 +21,9 @@
 
         const keys = Array.isArray(context.keys) ? context.keys : [];
         const jumpHosts = Array.isArray(context.jumpHosts) ? context.jumpHosts : [];
-        const needsTargetPassword = profile.auth_type === 'password';
+        // A password the profile saved on the server is not asked for.
+        const needsTargetPassword = profile.auth_type === 'password'
+            && profile.has_password !== true;
 
         if (profile.auth_type === 'key') {
             if (!hasKey(keys, profile.key_id)) {
@@ -32,7 +34,7 @@
             && profile.tailscale_authorized !== true
         ) {
             return 'review';
-        } else if (!needsTargetPassword && profile.auth_type !== 'tailscale') {
+        } else if (profile.auth_type !== 'password' && profile.auth_type !== 'tailscale') {
             return 'review';
         }
 
@@ -46,8 +48,11 @@
         if (!jumpHost) {
             return 'review';
         }
-        if (jumpHost.auth_type === 'password') {
+        if (jumpHost.auth_type === 'password' && profile.has_jump_password !== true) {
             return needsTargetPassword ? 'password' : 'jump-host-password';
+        }
+        if (jumpHost.auth_type === 'password') {
+            return needsTargetPassword ? 'password' : 'connect';
         }
         if (jumpHost.auth_type !== 'key' || !hasKey(keys, jumpHost.key_id)) {
             return 'review';

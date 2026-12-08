@@ -46,8 +46,9 @@ While a connection is being established or is active, the server handles:
 
 - **SSH credentials during connection setup.** Target and jump-host passwords,
   or the decrypted private key selected for authentication, are passed to
-  Paramiko. Passwords are not written to profiles, the database, or audit logs,
-  and credentials are not kept in the in-memory SSH session object. Local
+  Paramiko. Passwords are not written to the database or audit logs. A
+  password is written to a profile only when the user saves it there, and then
+  encrypted with the same per-user key as SSH private keys. Credentials are not kept in the in-memory SSH session object. Local
   references are dropped after the connection attempt; Python does not provide
   a guarantee that secret bytes are securely zeroed from process memory.
 - **Terminal data.** Keystrokes, remote output, broadcast input, and transcript
@@ -62,7 +63,10 @@ The persistent data directory contains:
   connections themselves remain in memory; the database record does not make a
   connection survive a server restart.
 - Per-user JSON files for profiles, jump hosts, commands, notepad content, and
-  settings. Saved profiles and jump-host definitions do not contain passwords.
+  settings. Jump-host definitions never contain passwords; a profile contains
+  its passwords only if the user saved them, encrypted with the per-user key
+  (whoever holds both the data directory and `SECRET_KEY` can decrypt them,
+  exactly as for stored SSH keys).
 - Encrypted SSH private keys and their metadata.
 - Quarantined files from deleted accounts under
   `DATA_DIR/deleted_users/user_<id>_<uuid>`. Deleting an account revokes its

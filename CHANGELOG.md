@@ -4,6 +4,15 @@ All notable changes to SSHDeck are recorded here.
 
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A password profile can save its password and its jump host's password,
+  encrypted on the server and never sent back to the browser. Such a profile
+  connects in one tap, and its sessions reconnect (and come back after a
+  restart) without asking again.
+
 ## [0.2.0] - 2026-11-01
 
 Six weeks of work, most of it on the two things SSHDeck is for: using a

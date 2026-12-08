@@ -10,13 +10,20 @@
  *      hidden until the box is checked;
  *   §B checking + a successful connect emits EXACTLY ONE save_profile carrying
  *      host/port/user/auth (+ post-connect mode) — and nothing before success;
- *   §C the save payload NEVER carries the password (the secret stays in the
- *      connect frame alone and dies there);
+ *   §C OWNER RULING 2026-12-08: the save carries the password while "Save the
+ *      password" is ticked (the default) and never once it is unticked; no
+ *      proxy_jump block ever rides along;
  *   §D an unchecked submit saves nothing even on success;
  *   §E a FAILED connect saves nothing — and the pending save is consumed by the
  *      failure, so a late success frame cannot resurrect it;
  *   §F the auto-launch path (launchProfileForPane -> requestSubmit) emits zero
  *      save_profile frames: a launch is never coupled to a save;
+ *   §G a profile whose password is saved launches in one step: ssh_connect
+ *      carries the profile id and NO password field;
+ *   §H the profile editor takes a password, never shows a saved one, and a
+ *      blank field keeps what is saved;
+ *   §I a password session reconnects (and an offer is restored on its own)
+ *      without the form only when the server holds its password;
  *   §Z no page errors.
  *
  * Run: node tests/browser/save_profile_on_connect.mjs   (from source/)
@@ -216,13 +223,28 @@ const fillForm = async (page, { check } = {}) => {
         } : null,
         { name: 'My Saved Box', host: 'save.example', port: 22,
             username: 'root', auth_type: 'password' });
-    check('§C the password NEVER enters the save payload',
-        saves[0] ? Object.prototype.hasOwnProperty.call(saves[0], 'password')
-            : 'no-save', false);
+    check('§C "Save the password" defaults ON and the save carries it',
+        saves[0] ? saves[0].password : 'no-save', 'hunter2-secret');
     check('§C no proxy/jump credentials ride along either',
         saves[0] ? Object.prototype.hasOwnProperty.call(saves[0], 'proxy_jump')
             : 'no-save', false);
     check('§Z no page errors (§B/§C)', errors, []);
+    await ctx.close();
+}
+
+// ── §C2 unticking "Save the password" keeps it out ──────────────────────────
+{
+    const { ctx, page, errors } = await newPage();
+    await fillForm(page, { check: true });
+    await page.uncheck('#saveProfilePasswordCheck');
+    await page.click('#connectBtn');
+    await page.waitForTimeout(100);
+    await driveConnected(page);
+    await page.waitForTimeout(120);
+    const saves = await saveProfileEmits(page);
+    check('§C2 unticked: one save, without the password',
+        [saves.length, saves[0] && 'password' in saves[0]], [1, false]);
+    check('§Z no page errors (§C2)', errors, []);
     await ctx.close();
 }
 
@@ -293,6 +315,127 @@ const fillForm = async (page, { check } = {}) => {
     check('§F auto-launch emits ZERO save_profile frames',
         await saveProfileEmits(page), []);
     check('§Z no page errors (§F)', errors, []);
+    await ctx.close();
+}
+
+// ── §G a saved password launches in one step ───────────────────────────────
+{
+    const { ctx, page, errors } = await newPage();
+    const result = await page.evaluate(() => {
+        ProfileManager.setProfiles([{
+            id: 'p-pw', name: 'Saved Password', host: 'pw.example', port: 22,
+            username: 'root', auth_type: 'password', jump_host_id: null,
+            has_password: true, has_jump_password: false,
+        }]);
+        window.__emits.length = 0;
+        window.launchProfileForPane('p-pw', 0);
+        const input = document.getElementById('passwordInput');
+        return { placeholder: input.placeholder, value: input.value,
+            required: input.required };
+    });
+    await page.waitForTimeout(150);
+    const frames = await page.evaluate(() =>
+        window.__emits.filter(e => e.name === 'ssh_connect').map(e => e.payload));
+    check('§G one ssh_connect, straight from the launcher', frames.length, 1);
+    check('§G it names the profile and carries no password',
+        frames[0] ? [frames[0].profile_id, 'password' in frames[0]] : null,
+        ['p-pw', false]);
+    check('§G the field says the password is saved and is not required',
+        [result.placeholder, result.value, result.required],
+        ['Saved with the profile', '', false]);
+    // Choosing no profile afterwards puts the field back the way it was.
+    const reset = await page.evaluate(() => {
+        window.clearConnectionProfileState();
+        const input = document.getElementById('passwordInput');
+        return [input.placeholder, input.required];
+    });
+    check('§G clearing the profile restores the field', reset, ['Password', true]);
+    check('§Z no page errors (§G)', errors, []);
+    await ctx.close();
+}
+
+// ── §H the profile editor ───────────────────────────────────────────────────
+{
+    const { ctx, page, errors } = await newPage();
+    const visible = (id) => page.evaluate(
+        (id) => !document.getElementById(id).classList.contains('hidden'), id);
+    await page.evaluate(() => {
+        ProfileManager.setProfiles([{
+            id: 'p-ed', name: 'Editor', host: 'ed.example', port: 22,
+            username: 'root', auth_type: 'password', jump_host_id: null,
+            has_password: true, has_jump_password: false,
+        }]);
+        window.ModalManager.open(document.getElementById('profileManagementModal'));
+        ProfileManager.openEditor('p-ed');
+    });
+    check('§H a password profile shows the password field',
+        await visible('profileEditorPasswordGroup'), true);
+    check('§H the saved password is never put in the field',
+        await page.inputValue('#profileEditorPassword'), '');
+    check('§H a saved password offers "forget"',
+        await visible('profileEditorClearPasswordRow'), true);
+    const savesOf = () => page.evaluate(() =>
+        window.__emits.filter(e => e.name === 'save_profile').map(e => e.payload));
+    await page.evaluate(() => { window.__emits.length = 0; ProfileManager.saveFromEditor(); });
+    let saves = await savesOf();
+    check('§H blank keeps: the save carries no password and no clear flag',
+        saves[0] ? ['password' in saves[0], 'clear_password' in saves[0]] : null,
+        [false, false]);
+    await page.fill('#profileEditorPassword', 'typed-secret');
+    await page.evaluate(() => { window.__emits.length = 0; ProfileManager.saveFromEditor(); });
+    saves = await savesOf();
+    check('§H a typed password is sent once, to save',
+        saves[0] ? saves[0].password : null, 'typed-secret');
+    await page.fill('#profileEditorPassword', '');
+    await page.check('#profileEditorClearPassword');
+    await page.evaluate(() => { window.__emits.length = 0; ProfileManager.saveFromEditor(); });
+    saves = await savesOf();
+    check('§H "forget" sends clear_password',
+        saves[0] ? saves[0].clear_password : null, true);
+    await page.selectOption('#profileEditorAuthType', 'key');
+    check('§H a key profile hides the password field',
+        await visible('profileEditorPasswordGroup'), false);
+    await page.evaluate(() => ProfileManager.openEditor());
+    check('§H a new profile: field shown, no "forget"',
+        [await visible('profileEditorPasswordGroup'),
+            await visible('profileEditorClearPasswordRow')], [true, false]);
+    check('§Z no page errors (§H)', errors, []);
+    await ctx.close();
+}
+
+// ── §I reconnect and auto-restore of password sessions ─────────────────────
+{
+    const { ctx, page, errors } = await newPage();
+    const result = await page.evaluate(() => {
+        const base = { host: 'pw.example', port: 22, username: 'root',
+            authType: 'password', connected: false, isPersistentCandidate: true,
+            useTmux: true, tmuxSessionName: 'sshdeck_root_pw_example_22_abcd1234' };
+        SessionManager.sessions.live = { ...base, id: 'live' };
+        const before = SessionManager.reconnectNeedsCredentials('live');
+        ProfileManager.setProfiles([{ id: 'p', name: 'P', host: 'pw.example',
+            port: 22, username: 'root', auth_type: 'password', has_password: true }]);
+        const after = SessionManager.reconnectNeedsCredentials('live');
+        ProfileManager.setProfiles([]);
+        SessionManager.sessions.plain = { ...base, id: 'plain', savedPassword: false };
+        SessionManager.sessions.saved = { ...base, id: 'saved', savedPassword: true };
+        window.__emits.length = 0;
+        return {
+            before, after,
+            plain: SessionManager.maybeAutoRestore('plain', 'password'),
+            saved: SessionManager.maybeAutoRestore('saved', 'password'),
+        };
+    });
+    await page.waitForTimeout(100);
+    const frames = await page.evaluate(() =>
+        window.__emits.filter(e => e.name === 'ssh_connect').map(e => e.payload));
+    check('§I reconnect asks for the password only while none is saved',
+        [result.before, result.after], [true, false]);
+    check('§I only an offer whose password is saved is restored on its own',
+        [result.plain, result.saved], [false, true]);
+    check('§I the restore reattaches by name and carries no password',
+        frames.map(f => [f.session_id, f.reconnect_tmux_name, 'password' in f]),
+        [['saved', 'sshdeck_root_pw_example_22_abcd1234', false]]);
+    check('§Z no page errors (§I)', errors, []);
     await ctx.close();
 }
 
