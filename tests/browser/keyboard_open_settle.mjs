@@ -174,11 +174,15 @@ async function record(page, trigger, ms) {
     }, ms);
     await trigger();
     await page.waitForTimeout(ms + 200);
-    return page.evaluate(() => ({
-        rec: window.__rec,
-        resizes: window.__emits.filter(e => e.ev === 'ssh_resize').length,
-        base: TerminalManager.getBaseFontSize(),
-    }));
+    return page.evaluate(() => {
+        const firstResize = window.__emits.find(e => e.ev === 'ssh_resize');
+        return {
+            rec: window.__rec,
+            resizes: window.__emits.filter(e => e.ev === 'ssh_resize').length,
+            firstResizeAt: firstResize ? firstResize.t - window.__t0 : null,
+            base: TerminalManager.getBaseFontSize(),
+        };
+    });
 }
 
 function settleRows(label, { rec, resizes, base }) {
@@ -238,9 +242,15 @@ async function closes(page, label, trigger) {
 }
 
 // A base above the floor, so a zoom into the held window can be seen.
+// Wait past RESIZE_HOLD_MS so the font-change proposal's resizeHoldTimers
+// expires before §3/§4 begins; 900 ms left that timer armed into §3 (~610 ms
+// later), masking a missing presentNow on the unchanged-geometry branch (M3).
 async function largerBase(page) {
-    await page.evaluate(() => TerminalManager.updateFontSize(16));
-    await page.waitForTimeout(900);
+    const hold = await page.evaluate(() => {
+        TerminalManager.updateFontSize(16);
+        return TerminalManager.RESIZE_HOLD_MS;
+    });
+    await page.waitForTimeout(hold + 150);
 }
 
 /* ---------------------------- §3 another view holds the window as it was */
@@ -252,11 +262,15 @@ async function largerBase(page) {
     // with 120 ms here the settle timer happened to present it and hid a
     // missing presentNow on the unchanged-geometry path (mutation M3).
     await page.evaluate(() => { window.__ANSWER = 'held'; window.__RTT = 400; });
-    const r = await record(page, () => page.setViewportSize({ width: W - 60, height: H }), 1200);
+    const r = await record(page, () => page.setViewportSize({ width: W - 60, height: H }), 1600);
     const zoomed = r.rec.find(f => f.font < r.base);
+    // Measure from when ssh_resize actually left the page (emit.t), so WebKit's
+    // setViewportSize IPC/surface realloc delay on busy CI runners is not charged
+    // to the RTT window.
+    const sinceProposal = (zoomed && r.firstResizeAt !== null) ? (zoomed.t - r.firstResizeAt) : null;
     check('§3 the old window stays, so the text zooms to fit it', !!zoomed, true);
     check('§3 as soon as the answer lands, not after the hold (RESIZE_HOLD_MS)',
-        !!zoomed && zoomed.t >= 350 && zoomed.t < 1000, true);
+        sinceProposal !== null && sinceProposal >= 350 && sinceProposal < 950, true);
     await ctx.close();
 }
 
