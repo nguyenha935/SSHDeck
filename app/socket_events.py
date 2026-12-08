@@ -204,9 +204,14 @@ def handle_connect():
         disconnect()
         return False
 
+    from flask import g
+    from .auth import BROWSER_ID_COOKIE, is_valid_browser_id
+
     socket_sid = request.sid
     user_agent = request.headers.get('User-Agent', '')
-    register_socket_session(user.id, socket_sid, user_agent)
+    raw_bid = request.cookies.get(BROWSER_ID_COOKIE) or getattr(g, 'sshdeck_browser_id', None)
+    browser_id = raw_bid if is_valid_browser_id(raw_bid) else None
+    register_socket_session(user.id, socket_sid, user_agent, browser_id=browser_id)
 
     room = f'user_{user.id}'
     join_room(room)

@@ -5331,17 +5331,50 @@
          * When something really would be lost the app asks in its OWN modal,
          * naming what goes. Otherwise it logs straight out.
          */
-        function submitLogout() {
+        let logoutSubmitting = false;
+        async function submitLogout() {
+            if (logoutSubmitting) return;
+            logoutSubmitting = true;
+            let csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            try {
+                const resp = await fetch(APP_ROOT + '/api/auth/csrf', {
+                    method: 'GET',
+                    credentials: 'same-origin',
+                    cache: 'no-store',
+                    headers: { 'Accept': 'application/json' },
+                });
+                if (resp.redirected && /\/login(\b|\?|#|$)/.test(resp.url)) {
+                    window.location.assign(resp.url);
+                    return;
+                }
+                if (resp.ok) {
+                    const data = await resp.json().catch(() => null);
+                    if (data && typeof data.csrf_token === 'string' && data.csrf_token) {
+                        csrfToken = data.csrf_token;
+                        const meta = document.querySelector('meta[name="csrf-token"]');
+                        if (meta) meta.setAttribute('content', csrfToken);
+                    }
+                }
+            } catch (_e) {
+                // Offline or static fixture: fall back to the meta CSRF token.
+            }
             const form = document.createElement('form');
             form.method = 'POST';
             form.action = APP_ROOT + '/logout';
-            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content;
             if (csrfToken) {
                 const input = document.createElement('input');
                 input.type = 'hidden';
                 input.name = 'csrf_token';
                 input.value = csrfToken;
                 form.appendChild(input);
+            }
+            const socketSid = (window.socket && window.socket.id) ? String(window.socket.id) : '';
+            if (socketSid) {
+                const sidInput = document.createElement('input');
+                sidInput.type = 'hidden';
+                sidInput.name = 'socket_sid';
+                sidInput.value = socketSid;
+                form.appendChild(sidInput);
             }
             document.body.appendChild(form);
             form.submit();
