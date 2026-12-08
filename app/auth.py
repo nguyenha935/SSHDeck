@@ -53,6 +53,8 @@ def parse_rate_limit(limit_str, default_limit=5, default_window=60):
 
 def check_rate_limit(ip_address, endpoint, limit_str):
     """Return True if request should be blocked."""
+    if not getattr(config, 'RATELIMIT_ENABLED', True):
+        return False
     limit, window = parse_rate_limit(limit_str)
     key = f'{endpoint}:{ip_address}'
     return not _get_rate_limiter().allow(key, limit, window)
@@ -64,6 +66,8 @@ def check_socket_rate_limit(user_id, endpoint, limit_str):
     an event regardless of source address. Every call counts toward the limit,
     so both successful and failed attempts are rate-limited.
     """
+    if not getattr(config, 'RATELIMIT_ENABLED', True):
+        return False
     limit, window = parse_rate_limit(limit_str)
     key = f'{endpoint}:{user_id}'
     return not _get_rate_limiter().allow(key, limit, window)

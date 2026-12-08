@@ -287,7 +287,9 @@ def test_a_missing_session_id_is_refused(app, monkeypatch):
 
 
 def test_the_seventh_request_in_a_minute_is_rate_limited(app, monkeypatch):
+    import config
     from app import socket_events
+    monkeypatch.setattr(config, 'RATELIMIT_ENABLED', True)
     assert socket_events.SCREEN_DIAGNOSTIC_RATELIMIT == '6 per minute'
     client, user_id, _ = _authenticated_socket(app, 'ratelimit')
     _seed_session(app, user_id, 'diag-session-0006')

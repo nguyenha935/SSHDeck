@@ -209,4 +209,7 @@ def delete_user_account(user, socketio_instance=None):
             )
         raise
 
+    from .key_encryption import clear_derived_key_cache
+    clear_derived_key_cache()
+
     return quarantined

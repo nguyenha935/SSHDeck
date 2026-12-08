@@ -2648,26 +2648,30 @@ def ensure_tmux_window_options(session_id):
     if not session or not session.get('use_tmux'):
         return True, None
 
-    # A TUPLE LITERAL, so all four are attempted before any result is read.
-    # They fail independently and each decides a different part of the
-    # interaction model: a session left with `smallest` but without `mouse on`
-    # cannot be scrolled at all, so stopping at the first failure would turn one
-    # refused option into several broken behaviours.
-    #
-    # Mouse and mode-keys go through their own helpers rather than being
-    # restated here: those validate their argument and are the single
-    # definition of how each is set.
-    errors = [error for ok, error in (
-        _run_tmux_control_command(session_id, 'set-option',
-                                  ['-w', 'window-size', 'smallest'],
-                                  exact_target=True),
-        _run_tmux_control_command(session_id, 'set-hook',
-                                  ['after-new-window',
-                                   'set-option -w window-size smallest'],
-                                  exact_target=True),
-        set_tmux_mouse_mode(session_id, True),
-        set_tmux_mode_keys(session_id, 'emacs'),
-    ) if not ok]
+    # Tmux option refusals (exit_status != 0) fail independently so all four
+    # are still attempted when the SSH transport is alive. An SSH transport /
+    # exec-channel failure (_TmuxTransportError) aborts immediately after 1x so
+    # a half-open dead transport does not cascade across 4 timeouts.
+    steps = (
+        lambda: _run_tmux_control_command(
+            session_id, 'set-option',
+            ['-w', 'window-size', 'smallest'],
+            exact_target=True),
+        lambda: _run_tmux_control_command(
+            session_id, 'set-hook',
+            ['after-new-window',
+             'set-option -w window-size smallest'],
+            exact_target=True),
+        lambda: set_tmux_mouse_mode(session_id, True),
+        lambda: set_tmux_mode_keys(session_id, 'emacs'),
+    )
+    errors = []
+    for step in steps:
+        ok, error = step()
+        if not ok:
+            errors.append(error)
+            if isinstance(error, _TmuxTransportError):
+                break
     if errors:
         log_warning("Could not set every tmux option for the session",
                     session_id=session_id, error=errors[0])
@@ -3105,7 +3109,16 @@ def open_session_view(session_id, socket_sid, cols, rows,
     # Setting the options first costs four short commands on a session that
     # already exists -- it was created by _build_transport or proven by
     # has-session -- and they are idempotent, so every attach may run them.
-    ensure_tmux_window_options(session_id)
+    opt_ok, opt_error = ensure_tmux_window_options(session_id)
+    if not opt_ok and isinstance(opt_error, _TmuxTransportError):
+        try:
+            cur_transport = client.get_transport()
+        except Exception:
+            cur_transport = transport
+        if cur_transport is not None and not cur_transport.is_active():
+            report_transport_death(session_id, generation, cur_transport,
+                                   socketio_instance, app)
+        return False, str(opt_error)
 
     # The attach and the tty discovery run under the session's control lock,
     # so two sockets attaching at once cannot each mistake the other's client
@@ -3705,6 +3718,16 @@ def _drain_tmux_output(channel, stdout, final=False,
             return stdout
 
 
+class _TmuxTransportError(str):
+    """Error string tagging an SSH transport or exec-channel failure.
+
+    Subclasses ``str`` so callers of ``_exec_tmux_control`` and
+    ``_run_tmux_control_command`` keep their ``(False, error_str)`` contract
+    while ``ensure_tmux_window_options`` and ``open_session_view`` can tell a
+    dead/half-open SSH transport apart from ``tmux`` returning exit_status != 0.
+    """
+
+
 def _run_tmux_control_command(session_id, subcommand, extra_args=None,
                               exact_target=False, target_override=None):
     """Run a single tmux control command for an SSHDeck-managed session.
@@ -3775,13 +3798,13 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         tmux_bin = session.get('tmux_bin')
 
     if not client:
-        return False, "No SSH client for session", ''
+        return False, _TmuxTransportError("No SSH client for session"), ''
 
     control_channel = None
     try:
         transport = client.get_transport()
         if not transport or not transport.is_active():
-            return False, "SSH transport is not active", ''
+            return False, _TmuxTransportError("SSH transport is not active"), ''
 
         # Build a fully-quoted command with the target placed immediately after
         # the subcommand, where tmux expects it. The target session name was
@@ -3812,7 +3835,7 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         stdout = b''
         while not control_channel.exit_status_ready():
             if time.monotonic() >= deadline:
-                return False, "tmux command timed out", ''
+                return False, _TmuxTransportError("tmux command timed out"), ''
             if capture_output:
                 # Drain while waiting: a tmux that writes more than the SSH
                 # window can hold would otherwise never exit, turning the
@@ -3832,6 +3855,10 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
                 return False, "tmux command produced too much output", ''
             return True, None, stdout.decode('utf-8', 'replace')
         return True, None, ''
+    except (paramiko.SSHException, socket.timeout, TimeoutError, EOFError, OSError) as e:
+        log_debug("tmux control command transport failed",
+                  session_id=session_id, error=str(e))
+        return False, _TmuxTransportError(str(e) or type(e).__name__), ''
     except Exception as e:
         log_debug("tmux control command failed",
                   session_id=session_id, error=str(e))
