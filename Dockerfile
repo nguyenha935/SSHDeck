@@ -1,13 +1,5 @@
 FROM python:3.11-slim
 
-# Runtime invariant (GOCLAW/SSHDeck operations): the image must carry the
-# diagnostics and migration tools used by the deployed service and its gates.
-# Keep the install in the image (not on the host) and remove apt metadata so
-# the runtime remains deterministic and compact.
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends nodejs npm postgresql-client \
-    && rm -rf /var/lib/apt/lists/*
-
 LABEL org.opencontainers.image.source=https://github.com/nguyenha935/SSHDeck
 LABEL org.opencontainers.image.description="SSHDeck - A modern web-based SSH client with SFTP file manager"
 LABEL org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0

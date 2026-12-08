@@ -29,8 +29,11 @@ CHANGED_HOST = os.environ.get(
 CHANGED_PORT = int(os.environ.get('PARAMIKO5_CHANGED_PORT', '22'))
 USERNAME = 'testuser'
 PASSWORD = 'Paramiko5-Test-Only!'
-RUNTIME_DIR = (
-    Path(__file__).resolve().parent / 'paramiko5' / 'runtime'
+RUNTIME_DIR = Path(
+    os.environ.get(
+        'PARAMIKO5_RUNTIME_DIR',
+        str(Path(__file__).resolve().parent / 'paramiko5' / 'runtime'),
+    )
 )
 
 
@@ -144,7 +147,9 @@ def test_quick_connect_sftp_roundtrip(auth):
 
     remote_path = f'/tmp/paramiko5-{auth}-{uuid.uuid4().hex}.bin'
     payload = os.urandom(4096)
-    sftp = pool.connections[connection_id]['sftp']
+    sftp, sftp_error = pool.get_sftp_client(connection_id)
+    assert sftp_error is None
+    assert sftp is not None
     try:
         with sftp.file(remote_path, 'wb') as remote_file:
             remote_file.write(payload)
@@ -154,6 +159,7 @@ def test_quick_connect_sftp_roundtrip(auth):
         try:
             sftp.remove(remote_path)
         finally:
+            sftp.close()
             assert pool.close_connection(connection_id) is True
             assert pool.connections == {}
 

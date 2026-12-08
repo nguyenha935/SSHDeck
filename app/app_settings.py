@@ -59,8 +59,15 @@ def _load():
 
 def _save(data):
     tmp = str(_file()) + '.tmp'
-    with open(tmp, 'w', encoding='utf-8') as f:
-        json.dump(data, f)
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            fd = -1
+            json.dump(data, f)
+    finally:
+        if fd >= 0:
+            os.close(fd)
     os.replace(tmp, _file())
 
 
