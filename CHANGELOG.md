@@ -13,6 +13,18 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   connects in one tap, and its sessions reconnect (and come back after a
   restart) without asking again.
 
+### Licence
+
+- Everything outside `pro/` is now licensed under the GNU Affero General Public
+  License v3.0 only, replacing the PolyForm Noncommercial License 1.0.0. Anyone
+  may use, modify and share it for any purpose, commercial included.
+- `pro/` is new and is under its own licence, the SSHDeck Pro License: personal,
+  non-commercial use by individuals; organisations and paid use need a licence
+  from the author (`pro/COMMERCIAL.md`). It is not part of the Docker image.
+- `COMMERCIAL.md` is gone: the core no longer has a commercial licence.
+- `/api/version` reports `copyright_notice` instead of `required_notice`, and no
+  longer reports `commercial_licence_contact`.
+
 ## [0.2.0] - 2026-11-01
 
 Six weeks of work, most of it on the two things SSHDeck is for: using a

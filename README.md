@@ -226,7 +226,6 @@ For deployment under `/sshdeck`, see [Subfolder Deployment](docs/configuration.m
 | [Hosting and data protection](docs/hosting.md) | Trust boundaries, backups and SSH compatibility |
 | [Tailscale SSH](docs/tailscale-ssh.md) | Shared identity, authorization and deployment |
 | [Contributing](CONTRIBUTING.md) | Development setup, tests and the contribution workflow |
-| [Commercial licensing](COMMERCIAL.md) | When a commercial licence is needed, and how to get one |
 | [Changelog](CHANGELOG.md) | Release history |
 
 The images at the top of this page are captured from a real SSHDeck talking to a real SSH server, both built for the capture and thrown away afterwards; the rest show the interface with demonstration data. See [media notes](docs/media.md).
@@ -281,11 +280,13 @@ Anything touching credentials, sessions or encryption gets a second pass rather
 than a faster merge. Say so in the description even when you are confident.
 
 **Before you start**, one thing worth knowing: SSHDeck is licensed, not public
-domain. By contributing you agree your work is licensed under the same
-[PolyForm Noncommercial License](LICENSE), and that the maintainer may also
-license it commercially — without that, a single contributed line would make the
-commercial licence impossible to offer. [CONTRIBUTING.md](CONTRIBUTING.md) has
-the full wording, the local setup, the project layout and the code style.
+domain. By contributing you agree your work is licensed under the same terms as
+the part of the repository it lands in — the [GNU AGPL v3](LICENSE) for
+everything outside `pro/`, the [SSHDeck Pro License](pro/LICENSE) inside it —
+and that the maintainer may also license it under other terms as part of
+SSHDeck, which is what lets the core be shipped with `pro/`.
+[CONTRIBUTING.md](CONTRIBUTING.md) has the full wording, the local setup, the
+project layout and the code style.
 
 ## Acknowledgments
 
@@ -293,4 +294,10 @@ SSHDeck is an independent project that began from [WebSSH](https://github.com/bi
 
 Built with [xterm.js](https://xtermjs.org/), [Paramiko](https://www.paramiko.org/), [Flask-SocketIO](https://flask-socketio.readthedocs.io/) and [SQLAlchemy](https://www.sqlalchemy.org/). Frontend libraries are served locally from `static/vendor/`.
 
-Licensed under the [PolyForm Noncommercial License 1.0.0](LICENSE): free for personal, hobby, study, research, nonprofit, educational and government use; commercial use needs a separate licence — see [COMMERCIAL.md](COMMERCIAL.md). Third-party components keep their own terms, which SSHDeck's licence does not restrict; they are listed in [NOTICE.md](NOTICE.md).
+## Licence
+
+Everything in this repository outside the `pro/` directory is licensed under the [GNU Affero General Public License v3.0 only](LICENSE): anyone may use, study, modify and share it, for any purpose. If you modify SSHDeck and let other people use your version over a network, the AGPL requires you to offer them its source.
+
+The `pro/` directory is under the [SSHDeck Pro License](pro/LICENSE): an individual may use it for their own personal, non-commercial purposes; any organisation, and any use to earn money, needs a licence from the author — see [pro/COMMERCIAL.md](pro/COMMERCIAL.md).
+
+Third-party components keep their own terms, which SSHDeck's licence does not restrict; they are listed in [NOTICE.md](NOTICE.md).

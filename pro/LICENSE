@@ -1,0 +1,88 @@
+SSHDeck Pro License 1.0
+
+Copyright 2026 Nguyen Thanh Ha (https://github.com/nguyenha935/SSHDeck)
+
+1. What this licence covers
+
+This licence covers every file in the pro/ directory of the SSHDeck
+repository, and copies and modified versions of those files (together, "the
+software"). The licensor is the copyright holder named above. The rest of the
+SSHDeck repository is licensed under the GNU Affero General Public License
+v3.0 only; this licence does not change the terms of that part.
+
+2. Who may use the software without asking
+
+An individual: one natural person, acting for themselves and not for or on
+behalf of anyone else. No organisation of any kind -- a company, partnership,
+sole trader's business, school, university, charity, association, public body
+or government -- may use the software under this licence, whatever its size
+or funding.
+
+3. What an individual may do
+
+Subject to sections 4 to 9, the licensor grants each individual a
+worldwide, royalty-free, non-exclusive licence to:
+
+  a. use, run, install and self-host the software for their own personal,
+     non-commercial purposes;
+  b. read, study and modify the software for those purposes; and
+  c. publish and share copies of the software, modified or not, free of
+     charge, provided this licence comes with every copy, unchanged, and the
+     copy says plainly if it was modified. Whoever receives a copy gets only
+     the rights this licence gives them.
+
+4. Personal, non-commercial purposes
+
+A purpose is personal and non-commercial only if no money or other payment is
+expected or received, directly or indirectly, in connection with the use.
+The following are commercial and are not permitted under this licence:
+
+  a. selling, renting or licensing the software, or anything that includes
+     it;
+  b. offering the software, or anything built on it, as a service, hosted or
+     not, whether paid, ad-supported or free to users but funded by others;
+  c. using the software to provide paid work or services to anyone else,
+     including consulting, freelancing, server administration, support,
+     development or hosting; and
+  d. using the software in, or for the purposes of, a job or any work for
+     which the individual is paid.
+
+5. Everything else needs a licence from the licensor
+
+Any use by an organisation, any commercial use and any use not granted in
+section 3 needs a separate written licence from the licensor. See
+pro/COMMERCIAL.md for how to ask.
+
+6. Notices
+
+Every copy of the software, modified or not, must keep the copyright line
+above and this licence.
+
+7. Contributions
+
+A contribution to the software is licensed under this licence. Its
+contributor also grants the licensor a perpetual, worldwide, irrevocable
+right to license that contribution under other terms as part of SSHDeck.
+
+8. Ending the licence
+
+If an individual breaks this licence, their licence ends. If they stop
+breaking it and, within 30 days of receiving written notice of the breach
+from the licensor, come into compliance, their licence is restored. A second
+breach ends the licence for good unless the licensor agrees otherwise in
+writing.
+
+9. No warranty and no liability
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+LICENSOR OR ANY CONTRIBUTOR BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR ITS USE.
+
+10. Other rights
+
+The licensor reserves every right not expressly granted here. This licence
+grants no right to use the SSHDeck name, logo or other marks, except to say
+truthfully where the software came from.
