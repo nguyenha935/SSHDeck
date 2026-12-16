@@ -1,9 +1,24 @@
+# Notices
+
+## SSHDeck
+
+Copyright 2026 Nguyen Thanh Ha (https://github.com/nguyenha935/SSHDeck)
+
+SSHDeck is free software: you can redistribute it and/or modify it under the
+terms of the GNU Affero General Public License as published by the Free
+Software Foundation, version 3 only. The full text is in [LICENSE](LICENSE).
+
+SSHDeck is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU Affero General Public License for more details.
+
+The [`pro/`](pro/) directory is not covered by the paragraph above. It is under
+its own licence, [`pro/LICENSE`](pro/LICENSE).
+
 # Third-party notices
 
-SSHDeck itself is licensed under the PolyForm Noncommercial License 1.0.0
-(see [LICENSE](LICENSE)). Everything listed here belongs to someone else and
-keeps its own terms. **SSHDeck's licence does not restrict your rights in any
-of it.**
+Everything listed below belongs to someone else and keeps its own terms.
+**SSHDeck's licence does not restrict your rights in any of it.**
 
 ## The project SSHDeck derives from
 

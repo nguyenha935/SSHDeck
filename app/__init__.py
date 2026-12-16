@@ -23,7 +23,7 @@ from . import app_settings
 from .app_settings import is_registration_enabled
 from . import sftp_handler
 from .tailscale_ssh import user_can_use_tailscale_ssh
-from .version import REQUIRED_NOTICE, notice_payload
+from .version import COPYRIGHT_NOTICE, notice_payload
 
 socketio = SocketIO()
 csrf = CSRFProtect()
@@ -360,10 +360,10 @@ def create_app():
 
         response.headers['Permissions-Policy'] = 'geolocation=(), microphone=(), camera=()'
 
-        # The licence's Required Notice, on every response. It costs one
-        # header and makes the notice visible to anyone who can reach the
-        # deployment at all, without an account and without a page load.
-        response.headers['X-SSHDeck-Notice'] = REQUIRED_NOTICE
+        # The copyright notice and the address of the source, on every
+        # response. It costs one header and makes both visible to anyone who
+        # can reach the deployment at all, without an account or a page load.
+        response.headers['X-SSHDeck-Notice'] = COPYRIGHT_NOTICE
 
         if not config.DEBUG:
             response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains'
