@@ -8,7 +8,7 @@ published on three surfaces that an operator cannot serve the product without
 something a reader can check by looking at the source.
 
 These tests also pin every statement of the licence against the others: the
-LICENSE text, NOTICE.md, app/version.py, package.json and the image label. One
+LICENSE text, NOTICE.md, app/version.py, package.json and the image labels. One
 copy is governing and the others are duplicates; if they drift, the duplicates
 are what a reader is shown, so drift is the failure mode worth catching.
 """
@@ -41,6 +41,10 @@ def test_every_statement_of_the_licence_agrees():
     assert lock['packages']['']['license'] == LICENSE_ID
     dockerfile = (ROOT / 'Dockerfile').read_text(encoding='utf-8')
     assert f'LABEL org.opencontainers.image.licenses={LICENSE_ID}\n' in dockerfile
+    # The published image takes its labels from CI's metadata step, which
+    # would otherwise put GitHub's detected licence over the Dockerfile's.
+    ci = (ROOT / '.github' / 'workflows' / 'ci.yml').read_text(encoding='utf-8')
+    assert f'org.opencontainers.image.licenses={LICENSE_ID}\n' in ci
 
 
 def test_the_copyright_notice_matches_notice_md():
