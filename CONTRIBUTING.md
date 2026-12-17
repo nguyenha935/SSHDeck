@@ -108,35 +108,29 @@ Feature requests are welcome! Please include:
 
 #### Which branch to target
 
-The repository keeps two long-lived branches, and they do different jobs:
+The repository has one long-lived branch, `main`. A release is cut from it
+(tagged), and the published image is built from it.
 
-| Branch | What it is |
-| --- | --- |
-| `main` | What a release is cut from: tagged, and the published image is built from it. Meant to be the state the project stands behind. |
-| `dev` | Where work lands first, and where it is squared with other work before any of it reaches `main`. |
-
-**Open your pull request against `dev`.** GitHub will offer you `main`
-because that is the repository's default branch -- change the base to `dev`
-in the pull request form. If you forget, a bot will say so on the pull
-request and the maintainer can retarget it; nothing is lost either way.
+**Open your pull request against `main`.** It is the default branch, so
+GitHub offers it already.
 
 The maintainer's own work follows the same route for the same reason: a
 local branch, then a pull request, so the suites run on it before it is
-merged. Nothing is pushed straight to a long-lived branch.
+merged. Nothing is pushed straight to `main`.
 
 #### Development workflow
 
 1. Fork the repository
-2. Create a branch from `dev`
+2. Create a branch from `main`
    ```bash
-   git switch dev && git pull
+   git switch main && git pull
    git switch -c feature/your-feature-name
    ```
 3. Make your changes
 4. Run both suites locally (see below) -- CI runs them on every pull request
 5. Commit with clear messages, signed off (`git commit -s`)
 6. Push to your fork
-7. Open a pull request **against `dev`**
+7. Open a pull request **against `main`**
 
 #### Code Style
 

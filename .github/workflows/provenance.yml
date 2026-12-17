@@ -8,10 +8,10 @@ name: Provenance
 
 on:
   push:
-    branches: [main, dev]
+    branches: [main]
     tags: ['v*']
   pull_request:
-    branches: [main, dev]
+    branches: [main]
     types: [opened, synchronize, reopened, edited]
 
 concurrency:
