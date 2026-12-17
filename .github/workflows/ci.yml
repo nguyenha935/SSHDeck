@@ -183,6 +183,11 @@ jobs:
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
             type=raw,value=latest,enable={{is_default_branch}}
+          # Without this the action labels the image with the licence GitHub
+          # detects, the bare "AGPL-3.0", and that wins over the Dockerfile's
+          # LABEL. The project is AGPL-3.0-only; see app/version.py.
+          labels: |
+            org.opencontainers.image.licenses=AGPL-3.0-only
 
       - name: Build and push Docker image
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7
