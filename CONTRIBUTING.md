@@ -6,7 +6,7 @@ Thanks for your interest in contributing! This project is open to contributions 
 
 - [Issues](https://github.com/nguyenha935/SSHDeck/issues) - bugs and feature requests
 - [Security issues](SECURITY.md) - report these privately, never as a public issue
-- [Commercial licensing](COMMERCIAL.md) - if you want to use SSHDeck commercially
+- [Licence](#license) - the AGPL for the core, the SSHDeck Pro License for `pro/`
 
 ## Getting Started
 
@@ -291,8 +291,8 @@ Be respectful and constructive. We're all here to build something useful.
 
 ## Questions?
 
-Open an issue. If it is about using SSHDeck commercially, see
-[COMMERCIAL.md](COMMERCIAL.md) instead.
+Open an issue. If it is about a licence for `pro/`, see
+[pro/COMMERCIAL.md](pro/COMMERCIAL.md) instead.
 
 ## Sign your commits
 
@@ -320,20 +320,20 @@ person says it is theirs to submit.
 
 ## License
 
-SSHDeck is distributed under the
-[PolyForm Noncommercial License 1.0.0](LICENSE), and the maintainer also offers
-it commercially (see [COMMERCIAL.md](COMMERCIAL.md)).
+Everything outside the `pro/` directory is distributed under the
+[GNU Affero General Public License v3.0 only](LICENSE). The `pro/` directory is
+under the [SSHDeck Pro License](pro/LICENSE).
 
 By contributing, you agree that:
 
-- your contribution is licensed under the PolyForm Noncommercial License 1.0.0
-  along with the rest of the project; and
+- a contribution outside `pro/` is licensed under the GNU AGPL v3.0 only, and a
+  contribution inside `pro/` under the SSHDeck Pro License, along with the rest
+  of that part of the project; and
 - you grant the maintainer a perpetual, worldwide, irrevocable right to license
-  your contribution under other terms as part of SSHDeck, including the
-  commercial licence above.
+  your contribution under other terms as part of SSHDeck.
 
-You keep the copyright in what you wrote. The second point is what makes the
-commercial licence possible at all -- without it, a single contributed line
-would make the whole project impossible to license commercially. If you are not
-comfortable with it, say so in the pull request before it is reviewed rather
-than after.
+You keep the copyright in what you wrote. The second point is what lets the
+core be shipped together with `pro/` under the SSHDeck Pro License -- without
+it, a single contributed line in the core could not go into that build. If you
+are not comfortable with it, say so in the pull request before it is reviewed
+rather than after.

@@ -2,7 +2,7 @@ FROM python:3.11-slim
 
 LABEL org.opencontainers.image.source=https://github.com/nguyenha935/SSHDeck
 LABEL org.opencontainers.image.description="SSHDeck - A modern web-based SSH client with SFTP file manager"
-LABEL org.opencontainers.image.licenses=PolyForm-Noncommercial-1.0.0
+LABEL org.opencontainers.image.licenses=AGPL-3.0-only
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \

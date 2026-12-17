@@ -48,6 +48,9 @@ DECISIONS.md
 DEPLOY.md
 S36_FIX_SUMMARY.txt
 
+# pro/ is under its own licence (pro/LICENSE) and is not part of this image.
+pro/
+
 # Local one-off browser probes are not application assets.
 dbg_*.mjs
 

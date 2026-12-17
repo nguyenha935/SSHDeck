@@ -491,11 +491,11 @@
 /*
  * THE LICENCE NOTICE.
  *
- * Not decoration. The PolyForm licence obliges anyone who passes SSHDeck on to
- * carry the Required Notice with it, and the sign-in page is the one surface a
- * hosted deployment has to show the public. So it is rendered at rest, in real
- * text, in the theme's own muted ink -- quiet enough not to compete with the
- * form, present enough that removing it is a deliberate edit.
+ * Not decoration. It names the licence, the copyright holder and where the
+ * source is, and the sign-in page is the one surface a hosted deployment shows
+ * the public. So it is rendered at rest, in real text, in the theme's own muted
+ * ink -- quiet enough not to compete with the form, present enough that
+ * removing it is a deliberate edit.
  *
  * No colour literal: auth_pages_v5.mjs asserts this sheet carries none, and the
  * notice has to read on all ten themes including the light one.

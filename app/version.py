@@ -1,28 +1,27 @@
 """The project's identity, in one place.
 
 Everything that states what this build IS -- its name, version, licence and
-the notice the licence requires be carried forward -- reads from here, so the
-sign-in footer, `/api/version`, the response header and the tests cannot drift
-apart from one another or from LICENSE.
+copyright notice -- reads from here, so the sign-in footer, `/api/version`, the
+response header and the tests cannot drift apart from one another or from
+NOTICE.md.
 """
 
 PROJECT_NAME = 'SSHDeck'
 VERSION = '0.2.0'
 SOURCE_URL = 'https://github.com/nguyenha935/SSHDeck'
 
-LICENSE_ID = 'LicenseRef-PolyForm-Noncommercial-1.0.0'
-LICENSE_NAME = 'PolyForm Noncommercial License 1.0.0'
-LICENSE_URL = 'https://polyformproject.org/licenses/noncommercial/1.0.0'
+LICENSE_ID = 'AGPL-3.0-only'
+LICENSE_NAME = 'GNU Affero General Public License v3.0'
+LICENSE_URL = 'https://www.gnu.org/licenses/agpl-3.0.html'
 
-# Verbatim the line LICENSE carries. The licence obliges anyone who passes this
-# software on to pass this line on with it, so it is published unchanged; a
-# test asserts it still matches the first line of LICENSE.
-REQUIRED_NOTICE = (
-    'Required Notice: Copyright 2026 Nguyen Thanh Ha '
+# The copyright line NOTICE.md carries, with the address of the source. AGPL
+# section 13 has a modified version offer its source to everyone who uses it
+# over a network; a deployment that shows this line already points at the
+# source of the unmodified program.
+COPYRIGHT_NOTICE = (
+    'Copyright 2026 Nguyen Thanh Ha '
     '(https://github.com/nguyenha935/SSHDeck)'
 )
-
-COMMERCIAL_CONTACT = 'nguyenthanhha935@gmail.com'
 
 
 def notice_payload():
@@ -33,7 +32,6 @@ def notice_payload():
         'license': LICENSE_ID,
         'license_name': LICENSE_NAME,
         'license_url': LICENSE_URL,
-        'required_notice': REQUIRED_NOTICE,
+        'copyright_notice': COPYRIGHT_NOTICE,
         'source': SOURCE_URL,
-        'commercial_licence_contact': COMMERCIAL_CONTACT,
     }
