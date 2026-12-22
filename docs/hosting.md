@@ -71,7 +71,8 @@ The persistent data directory contains:
 - Quarantined files from deleted accounts under
   `DATA_DIR/deleted_users/user_<id>_<uuid>`. Deleting an account revokes its
   live access and moves its active `users/user_<id>` directory atomically out
-  of the active namespace; it does not securely erase the retained files.
+  of the active namespace. Its SSH keys and saved passwords are then deleted;
+  the other files are retained, and nothing is securely erased.
 - Persistent `known_hosts` fingerprints.
 - Application and audit logs. Depending on the event, audit entries include
   usernames, source IPs, user agents, target hosts, filenames, sizes, and
@@ -116,7 +117,9 @@ configuration, logs, and — with the default Docker setup — the persisted
 Browser sessions use Flask-Login cookies signed with `SECRET_KEY`. Session and
 remember-me cookies are `HttpOnly`, `SameSite=Lax`, and secure by default outside
 debug mode unless explicitly overridden with `SESSION_COOKIE_SECURE`. Remember-me
-cookies last seven days. Logins without “Remember me” use browser-session
+cookies last seven days, and the server refuses a login older than that. Settings →
+Account → "Sign out other devices" ends every other login of the account at
+once; so do a lock and a deletion. A password change does not. Logins without “Remember me” use browser-session
 cookies; the application does not currently enforce a separate 30-minute HTTP
 idle timeout. Forms are protected by Flask-WTF CSRF tokens. Login attempts are
 rate-limited, unknown-user checks perform a dummy bcrypt verification, and new
@@ -134,7 +137,11 @@ room. SSH connection attempts are rate-limited per user. `SESSION_TIMEOUT`
 (default: 1800 seconds) closes idle SSH sessions, with default capacity guards of 100 sessions globally, 50 per user and 8 views per session. Administrators can change these limits.
 
 New host keys use a persistent trust-on-first-use policy: the fingerprint is
-stored and logged. A changed key for a known host is rejected by Paramiko. The
+stored and logged. A changed key for a known host is refused before anything
+is sent, and the page names the host with the stored and the offered
+fingerprint. After a genuine reinstall, delete the host's line from
+`DATA_DIR/known_hosts`; no restart is needed. A host behind a jump host is
+stored as `host@jump-host:port`. The
 optional `BLOCK_INTERNAL_SSH` guard additionally blocks loopback, link-local,
 private, and reserved targets after DNS resolution.
 
@@ -146,7 +153,8 @@ private, and reserved targets after DNS resolution.
   metadata, encrypted private keys, and the Docker-generated `SECRET_KEY`.
 - Define a retention and secure-disposal policy for `DATA_DIR/deleted_users`.
   Account deletion quarantines those files to prevent numeric user-id reuse
-  from exposing them, but does not wipe them automatically.
+  from exposing them and deletes the SSH keys and saved passwords among them,
+  but does not wipe the rest automatically.
 - Configure log rotation and a retention policy. The application writes log
   files but does not rotate them itself.
 - Keep the service single-worker while SSH state remains in memory. Running

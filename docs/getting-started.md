@@ -18,7 +18,7 @@ The supplied [Compose file](../docker-compose.yml) builds from this checkout:
 docker compose up -d --build
 ```
 
-Review its defaults first: port 5000 is published on all interfaces, HTTP cookies and wildcard CORS are enabled for trusted homelab use, and tmux is enabled by default. For public access use HTTPS, replace wildcard CORS with your origin, remove `ALLOW_CORS_WILDCARD`, enable secure cookies and restrict the backend port.
+It publishes port 5000 on this machine only, for `http://localhost:5000`, with HTTP cookies and tmux enabled. For access from another device use HTTPS, set `CORS_ORIGINS` to your origin and enable secure cookies. On a trusted home network without TLS, publish `"5000:5000"` and set `CORS_ORIGINS=http://your-server-ip:5000`.
 
 The named data volume persists accounts, settings, encrypted keys and Docker's generated secret. Preserve it when replacing the container. Do not use `docker compose down -v` unless you intend to delete that data.
 

@@ -18,6 +18,9 @@ from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
+from .ssh_target import (INTERNAL_ADDRESS_ERROR,
+                         is_internal_address as _is_internal_address,
+                         is_valid_host as _is_valid_host)
 from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
 from . import binary_transfer, connection_pool
@@ -26,9 +29,7 @@ import json
 import os
 import posixpath
 import re
-import socket
 import threading
-import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 import config
@@ -53,76 +54,15 @@ def _copy_file_with_limit(source, destination, max_bytes):
         destination.write(chunk)
         copied = next_size
 
-def _is_valid_host(host_str):
-    """Validate host is a valid hostname or IP address."""
-    try:
-        ipaddress.ip_address(host_str)
-        return True
-    except ValueError:
-        pass
-    hostname_pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(hostname_pattern.match(host_str))
-
-def _ip_is_internal(addr):
-    """True if an IP address is non-public and therefore off-limits when
-    BLOCK_INTERNAL_SSH is enabled.
-
-    Covers loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16 incl. the
-    cloud metadata address 169.254.169.254, fe80::/10), RFC1918 / ULA private
-    ranges, and other reserved/multicast/unspecified space.
-    """
-    return (addr.is_loopback or addr.is_link_local or addr.is_private
-            or addr.is_reserved or addr.is_multicast or addr.is_unspecified)
-
-def _is_internal_address(host_str):
-    """Check whether a host points at an internal address (SSRF protection).
-
-    When BLOCK_INTERNAL_SSH is enabled, prevents SSH connections to internal
-    addresses. Hostnames are resolved and EVERY address they map to is checked,
-    so a name that resolves to 127.0.0.1 / a private IP / the metadata address
-    cannot be used to bypass the guard (a literal-IP-only check could).
-
-    Note: DNS is resolved here and again by paramiko at connect time, so a host
-    under attacker DNS control could still rebind in between (TOCTOU). Closing
-    that fully would require pinning the connection to the validated IP.
-    """
-    host_str = (host_str or '').strip()
-    if not host_str:
-        return False
-
-    # Literal IP address: check it directly.
-    try:
-        return _ip_is_internal(ipaddress.ip_address(host_str))
-    except ValueError:
-        pass
-
-    if host_str.lower() in ('localhost', 'localhost.localdomain', 'ip6-localhost'):
-        return True
-
-    # Hostname: resolve and reject if ANY resolved address is internal.
-    try:
-        infos = socket.getaddrinfo(host_str, None)
-    except socket.gaierror:
-        # Unresolvable name cannot reach an internal service; let the connect fail.
-        return False
-    for info in infos:
-        try:
-            if _ip_is_internal(ipaddress.ip_address(info[4][0])):
-                return True
-        except ValueError:
-            continue
-    return False
-
-def _validate_ssh_params(host, port, username, allow_internal=False):
+def _validate_ssh_params(host, port, username, allow_internal=False,
+                         allow_tailnet=False):
     """Validate SSH connection parameters. Returns (clean_host, clean_port, clean_username, error).
 
     allow_internal: skip the internal-address block. Used for the *target* of a
     ProxyJump connection — it is reached from the bastion, not from this server,
     so internal targets behind a bastion are legitimate. The bastion itself is
     always validated without this flag (it is reached directly by the server).
+    allow_tailnet: a Tailscale login, whose targets have their own allowlist.
     """
     host = (host or '').strip()
     if not host:
@@ -130,9 +70,10 @@ def _validate_ssh_params(host, port, username, allow_internal=False):
     if not _is_valid_host(host):
         return None, None, None, 'Invalid host format'
 
-    if config.BLOCK_INTERNAL_SSH and not allow_internal and _is_internal_address(host):
+    if (config.BLOCK_INTERNAL_SSH and not allow_internal
+            and _is_internal_address(host, allow_tailnet)):
         log_warning(f"SECURITY: SSH to internal address blocked", host=host)
-        return None, None, None, 'Connections to internal addresses are not allowed'
+        return None, None, None, INTERNAL_ADDRESS_ERROR
 
     try:
         port = int(port)
@@ -148,6 +89,11 @@ def _validate_ssh_params(host, port, username, allow_internal=False):
         return None, None, None, 'Invalid username format'
 
     return host, port, username, None
+
+def _audit_host_key(error, username, host, port, ip_address):
+    """A connection refused over its host key goes on the audit log."""
+    if isinstance(error, ssh_manager.HostKeyChanged):
+        log_ssh_connection(username, host, port, False, ip_address, error=error)
 
 def _handshake_evidence(flask_session):
     """What the handshake actually carried, by NAME only.
@@ -228,30 +174,18 @@ def handle_connect():
     """Handle client connection - authenticate and restore sessions."""
     from flask import session as flask_session
 
-    user_id = flask_session.get('_user_id')
-    if not user_id:
-        # The Flask session is not the only credential the browser holds. A
-        # "remember me" login also leaves a signed remember cookie, and
-        # flask_login resolves it on first touch of current_user -- writing
-        # `_user_id` back into the session as it goes. Reading it here is the
-        # difference between a socket that heals itself and one that stays
-        # dead until the owner reloads the page by hand.
-        if current_user.is_authenticated:
-            user_id = flask_session.get('_user_id') or current_user.get_id()
-        else:
-            log_warning(f"Unauthenticated connection attempt", sid=request.sid,
-                        **_handshake_evidence(flask_session))
-            emit('connected', {'status': 'unauthenticated'})
-            disconnect()
-            return False
-
-    from .models import User
-    user = db.session.get(User, int(user_id))
-    if not user or user.is_locked:
-        log_warning(f"User not found during connect", user_id=user_id, sid=request.sid)
+    # The Flask session is not the only credential the browser holds. A
+    # "remember me" login also leaves a signed remember cookie, and flask_login
+    # resolves it on first touch of current_user. Reading it here is the
+    # difference between a socket that heals itself and one that stays dead
+    # until the owner reloads the page by hand. Both go through auth.load_user.
+    if not current_user.is_authenticated:
+        log_warning(f"Unauthenticated connection attempt", sid=request.sid,
+                    **_handshake_evidence(flask_session))
         emit('connected', {'status': 'unauthenticated'})
         disconnect()
         return False
+    user = current_user._get_current_object()
 
     from flask import g
     from .auth import BROWSER_ID_COOKIE, is_valid_browser_id
@@ -703,7 +637,8 @@ def handle_ssh_connect(data, current_user=None):
         auth_type = data.get('auth_type') or ('key' if key_id else 'password')
 
         def emit_error(message, code=None):
-            payload = {'error': message, 'client_request_id': client_request_id}
+            payload = {'error': message, 'client_request_id': client_request_id,
+                       **getattr(message, 'details', {})}
             if code:
                 payload['code'] = code
             emit('ssh_error', payload)
@@ -728,7 +663,8 @@ def handle_ssh_connect(data, current_user=None):
         # The target may be internal when reached via a bastion (legitimate).
         host, port, username, error = _validate_ssh_params(
             data.get('host'), data.get('port', 22), data.get('username'),
-            allow_internal=bool(proxy_jump)
+            allow_internal=bool(proxy_jump),
+            allow_tailnet=auth_type == 'tailscale'
         )
         if error:
             emit_error(error)
@@ -949,6 +885,7 @@ def handle_ssh_connect(data, current_user=None):
             key_content = None
 
         if error:
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
             emit_error(error)
         else:
             created_session = ssh_manager.get_session(session_id)
@@ -1240,6 +1177,8 @@ def handle_ssh_reconnect(data, current_user=None):
         use_tmux = bool(live.get('use_tmux') or tmux_name)
 
         client_sid = request.sid
+        client_ip = request.remote_addr
+        account_name = current_user.username
         app = current_app._get_current_object()
         pending_key_content = key_content
         pending_password = password
@@ -1266,10 +1205,12 @@ def handle_ssh_reconnect(data, current_user=None):
                 if build_error:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
+                    _audit_host_key(build_error, account_name, host, port, client_ip)
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
                         'error': build_error,
                         'code': 'failed',
+                        **getattr(build_error, 'details', {}),
                     }, to=client_sid)
                     return
 
@@ -3407,7 +3348,8 @@ def handle_quick_connect(data, current_user=None):
             key_content = None
 
         if error:
-            emit('quick_connect_error', {'error': error})
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
+            emit('quick_connect_error', {'error': error, **getattr(error, 'details', {})})
         else:
             emit('quick_connect_success', {
                 'connection_id': connection_id,

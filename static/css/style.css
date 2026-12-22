@@ -4584,6 +4584,7 @@ textarea.form-control {
     border-radius: 10px;
     box-shadow: var(--shadow-lg);
     max-width: 380px;
+    overflow-wrap: anywhere;
     font-size: 14px;
     font-weight: 500;
     animation: notificationSlideIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);

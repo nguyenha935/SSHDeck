@@ -5,9 +5,12 @@
 #
 # BEFORE RUNNING:
 # 1. SECRET_KEY is optional — auto-generated & persisted on first run.
-# 2. Set CORS_ORIGINS to your domain (e.g. https://ssh.example.com)
-#    For homelab without TLS: http://your-server-ip:5000
-#    For wildcard (insecure): CORS_ORIGINS=* and ALLOW_CORS_WILDCARD=true
+# 2. Open http://localhost:5000 on this machine and create the first account:
+#    it becomes the administrator.
+# 3. To use SSHDeck from another device, put it behind an HTTPS reverse proxy
+#    and set CORS_ORIGINS to its address (e.g. https://ssh.example.com).
+#    On a trusted home network without TLS: publish "5000:5000" below and set
+#    CORS_ORIGINS=http://your-server-ip:5000
 ##############################################
 
 services:
@@ -22,7 +25,7 @@ services:
     container_name: sshdeck
     restart: unless-stopped
     ports:
-      - "5000:5000"
+      - "127.0.0.1:5000:5000"
     environment:
       # === SECRET_KEY: OPTIONAL ===
       # Left unset, a strong key is auto-generated on first run and persisted to
@@ -30,11 +33,8 @@ services:
       # you run multiple replicas or want to pin a fixed key:
       #   - SECRET_KEY=<paste output of: openssl rand -hex 32>
 
-      # === CORS: Wildcard default for homelab use ===
-      # For production: replace * with your domain (e.g. https://ssh.example.com)
-      # and remove ALLOW_CORS_WILDCARD
-      - CORS_ORIGINS=*
-      - ALLOW_CORS_WILDCARD=true
+      # === The address the browser opens, exactly ===
+      - CORS_ORIGINS=http://localhost:5000
 
       # === Set to 1 if behind reverse proxy (Traefik, nginx, etc.) ===
       - TRUSTED_PROXIES=0

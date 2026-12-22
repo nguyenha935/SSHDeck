@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import ipaddress
+import time
 import bcrypt
 import config
 from flask import request
@@ -7,6 +11,7 @@ from .models import db, User, SocketSession
 from .rate_limiter import create_rate_limiter
 
 login_manager = LoginManager()
+login_manager.id_attribute = 'login_token'
 
 # Precomputed bcrypt hash of a random value. Used to run a real verification
 # even when the supplied username does not exist, so login response timing does
@@ -51,12 +56,23 @@ def parse_rate_limit(limit_str, default_limit=5, default_window=60):
     except (ValueError, IndexError):
         return default_limit, default_window
 
+def _rate_limit_network(address):
+    """The address as the limiter counts it: one home or phone holds a whole
+    IPv6 /64 and can use a new address from it for every request."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 4 or parsed.ipv4_mapped:
+        return address
+    return ipaddress.IPv6Network((int(parsed), 64), strict=False)
+
 def check_rate_limit(ip_address, endpoint, limit_str):
     """Return True if request should be blocked."""
     if not getattr(config, 'RATELIMIT_ENABLED', True):
         return False
     limit, window = parse_rate_limit(limit_str)
-    key = f'{endpoint}:{ip_address}'
+    key = f'{endpoint}:{_rate_limit_network(ip_address)}'
     return not _get_rate_limiter().allow(key, limit, window)
 
 def check_socket_rate_limit(user_id, endpoint, limit_str):
@@ -72,11 +88,28 @@ def check_socket_rate_limit(user_id, endpoint, limit_str):
     key = f'{endpoint}:{user_id}'
     return not _get_rate_limiter().allow(key, limit, window)
 
+def check_login_name_limit(username):
+    """Return True if password logins for this name should be blocked.
+
+    Counted per name whatever address they come from, and whether or not an
+    account has it, so the answer does not tell which names exist.
+    """
+    name = hashlib.sha256((username or '').encode('utf-8', 'replace')).hexdigest()
+    return check_socket_rate_limit(name, 'login_name', config.RATELIMIT_LOGIN_NAME_LIMIT)
+
 @login_manager.user_loader
-def load_user(user_id):
-    """Load user by ID for Flask-Login."""
+def load_user(token):
+    """The account a login token (User.login_token) stands for, or None once
+    its logins were ended, the account is locked or gone, or it is too old."""
+    user_id, _, rest = str(token).partition('.')
+    epoch, _, issued = rest.partition('.')
+    if not (user_id.isdecimal() and epoch and issued.isdecimal()):
+        return None
+    if time.time() - int(issued) > config.REMEMBER_COOKIE_DURATION.total_seconds():
+        return None
     user = db.session.get(User, int(user_id))
-    if user is None or user.is_locked:
+    if (user is None or user.is_locked
+            or not hmac.compare_digest(user.login_epoch or '', epoch)):
         return None
     return user
 
@@ -123,6 +156,14 @@ def register_user(username, password):
     db.session.commit()
     user.get_data_dir()
     return user, None
+
+def username_is_reserved(username):
+    """Whether rights are attached to this name in the server's settings, so
+    that only an administrator may create it. The first account of all is the
+    operator's own."""
+    return (username in config.ADMIN_USERS
+            or username in config.TAILSCALE_SSH_ALLOWED_SSHDECK_USERS
+            ) and User.query.count() > 0
 
 def authenticate_user(username, password):
     """
@@ -244,10 +285,19 @@ def cleanup_inactive_socket_sessions(timeout_minutes=30):
     """
     Remove inactive socket sessions based on timeout.
 
+    The socket is closed too: without its row it can do nothing, but it would
+    stay in the account's room and go on receiving the account's events.
+
     Args:
         timeout_minutes: Number of minutes of inactivity before cleanup
     """
+    from .user_lifecycle import disconnect_sockets
+
     timeout = datetime.now(timezone.utc) - timedelta(minutes=timeout_minutes)
-    deleted = SocketSession.query.filter(SocketSession.last_activity < timeout).delete()
+    stale = [row.socket_sid for row in
+             SocketSession.query.filter(SocketSession.last_activity < timeout).all()]
+    disconnect_sockets(stale)
+    SocketSession.query.filter(
+        SocketSession.socket_sid.in_(stale)).delete(synchronize_session=False)
     db.session.commit()
-    return deleted
+    return len(stale)

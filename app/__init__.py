@@ -10,9 +10,10 @@ import config
 import os
 import secrets
 from datetime import timezone
-from .models import db
+from .models import db, User
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
-                   check_rate_limit, password_exceeds_bcrypt_limit,
+                   check_login_name_limit, check_rate_limit, check_socket_rate_limit,
+                   password_exceeds_bcrypt_limit, username_is_reserved,
                    BROWSER_ID_COOKIE, BROWSER_ID_MAX_AGE, is_valid_browser_id)
 from urllib.parse import parse_qs
 from .audit_logger import (log_rate_limit_exceeded, log_info, log_warning, log_error,
@@ -153,6 +154,26 @@ class SocketPollingSizeGuard:
         return self.wsgi_app(environ, start_response)
 
 
+class SecureCookiesOverHttps:
+    """SESSION_COOKIE_SECURE=auto: a cookie set over HTTPS is marked Secure, one
+    set over plain HTTP is not, so one server can be used both ways."""
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+
+    def __call__(self, environ, start_response):
+        if environ.get('wsgi.url_scheme') != 'https':
+            return self.wsgi_app(environ, start_response)
+
+        def start_secure(status, headers, exc_info=None):
+            return start_response(status, [
+                (name, f'{value}; Secure')
+                if name.lower() == 'set-cookie' and '; secure' not in value.lower()
+                else (name, value) for name, value in headers], exc_info)
+
+        return self.wsgi_app(environ, start_secure)
+
+
 def _safe_upload_error(error):
     """Filter SFTP upload errors so internal paths/tracebacks never leak."""
     text = str(error or '').strip()
@@ -242,6 +263,10 @@ def create_app():
                         "Set CORS_ORIGINS to specific allowed origins.")
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        config.DATA_DIR.chmod(0o700)
+    except OSError as exc:
+        log_warning("Could not make the data folder private", error=str(exc))
     app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{config.DATA_DIR / "app.db"}'
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     db.init_app(app)
@@ -342,13 +367,16 @@ def create_app():
             return current_user.is_authenticated
 
     # WSGI chain (inner -> outer):
-    # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard -> outer ProxyFix.
+    # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard
+    # (-> SecureCookiesOverHttps) -> outer ProxyFix.
     app.wsgi_app = SocketPollingSizeGuard(
         app.wsgi_app,
         max_unauth_bytes=config.SOCKETIO_UNAUTH_MAX_BODY,
         url_prefix=url_prefix,
         signed_in=signed_in,
     )
+    if config.SESSION_COOKIE_AUTO_SECURE:
+        app.wsgi_app = SecureCookiesOverHttps(app.wsgi_app)
     if trusted_proxies > 0:
         app.wsgi_app = ProxyFix(
             app.wsgi_app,
@@ -364,12 +392,17 @@ def create_app():
         """Add comprehensive security headers to all responses."""
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: https:; "
+            # blob: is a picture previewed from a remote host.
+            "img-src 'self' data: blob:; "
             "font-src 'self' data:; "
             "media-src 'self' data:; "
-            "connect-src 'self' ws: wss:; "
+            # 'self' does not cover the page's own socket in older Safari.
+            f"connect-src 'self' ws://{request.host} wss://{request.host}; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
             "frame-ancestors 'none';"
         )
 
@@ -528,16 +561,23 @@ def create_app():
         The socket's self-healing redirect carries `next` so a reader whose
         session lapsed comes back to the page they were on.
         Only a path inside this app is honoured: one leading slash and never
-        two, because `//host` is another origin to a browser, and no
-        backslash, because browsers have historically read it as one. Anything
-        else is dropped rather than corrected.
+        two, because `//host` is another origin to a browser; no backslash,
+        because browsers have historically read it as a slash; and no control
+        character or space, because browsers drop those and what is left can
+        be `//host`. Anything else is dropped rather than corrected.
         """
         target = request.args.get('next') or request.form.get('next') or ''
-        if not target.startswith('/'):
+        if not target.startswith('/') or target.startswith('//'):
             return None
-        if target.startswith('//') or '\\' in target:
+        if '\\' in target or any(ord(c) <= 32 or ord(c) == 127 for c in target):
             return None
         return target
+
+    def loggable_name(username):
+        """The name a refused sign-in may leave in the log. One that is no
+        account's is often a password typed into the wrong field."""
+        known = User.query.filter_by(username=username).first()
+        return known.username if known else '(unknown)'
 
     @app.route('/login', methods=['GET', 'POST'])
     def login():
@@ -556,6 +596,11 @@ def create_app():
 
             username = request.form.get('username')
             password = request.form.get('password')
+            if check_login_name_limit(username):
+                log_rate_limit_exceeded('login_name', client_ip,
+                                        user=loggable_name(username))
+                flash('Too many login attempts. Please try again later.', 'error')
+                return render_template('login.html', lang=reader_language(), theme=reader_theme())
             user, error = authenticate_user(username, password)
             if user:
                 session.clear()
@@ -565,7 +610,8 @@ def create_app():
                 log_login_attempt(username, True, client_ip, request.user_agent.string)
                 return redirect(safe_next() or url_for('index'))
             else:
-                log_login_attempt(username, False, client_ip, request.user_agent.string)
+                log_login_attempt(loggable_name(username), False, client_ip,
+                                  request.user_agent.string)
                 flash(error, 'error')
         return render_template('login.html', lang=reader_language(), theme=reader_theme())
 
@@ -594,7 +640,10 @@ def create_app():
             if password != confirm_password:
                 flash('Passwords do not match', 'error')
             else:
-                user, error = register_user(username, password)
+                if username_is_reserved(username):
+                    user, error = None, 'Username already exists'
+                else:
+                    user, error = register_user(username, password)
                 if user:
                     session.clear()
                     login_user(user)
@@ -603,7 +652,7 @@ def create_app():
                     flash('Account created successfully!', 'success')
                     return redirect(url_for('index'))
                 else:
-                    log_registration(username, False, client_ip)
+                    log_registration(loggable_name(username), False, client_ip)
                     flash(error, 'error')
         return render_template('register.html', lang=reader_language(), theme=reader_theme())
 
@@ -662,8 +711,9 @@ def create_app():
         reason code; the page words it in the reader's language.
         """
         client_ip = get_client_ip()
-        if config.RATELIMIT_ENABLED and check_rate_limit(
-                client_ip, 'change_password', config.RATELIMIT_LOGIN_LIMIT):
+        if (check_rate_limit(client_ip, 'change_password', config.RATELIMIT_LOGIN_LIMIT)
+                or check_socket_rate_limit(current_user.id, 'change_password_user',
+                                           config.RATELIMIT_LOGIN_LIMIT)):
             log_rate_limit_exceeded('change_password', client_ip, user=current_user.username)
             return jsonify({'error': 'rate_limited'}), 429
 
@@ -693,8 +743,22 @@ def create_app():
         log_password_change(current_user.username, True, client_ip)
         return jsonify({'ok': True})
 
+    @app.route('/api/account/sign-out-others', methods=['POST'])
+    @login_required
+    def account_sign_out_others():
+        """End every login of the account but this browser's (Settings → Account)."""
+        from . import user_lifecycle
+
+        user = current_user._get_current_object()
+        user.end_logins()
+        db.session.commit()
+        login_user(user, remember=app.config['REMEMBER_COOKIE_NAME'] in request.cookies)
+        closed = user_lifecycle.disconnect_other_browsers(
+            user.id, _ensure_browser_id(), socketio)
+        log_info("Signed out other devices", user=user.username, sockets=closed)
+        return jsonify({'ok': True})
+
     from .decorators import admin_required
-    from .models import User
     from .audit_logger import read_audit_logs
 
     def _utc_iso(moment):
@@ -714,6 +778,8 @@ def create_app():
             'is_locked': bool(u.is_locked),
             'created_at': _utc_iso(u.created_at),
             'last_login': _utc_iso(u.last_login),
+            # Listed in ADMIN_USERS: the next start makes it an administrator.
+            'admin_by_config': u.username in config.ADMIN_USERS,
         }
 
     @app.route('/admin')
@@ -768,6 +834,7 @@ def create_app():
             if is_self:
                 return jsonify({'error': 'You cannot lock your own account'}), 400
             target.is_locked = True
+            target.end_logins()
             revoke_after_commit = True
         elif action == 'unlock':
             target.is_locked = False
@@ -807,6 +874,8 @@ def create_app():
         db.session.commit()
         if revoke_after_commit:
             user_lifecycle.revoke_user_access(target.id, socketio)
+        if action == 'demote' and not user_can_use_tailscale_ssh(target):
+            user_lifecycle.close_tailscale_sessions(target.id)
         log_info("Admin user action", admin=current_user.username,
                  user=target.username, action=action)
         return jsonify({'user': _user_to_dict(target)})

@@ -101,3 +101,23 @@ def test_dockerfile_excludes_unused_runtimes_and_predecessor_markers():
     for forbidden in ('nodejs', 'npm', 'postgresql-client', 'goclaw'):
         assert forbidden not in lowered, (
             f'Dockerfile must not reference {forbidden!r}')
+
+
+def test_the_app_user_owns_the_data_folder_and_not_the_code():
+    """A flaw that lets someone write files as the app's user must not be able
+    to change the app itself."""
+    owned = re.findall(r'chown\s+(?:-R\s+)?appuser(?::appuser)?\s+(\S+)',
+                       DOCKERFILE.read_text(encoding='utf-8'))
+    assert owned == ['/app/data']
+
+
+def test_the_compose_file_starts_closed():
+    """The first account becomes the administrator, so a fresh start must not
+    be reachable by a stranger, nor accept any website's requests."""
+    lines = [line.strip() for line in
+             (SOURCE / 'docker-compose.yml').read_text(encoding='utf-8').splitlines()
+             if not line.lstrip().startswith('#')]
+    assert '- "127.0.0.1:5000:5000"' in lines
+    assert [line for line in lines if ':5000"' in line] == ['- "127.0.0.1:5000:5000"']
+    assert '- CORS_ORIGINS=http://localhost:5000' in lines
+    assert not any('ALLOW_CORS_WILDCARD' in line for line in lines)

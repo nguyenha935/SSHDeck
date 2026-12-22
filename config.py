@@ -90,9 +90,10 @@ TAILSCALE_SSH_ALLOWED_REMOTE_USERS = _csv_env('TAILSCALE_SSH_ALLOWED_REMOTE_USER
 
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
-_secret_key = os.environ.get('SECRET_KEY')
-_KNOWN_PLACEHOLDERS = {'<YOUR-SECRET-KEY>', 'changeme', 'secret', 'your-secret-key'}
-if not _secret_key or _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
+_secret_key = os.environ.get('SECRET_KEY', '')
+# Compared without case and surrounding space, as entrypoint.sh does.
+_KNOWN_PLACEHOLDERS = {'', '<your-secret-key>', 'changeme', 'secret', 'your-secret-key'}
+if _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
     if DEBUG:
         _secret_key = secrets.token_hex(32)
         print("⚠️  DEBUG MODE: Using auto-generated SECRET_KEY (not for production!)")
@@ -101,13 +102,25 @@ if not _secret_key or _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
             "SECURITY ERROR: SECRET_KEY environment variable is required in production. "
             "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
+elif len(_secret_key.strip()) < 32 and not DEBUG:
+    # A warning, not a refusal: another key would make the stored SSH keys and
+    # saved passwords of a running installation unreadable.
+    print("⚠️  SECURITY: SECRET_KEY is shorter than 32 characters. Whoever guesses it "
+          "can sign in as anyone and read the stored SSH keys.")
 
 SECRET_KEY = _secret_key
 
+# Not the frameworks' default names: an image from before the login token
+# (User.login_token) fails on these cookies, and with its own names it asks for
+# the password instead.
+SESSION_COOKIE_NAME = 'sshdeck_session'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 _session_secure = os.environ.get('SESSION_COOKIE_SECURE', '').lower()
-if _session_secure == 'false':
+# 'auto' marks each cookie by the scheme of its own request
+# (app.SecureCookiesOverHttps), for a server used over HTTPS and plain HTTP.
+SESSION_COOKIE_AUTO_SECURE = _session_secure == 'auto'
+if _session_secure in ('false', 'auto'):
     SESSION_COOKIE_SECURE = False
 elif _session_secure == 'true':
     SESSION_COOKIE_SECURE = True
@@ -115,6 +128,7 @@ else:
     SESSION_COOKIE_SECURE = not DEBUG
 PERMANENT_SESSION_LIFETIME = timedelta(minutes=30)
 
+REMEMBER_COOKIE_NAME = 'sshdeck_remember'
 REMEMBER_COOKIE_HTTPONLY = True
 REMEMBER_COOKIE_SAMESITE = 'Lax'
 REMEMBER_COOKIE_SECURE = SESSION_COOKIE_SECURE
@@ -172,6 +186,8 @@ RATELIMIT_ENABLED = os.environ.get('RATELIMIT_ENABLED', 'True') == 'True'
 # in-memory fallback and retries Redis periodically.
 RATELIMIT_STORAGE_URL = os.environ.get('RATELIMIT_STORAGE_URL', 'memory://')
 RATELIMIT_LOGIN_LIMIT = os.environ.get('RATELIMIT_LOGIN_LIMIT', '5 per minute')
+# Password logins for one account name, from every address together.
+RATELIMIT_LOGIN_NAME_LIMIT = os.environ.get('RATELIMIT_LOGIN_NAME_LIMIT', '20 per hour')
 RATELIMIT_DEFAULT = os.environ.get('RATELIMIT_DEFAULT', '200 per hour')
 # Per-user limit on SSH connection attempts via WebSocket (ssh_connect /
 # quick_connect). Prevents an authenticated user from abusing the server as an

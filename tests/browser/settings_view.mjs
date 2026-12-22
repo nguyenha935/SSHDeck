@@ -503,6 +503,28 @@ await withContext('§7', async (ctx) => {
     ['text', 'true']);
 });
 
+await withContext('§7 other devices', async (ctx) => {
+    const page = await openPage(ctx);
+    const sent = [];
+    let status = 200;
+    await page.route('**/api/account/sign-out-others', async (route) => {
+        sent.push([route.request().method(), route.request().headers()['x-csrftoken'] !== undefined]);
+        await route.fulfill({ status, contentType: 'application/json', body: '{"ok":true}' });
+    });
+    await openSection(page, 'account');
+    await page.evaluate(() => { window.__said = []; window.showNotification = (text, type) => window.__said.push([type, text]); });
+    const said = () => page.evaluate(() => window.__said.splice(0));
+    await page.click('#signOutOthersBtn');
+    await page.waitForTimeout(200);
+    check('§7 "Sign out other devices" asks the server and says it is done', [sent, await said()],
+        [[['POST', true]], [['success', 'Your other devices are signed out.']]]);
+    status = 500;
+    await page.click('#signOutOthersBtn');
+    await page.waitForTimeout(200);
+    check('§7 ...and says so when it is not', [await said(), await page.isEnabled('#signOutOthersBtn')],
+        [[['error', 'Could not sign out the other devices. Try again.']], true]);
+});
+
 // ── §8 diagnostics ──────────────────────────────────────────────────────────
 const attachReports = (page) => page.evaluate(() => window.__emits
     .filter(e => e.ev === 'kbdebug_log' && e.payload.lines.some(l => l.startsWith('attach-report'))).length);

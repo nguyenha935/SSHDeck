@@ -454,6 +454,7 @@ def test_socket_rejects_invalid_startup_commands_without_dns_lookup(app, monkeyp
     from app.auth import register_socket_session, register_user
     from app.models import db
     import app.socket_events as socket_events
+    from app import ssh_target
 
     with app.app_context():
         user, error = register_user('startupnodns', 'socket-password-123')
@@ -469,7 +470,7 @@ def test_socket_rejects_invalid_startup_commands_without_dns_lookup(app, monkeyp
     )
     monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
     monkeypatch.setattr(
-        socket_events.socket,
+        ssh_target.socket,
         'getaddrinfo',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError('DNS must not be queried')

@@ -19,7 +19,9 @@ RUN pip install --no-cache-dir -r requirements.txt
 
 COPY . /app
 
-RUN chown -R appuser:appuser /app && \
+# The code stays root's and read-only for appuser, whatever the modes of the
+# checkout it was copied from; the app writes in /app/data alone.
+RUN chmod -R u=rwX,go=rX /app && \
     mkdir -p /app/data/logs /app/data/keys && \
     chown -R appuser:appuser /app/data && \
     chmod 700 /app/data && \

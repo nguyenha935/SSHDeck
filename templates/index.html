@@ -598,6 +598,10 @@
                                     <span class="sv-text"><span class="sv-label" data-i18n="settings.username">Username</span></span>
                                     <span class="sv-value" id="accountUsername">{{ current_user.username }}</span>
                                 </div>
+                                <div class="sv-row sv-row-wide">
+                                    <span class="sv-text"><span class="sv-label" data-i18n="settings.otherDevices">Other devices</span><span class="sv-hint" data-i18n="settings.otherDevicesHint">Signs this account out in every other browser, for example on a lost phone. Your SSH sessions keep running.</span></span>
+                                    <button type="button" class="sv-btn" id="signOutOthersBtn" data-i18n="settings.signOutOthers">Sign out other devices</button>
+                                </div>
                             </div>
                             <form class="sv-card sv-form" id="changePasswordForm" novalidate aria-labelledby="changePasswordTitle">
                                 <h4 class="sv-form-title" id="changePasswordTitle" data-i18n="auth.changePassword">Change Password</h4>
@@ -1930,6 +1934,9 @@
 {% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=13"></script>
 {% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="13"></script>
 
+    <!-- Data, not code: the policy (app/__init__.py) runs no inline script. app.js shows them. -->
+    <script type="application/json" id="flashedMessages">{{ get_flashed_messages(with_categories=true) | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/escape-html.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/command-set-utils.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/profile-launcher-utils.js') }}?v=2"></script>
     <script src="{{ url_for('static', filename='js/command-workspace.js') }}?v=4"></script>
@@ -1961,16 +1968,6 @@
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->
     <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=9"></script>
-    <script>
-        const flashedMessages = {{ get_flashed_messages(with_categories=true) | tojson }};
-        flashedMessages.forEach(([category, message]) => {
-            if (!window.showNotification) {
-                return;
-            }
-            const type = category === 'error' ? 'error' : (category === 'success' ? 'success' : 'info');
-            showNotification(message, type);
-        });
-    </script>
 
 </body>
 </html>

@@ -1,32 +1,16 @@
 import json
 import re
-import ipaddress
 import uuid
 from datetime import datetime, timezone
 
 from .audit_logger import log_error
 from .key_encryption import decrypt_key_content, encrypt_key_content
 from .post_connect_manager import validate_configuration
+from .ssh_target import is_valid_host
 from .storage_utils import (LimitExceeded, atomic_write_json, check_room,
                             check_text, storage_lock)
 from .startup_commands import normalize_startup_commands
 
-
-def _is_valid_host(host_str):
-    """Validate host is a valid hostname or IP address."""
-    if not host_str or not isinstance(host_str, str):
-        return False
-    host_str = host_str.strip()
-    try:
-        ipaddress.ip_address(host_str)
-        return True
-    except ValueError:
-        pass
-    hostname_pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(hostname_pattern.match(host_str))
 
 def get_user_profiles_file(user_id):
     """Get the profiles file path for a specific user."""
@@ -113,12 +97,14 @@ def _merge_secrets(user_id, validated, payload, existing):
             validated[stored] = encrypt_key_content(user_id, value).decode('ascii')
         elif existing.get(stored) and payload.get(f'clear_{field}') is not True:
             validated[stored] = existing[stored]
-    endpoint_changed = bool(existing) and not _same_endpoint(
-        existing, validated['host'], validated['port'], validated['username'])
+    jump_host_id = validated.get('jump_host_id')
+    # The same address behind another jump host is another machine.
+    endpoint_changed = bool(existing) and not (
+        _same_endpoint(existing, validated['host'], validated['port'], validated['username'])
+        and (existing.get('jump_host_id') or None) == jump_host_id)
     if validated.get('auth_type') != 'password' or (
             endpoint_changed and not payload.get('password')):
         validated.pop('password_enc', None)
-    jump_host_id = validated.get('jump_host_id')
     if not jump_host_id or (existing.get('jump_host_id') != jump_host_id
                             and not payload.get('jump_password')):
         validated.pop('jump_password_enc', None)
@@ -189,7 +175,8 @@ def saved_password(user_id, host, port, username, profile_id=None,
 
 
 def clear_deleted_jump_host(user_id, jump_host_id):
-    """Drop dangling jump_host_id and jump_password_enc after jump host deletion."""
+    """After a jump host is deleted: drop it from the profiles that used it, with
+    both saved passwords -- without it the address may be another machine."""
     if not jump_host_id:
         return False
     try:
@@ -203,6 +190,7 @@ def clear_deleted_jump_host(user_id, jump_host_id):
                 if profile.get('jump_host_id') == jump_host_id:
                     profile.pop('jump_host_id', None)
                     profile.pop('jump_password_enc', None)
+                    profile.pop('password_enc', None)
                     profile['updated_at'] = now
                     changed = True
             if changed:
@@ -244,7 +232,7 @@ def _validate_profile_payload(user_id, payload):
     name = name.strip()[:128]
 
     host = str(host).strip()
-    if not _is_valid_host(host):
+    if not is_valid_host(host):
         return None, 'Invalid host format'
 
     try:

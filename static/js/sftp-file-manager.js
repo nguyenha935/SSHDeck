@@ -1000,7 +1000,7 @@ class SFTPFileManager {
         });
 
         this.socket.on('quick_connect_error', (data) => {
-            this.showNotification(`${this.t('fm.qc.connectionFailed', 'Connection failed')}: ${data.error}`, 'error');
+            window.showConnectError(this.t('fm.qc.connectionFailed', 'Connection failed'), data);
             const btn = document.getElementById('fmQcConnectBtn');
             if (btn) {
                 btn.disabled = false;
@@ -3113,7 +3113,7 @@ class SFTPFileManager {
         if (!acknowledgement || !acknowledgement.success || !acknowledgement.transfer_id) {
             const reason = acknowledgement?.error
                 || this.t('fm.transferRejected', 'Transfer was not accepted');
-            this.showNotification(`${this.escapeHtml(item.name)}: ${reason}`, 'error');
+            this.showNotification(`${item.name}: ${reason}`, 'error');
             return null;
         }
 
@@ -4156,9 +4156,7 @@ class SFTPFileManager {
     }
 
     escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return window.escapeHtml(text);
     }
 
     showUploadProgress() {

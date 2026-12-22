@@ -8,29 +8,13 @@ encrypted jump_password_enc in profiles.json (never returned to the browser).
 import json
 import re
 import uuid
-import ipaddress
 from datetime import datetime
 from .audit_logger import log_error, log_info
+from .ssh_target import is_valid_host
 from .storage_utils import (atomic_write_json, check_room, check_text,
                             storage_lock)
 
 MAX_JUMP_HOSTS = 100
-
-
-def _is_valid_host(host):
-    host = (host or '').strip()
-    if not host:
-        return False
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(pattern.match(host))
 
 
 def _get_file(user_id):
@@ -74,7 +58,7 @@ def add_jump_host(user_id, name, host, port, username, auth_type, key_id=None):
             return None, "Missing required fields"
 
         host = str(host).strip()
-        if not _is_valid_host(host):
+        if not is_valid_host(host):
             return None, "Invalid host format"
 
         try:

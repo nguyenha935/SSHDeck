@@ -44,13 +44,6 @@
         }
     });
 
-    window.escapeHtml = function(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
     window.showNotification = function(message, type = 'info', duration) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');
@@ -64,6 +57,35 @@
             setTimeout(() => notification.remove(), 300);
         }, timeout);
     };
+
+    /*
+     * A failed connection, said to the reader. A changed host key is worded
+     * here, in their language, from the details the server sent, and stays on
+     * screen long enough to compare two fingerprints.
+     */
+    window.showConnectError = function(prefix, data) {
+        if (data.code !== 'host_key_changed') {
+            showNotification(`${prefix}: ${data.error || ''}`.trim(), 'error');
+            return;
+        }
+        const say = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
+        const machine = (data.jump_host
+            ? say('connection.hostKeyJumpHost', 'the jump host {host}')
+            : say('connection.hostKeyServer', 'the server {host}'))
+            .replace('{host}', `${data.host}:${data.port}`);
+        const text = say('connection.hostKeyChanged',
+            'The key of {machine} has changed, so SSHDeck did not sign in. Saved: {stored}. Now: {offered}.')
+            .replace('{machine}', machine)
+            .replace('{stored}', data.stored)
+            .replace('{offered}', data.offered);
+        showNotification(`${prefix}: ${text}`, 'error', 30000);
+    };
+
+    // What the server had to say with this page (Flask's flashed messages).
+    const flashed = document.getElementById('flashedMessages')?.textContent.trim();
+    JSON.parse(flashed || '[]').forEach(([category, message]) => {
+        showNotification(message, ['error', 'success'].includes(category) ? category : 'info');
+    });
 
     window.ModalManager = {
         activeModal: null,
@@ -1518,7 +1540,7 @@
         if (data.code === 'input_too_large') {
             showNotification(window.i18n ? i18n.t('terminal.inputTooLarge') : data.error, 'error');
         } else if (!superseded) {
-            showNotification(`SSH Error: ${data.error}`, 'error');
+            showConnectError('SSH Error', data);
         }
         if (failedIntent) {
             SessionManager.setChipConnecting(failedIntent.sessionId, false);
