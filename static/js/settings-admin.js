@@ -315,8 +315,11 @@
 
         async act(user, action) {
             try {
-                await api(`/admin/api/users/${user.id}/${action}`, { method: 'POST' });
+                const reply = await api(`/admin/api/users/${user.id}/${action}`, { method: 'POST' });
                 notify(say(`admin.done_${action}`, { name: user.username }), 'success');
+                if (action === 'demote' && reply.user?.admin_by_config) {
+                    notify(say('admin.demoteUndone', { name: user.username }), 'warning');
+                }
             } catch (error) {
                 notify(error.message, 'error');
             }

@@ -417,6 +417,7 @@ window.__i18n.de = {
         'admin.deleteAccept': 'Benutzer löschen',
         'admin.done_promote': '{name} ist jetzt Administrator.',
         'admin.done_demote': '{name} ist kein Administrator mehr.',
+        'admin.demoteUndone': '{name} steht in ADMIN_USERS und wird beim nächsten Start von SSHDeck wieder Administrator.',
         'admin.done_lock': '{name} ist gesperrt und abgemeldet.',
         'admin.done_unlock': '{name} kann sich wieder anmelden.',
         'admin.done_delete': '{name} gelöscht.',

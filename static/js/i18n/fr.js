@@ -429,6 +429,7 @@ window.__i18n.fr = {
         'admin.deleteAccept': 'Supprimer',
         'admin.done_promote': '{name} est maintenant administrateur.',
         'admin.done_demote': '{name} n’est plus administrateur.',
+        'admin.demoteUndone': '{name} figure dans ADMIN_USERS et redeviendra administrateur au redémarrage de SSHDeck.',
         'admin.done_lock': '{name} est verrouillé et déconnecté.',
         'admin.done_unlock': '{name} peut de nouveau se connecter.',
         'admin.done_delete': '{name} supprimé.',

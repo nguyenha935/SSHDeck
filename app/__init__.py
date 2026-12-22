@@ -727,6 +727,8 @@ def create_app():
             'is_locked': bool(u.is_locked),
             'created_at': _utc_iso(u.created_at),
             'last_login': _utc_iso(u.last_login),
+            # Listed in ADMIN_USERS: the next start makes it an administrator.
+            'admin_by_config': u.username in config.ADMIN_USERS,
         }
 
     @app.route('/admin')
@@ -821,6 +823,8 @@ def create_app():
         db.session.commit()
         if revoke_after_commit:
             user_lifecycle.revoke_user_access(target.id, socketio)
+        if action == 'demote' and not user_can_use_tailscale_ssh(target):
+            user_lifecycle.close_tailscale_sessions(target.id)
         log_info("Admin user action", admin=current_user.username,
                  user=target.username, action=action)
         return jsonify({'user': _user_to_dict(target)})

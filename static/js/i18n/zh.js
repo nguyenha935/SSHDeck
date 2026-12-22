@@ -417,6 +417,7 @@ window.__i18n.zh = {
         'admin.deleteAccept': '删除用户',
         'admin.done_promote': '{name} 现在是管理员。',
         'admin.done_demote': '{name} 不再是管理员。',
+        'admin.demoteUndone': '{name} 列在 ADMIN_USERS 中，SSHDeck 重启后会再次成为管理员。',
         'admin.done_lock': '{name} 已锁定并登出。',
         'admin.done_unlock': '{name} 可以再次登录。',
         'admin.done_delete': '已删除 {name}。',

@@ -299,6 +299,7 @@ window.__i18n.en = {
         'admin.deleteAccept': 'Delete user',
         'admin.done_promote': '{name} is an administrator now.',
         'admin.done_demote': '{name} is no longer an administrator.',
+        'admin.demoteUndone': '{name} is listed in ADMIN_USERS and becomes an administrator again when SSHDeck restarts.',
         'admin.done_lock': '{name} is locked and signed out.',
         'admin.done_unlock': '{name} can sign in again.',
         'admin.done_delete': 'Deleted {name}.',

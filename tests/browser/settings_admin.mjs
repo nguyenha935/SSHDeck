@@ -169,6 +169,8 @@ const SETTINGS = [
 function answer(call) {
     const { method, path: p, query, body } = call;
     if (p === '/admin/api/users') return method === 'GET' ? { users: USERS } : { success: true };
+    // The account that is demoted here is listed in ADMIN_USERS.
+    if (p.endsWith('/demote')) return { user: { ...USERS[2], admin_by_config: true } };
     if (p.startsWith('/admin/api/users/')) return { success: true };
     if (p === '/admin/api/capacity') return CAPACITY;
     if (p.startsWith('/admin/api/sessions/')) return { ok: true };
@@ -616,6 +618,19 @@ await withContext('§6', async (ctx) => {
     await page.fill('#auditSearch', 'nothing like it');
     await settle(page, 500);
     check('§6 no match says so', await page.textContent('#auditList'), await say(page, 'admin.noLogs'));
+});
+
+await withContext('§1 ADMIN_USERS', async (ctx) => {
+    const { page } = await openPage(ctx);
+    await page.evaluate(() => SettingsView.open('users'));
+    await openMenuOf(page, '#usersList .sv-arow[data-user-id="3"]');
+    await clickItem(page, 0);
+    await settle(page);
+    const name = USERS[2].username;
+    check('§1 demoting an account that ADMIN_USERS lists says it comes back at the next start',
+        await page.evaluate(() => window.__toasts.slice(-2)),
+        [[await say(page, 'admin.done_demote', { name }), 'success'],
+            [await say(page, 'admin.demoteUndone', { name }), 'warning']]);
 });
 
 // ── §7 System ───────────────────────────────────────────────────────────────

@@ -429,6 +429,7 @@ window.__i18n.es = {
         'admin.deleteAccept': 'Eliminar usuario',
         'admin.done_promote': '{name} ahora es administrador.',
         'admin.done_demote': '{name} ya no es administrador.',
+        'admin.demoteUndone': '{name} figura en ADMIN_USERS y volverá a ser administrador cuando SSHDeck se reinicie.',
         'admin.done_lock': '{name} está bloqueado y sin sesión.',
         'admin.done_unlock': '{name} puede volver a iniciar sesión.',
         'admin.done_delete': '{name} eliminado.',

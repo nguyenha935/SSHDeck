@@ -293,6 +293,7 @@ window.__i18n.vi = {
         'admin.deleteAccept': 'Xóa người dùng',
         'admin.done_promote': '{name} giờ là quản trị viên.',
         'admin.done_demote': '{name} không còn là quản trị viên.',
+        'admin.demoteUndone': '{name} có tên trong ADMIN_USERS nên sẽ lại là quản trị viên khi SSHDeck khởi động lại.',
         'admin.done_lock': 'Đã khóa {name} và đăng xuất.',
         'admin.done_unlock': '{name} đăng nhập lại được.',
         'admin.done_delete': 'Đã xóa {name}.',
