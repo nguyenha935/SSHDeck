@@ -11,6 +11,7 @@ import pytest
 
 from app import ssh_manager
 from app.connection_pool import TemporaryConnectionPool
+from tests.accounts import account
 
 
 pytestmark = pytest.mark.skipif(
@@ -75,7 +76,7 @@ def connect_terminal(**overrides):
         'host': TARGET_HOST,
         'port': TARGET_PORT,
         'username': USERNAME,
-        'user_id': 1,
+        'account': account(),
     }
     kwargs.update(overrides)
     session_id, error = ssh_manager.create_ssh_connection(**kwargs)
@@ -86,15 +87,10 @@ def connect_terminal(**overrides):
 
 @pytest.fixture(autouse=True)
 def isolated_known_hosts(tmp_path, monkeypatch):
-    known_hosts = tmp_path / 'known_hosts'
-    monkeypatch.setattr(
-        ssh_manager.config,
-        'KNOWN_HOSTS_FILE',
-        known_hosts,
-    )
+    monkeypatch.setattr(ssh_manager.config, 'DATA_DIR', tmp_path)
     with ssh_manager.sessions_lock:
         ssh_manager.sessions.clear()
-    yield known_hosts
+    yield account().known_hosts
     for session_id in list(ssh_manager.sessions):
         ssh_manager.close_session(session_id)
 
@@ -139,7 +135,7 @@ def test_quick_connect_sftp_roundtrip(auth):
         host=TARGET_HOST,
         port=TARGET_PORT,
         username=USERNAME,
-        user_id='1',
+        account=account(),
         **kwargs,
     )
     assert error is None

@@ -7,6 +7,7 @@ other device's copy of its chip were lost. The reattach now registers the
 transport under the row's own id and updates that row in place.
 """
 import pytest
+from tests.accounts import account
 
 TMUX = 'sshdeck_root_h_22_aaaa'
 
@@ -189,7 +190,7 @@ def test_an_id_still_registered_is_never_overwritten(monkeypatch):
         ssh_manager.sessions['taken-id'] = sentinel
     try:
         session_id, error = ssh_manager.create_ssh_connection(
-            'h', 22, 'root', user_id=7, use_tmux=True, session_id='taken-id')
+            'h', 22, 'root', account=account(7), use_tmux=True, session_id='taken-id')
         assert (session_id, error) == (None, 'Session is already connected')
         assert ssh_manager.sessions['taken-id'] is sentinel
         assert closed == [('c', None, None)]

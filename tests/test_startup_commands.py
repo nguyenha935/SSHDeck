@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+from tests.accounts import account
 
 
 @pytest.fixture(autouse=True)
@@ -232,6 +233,7 @@ def test_create_ssh_connection_delivers_startup_commands_once(
         host='target.example',
         port=22,
         username='alice',
+        account=account(),
         password='secret',
         startup_commands=startup_commands,
     )
@@ -255,6 +257,7 @@ def test_create_ssh_connection_delivers_all_startup_commands_after_partial_send(
         host='target.example',
         port=22,
         username='alice',
+        account=account(),
         password='secret',
         startup_commands='echo first\necho second',
     )
@@ -278,6 +281,7 @@ def test_create_ssh_connection_delivers_unicode_startup_commands_after_partial_s
         host='target.example',
         port=22,
         username='alice',
+        account=account(),
         password='secret',
         startup_commands='echo €\necho done',
     )
@@ -301,6 +305,7 @@ def test_create_ssh_connection_closes_session_when_startup_delivery_fails(monkey
         host='target.example',
         port=22,
         username='alice',
+        account=account(),
         password='secret',
         startup_commands='echo first',
     )
@@ -327,6 +332,7 @@ def test_create_ssh_connection_kills_new_tmux_when_startup_delivery_fails(monkey
         host='target.example',
         port=22,
         username='alice',
+        account=account(),
         password='secret',
         use_tmux=True,
         startup_commands='echo first',

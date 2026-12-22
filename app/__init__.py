@@ -342,6 +342,8 @@ def create_app():
         reconcile_socket_sessions()
         reconcile_ssh_sessions()
         install_shutdown_hook(app)
+        from .ssh_target import split_known_hosts
+        split_known_hosts([user_id for user_id, in db.session.query(User.id)])
         from .auth import sync_admin_users
         sync_admin_users()
         app_settings.apply_saved()
@@ -786,6 +788,7 @@ def create_app():
             'username': u.username,
             'is_admin': bool(u.is_admin),
             'is_locked': bool(u.is_locked),
+            'private_network': bool(u.private_network),
             'created_at': _utc_iso(u.created_at),
             'last_login': _utc_iso(u.last_login),
             # Listed in ADMIN_USERS: the next start makes it an administrator.
@@ -856,6 +859,8 @@ def create_app():
             if _is_last_admin():
                 return jsonify({'error': 'Cannot demote the last administrator'}), 400
             target.is_admin = False
+        elif action in ('allow_private_network', 'deny_private_network'):
+            target.private_network = action == 'allow_private_network'
         elif action == 'delete':
             if is_self:
                 return jsonify({'error': 'You cannot delete your own account'}), 400
@@ -884,8 +889,8 @@ def create_app():
         db.session.commit()
         if revoke_after_commit:
             user_lifecycle.revoke_user_access(target.id, socketio)
-        if action == 'demote' and not user_can_use_tailscale_ssh(target):
-            user_lifecycle.close_tailscale_sessions(target.id)
+        if action in ('demote', 'deny_private_network'):
+            user_lifecycle.close_unreachable_connections(target)
         log_info("Admin user action", admin=current_user.username,
                  user=target.username, action=action)
         return jsonify({'user': _user_to_dict(target)})

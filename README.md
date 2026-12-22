@@ -207,7 +207,8 @@ SSHDeck is the SSH client. Your browser connects to SSHDeck, and SSHDeck connect
 - Use HTTPS, an explicit allowed origin and correctly configured proxy trust for remote access.
 - Keep the application **single-worker**: live SSH connections are held in process memory. Optional Redis rate limiting does not change this requirement.
 - Back up the data directory and keep `SECRET_KEY` stable. Access to both the secret and encrypted key files allows decryption.
-- New SSH host keys are accepted on first use and persisted. A changed key is refused and shown with both fingerprints; after a real reinstall, delete the host's line from `known_hosts` in the data folder.
+- New SSH host keys are accepted on first use and persisted. A changed key is refused and shown with both fingerprints; after a real reinstall, delete the host's line from the account's `known_hosts` in the data folder.
+- An account that is not an administrator connects to public addresses only, until an administrator allows it the server's private network.
 - SSHDeck uses local accounts. It does not currently provide MFA or LDAP/SSO.
 
 Read [hosting and data protection](docs/hosting.md) for credential handling, retained data, account deletion and SSH compatibility. Report vulnerabilities privately as described in [SECURITY.md](SECURITY.md).

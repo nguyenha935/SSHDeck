@@ -17,7 +17,6 @@ KEYS_DIR = DATA_DIR / 'keys'
 PROFILES_FILE = DATA_DIR / 'profiles.json'
 KEYS_FILE = KEYS_DIR / 'keys.json'
 SYSTEM_COMMANDS_FILE = BASE_DIR / 'app' / 'resources' / 'commands' / 'system_commands.json'
-KNOWN_HOSTS_FILE = DATA_DIR / 'known_hosts'
 
 SESSION_TIMEOUT = int(os.environ.get('SESSION_TIMEOUT', '1800'))
 #

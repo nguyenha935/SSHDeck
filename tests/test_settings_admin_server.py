@@ -116,7 +116,8 @@ def test_every_string_the_administration_sections_use_is_in_every_locale():
     # The keys the script builds rather than names.
     families = {
         '`admin.done_${action}`': [f'admin.done_{a}' for a in
-                                   ('promote', 'demote', 'lock', 'unlock', 'delete')],
+                                   ('promote', 'demote', 'allow_private_network',
+                                    'deny_private_network', 'lock', 'unlock', 'delete')],
         '`admin.per_${': [f'admin.per_{u}' for u in ('second', 'minute', 'hour')],
         '`admin.set.${key}`': [f'admin.set.{k}' for k in app_settings.SETTINGS
                                if k != 'registration_enabled'],

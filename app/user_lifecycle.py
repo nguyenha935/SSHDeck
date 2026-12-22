@@ -10,7 +10,9 @@ import config
 from .audit_logger import log_error, log_info, log_warning
 from .models import db, SocketSession, SSHSession, WorkerClaim
 from .profile_manager import SECRET_FIELDS
+from .ssh_target import Account
 from .storage_utils import atomic_write_json
+from .tailscale_ssh import user_can_use_tailscale_ssh
 from . import connection_pool, ssh_manager
 
 
@@ -326,18 +328,28 @@ def disconnect_other_browsers(user_id, browser_id, socketio_instance=None):
     return len(socket_sids)
 
 
-def close_tailscale_sessions(user_id):
-    """Close the account's sessions on the server's shared Tailscale identity,
-    after the right to use it was taken away. The tmux work on the hosts stays."""
+def close_unreachable_connections(user):
+    """Close the account's connections that its rights no longer allow, after a
+    right was taken away: those into the server's private networks and those on
+    its shared Tailscale identity. The tmux work on the hosts stays."""
+    account = Account.of(user)
+
+    def unreachable(connection):
+        return bool(
+            connection.get('private_network') and account.public_only
+            or connection.get('shared_identity') and not user_can_use_tailscale_ssh(account))
+
     with ssh_manager.sessions_lock:
+        ssh_manager.note_revocation(account.id)
         entries = [
             (session_id, session)
             for session_id, session in ssh_manager.sessions.items()
-            if str(session.get('user_id')) == str(user_id)
-            and session.get('auth_type') == 'tailscale'
+            if str(session.get('user_id')) == str(account.id) and unreachable(session)
         ]
     for session_id, session in entries:
         ssh_manager.close_session(session_id, kill_tmux=False, expected_session=session)
+    connection_pool.temp_connection_pool.close_all_user_connections(
+        str(account.id), which=unreachable)
 
 
 def quarantine_user_data(user_id):

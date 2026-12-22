@@ -671,6 +671,7 @@
                                 </div>
                             </form>
                             <div class="sv-card sv-list" id="usersList" role="list" aria-labelledby="settingsSectionTitle"></div>
+                            <p class="sv-note" data-i18n="admin.privateNetworkNote">A user connects to public addresses only. “Allow private network” opens this server’s own network and tailnet to them.</p>
                             <p class="sv-note" data-i18n="admin.selfNote">Your own row has no actions: nobody demotes, locks or deletes themselves, and the server refuses it too.</p>
                         </section>
                         <section class="sv-section" id="sv-sessions" data-section="sessions" aria-labelledby="settingsSectionTitle" hidden>
@@ -1932,13 +1933,13 @@
          gates render this template with a plain substitution that cannot
          evaluate Jinja expressions, and a computed src would reach them as an
          empty one. -->
-    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=14"></script>
-{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=14"></script>
-{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=14"></script>
-{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=14"></script>
-{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=14"></script>
-{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=14"></script>
-{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="14"></script>
+    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=15"></script>
+{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=15"></script>
+{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=15"></script>
+{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=15"></script>
+{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=15"></script>
+{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=15"></script>
+{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="15"></script>
 
     <!-- Data, not code: the policy (app/__init__.py) runs no inline script. app.js shows them. -->
     <script type="application/json" id="flashedMessages">{{ get_flashed_messages(with_categories=true) | tojson }}</script>
@@ -1960,7 +1961,7 @@
     <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=4"></script>
     <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=23"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=113"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=114"></script>
     <script src="{{ url_for('static', filename='js/perf-probe.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/header-menus.js') }}?v=14"></script>
     <!-- After header-menus.js and app.js: Settings opens from the account menu
@@ -1969,7 +1970,7 @@
     <!-- The administration sections: an administrator's page only, after the
          view whose events they follow. The server refuses /admin/api/* to
          anyone else regardless. -->
-{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=2"></script>
+{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=3"></script>
 {% endif %}    <!-- After header-menus.js: it owns #mobileMoreBtn's listeners, and this
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->

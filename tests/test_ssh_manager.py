@@ -5,6 +5,7 @@ import paramiko
 import pytest
 
 from app import ssh_manager
+from tests.accounts import account
 
 
 class FakeForwardChannel:
@@ -340,12 +341,21 @@ def install_ssh_clients(monkeypatch, *connect_errors, locale_listing=None,
     return clients
 
 
+def login_transport_of(client):
+    """The client's transport_factory, once it is known to be the app's own
+    transport that checks the server before a password or key login."""
+    factory = client.connect_kwargs['transport_factory']
+    assert factory.func is ssh_manager.SSHTransport
+    assert factory.keywords['on_server'].func is ssh_manager.check_shared_identity
+    return factory
+
+
 def connect_target(**overrides):
     kwargs = {
         'host': 'target.example',
         'port': 22,
         'username': 'alice',
-        'user_id': 7,
+        'account': account(7),
     }
     kwargs.update(overrides)
     return ssh_manager.create_ssh_connection(**kwargs)
@@ -378,7 +388,7 @@ def test_direct_password_connect_preserves_connect_contract(monkeypatch):
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         # Restated: the transport that gives late-confirmed channels back.
-        'transport_factory': ssh_manager.SSHTransport,
+        'transport_factory': login_transport_of(clients[0]),
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'secret',
@@ -1767,10 +1777,12 @@ def test_proxy_jump_password_opens_direct_tcpip_channel(monkeypatch):
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         # Restated: the transport that gives late-confirmed channels back.
-        'transport_factory': ssh_manager.SSHTransport,
+        'transport_factory': login_transport_of(bastion),
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'jump-password',
+        # None: this account may go anywhere, so paramiko connects by itself.
+        'sock': None,
     }
     assert bastion.transport.opened_channel == (
         'direct-tcpip',

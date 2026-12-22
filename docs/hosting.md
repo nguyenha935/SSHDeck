@@ -73,7 +73,7 @@ The persistent data directory contains:
   live access and moves its active `users/user_<id>` directory atomically out
   of the active namespace. Its SSH keys and saved passwords are then deleted;
   the other files are retained, and nothing is securely erased.
-- Persistent `known_hosts` fingerprints.
+- Persistent `known_hosts` fingerprints, one file per account.
 - Application and audit logs. Depending on the event, audit entries include
   usernames, source IPs, user agents, target hosts, filenames, sizes, and
   timestamps.
@@ -139,11 +139,21 @@ room. SSH connection attempts are rate-limited per user. `SESSION_TIMEOUT`
 New host keys use a persistent trust-on-first-use policy: the fingerprint is
 stored and logged. A changed key for a known host is refused before anything
 is sent, and the page names the host with the stored and the offered
-fingerprint. After a genuine reinstall, delete the host's line from
-`DATA_DIR/known_hosts`; no restart is needed. A host behind a jump host is
-stored as `host@jump-host:port`. The
-optional `BLOCK_INTERNAL_SSH` guard additionally blocks loopback, link-local,
-private, and reserved targets after DNS resolution.
+fingerprint. Each account has its own list, so one account's first contact
+decides nothing for another. After a genuine reinstall, delete the host's line
+from `DATA_DIR/users/user_<id>/known_hosts` (the message names the file); no
+restart is needed. A host behind a jump host is stored as `host@jump-host:port`.
+
+Every SSH connection leaves from the server, and so arrives with the server's
+place in its networks. Only administrators, and accounts an administrator allows
+in Settings → Users, may connect to loopback, link-local, private, tailnet and
+other non-public addresses. Every other account reaches public addresses only.
+The check covers the address the connection really uses, after DNS resolution,
+for terminals, jump hosts and file-transfer connections alike; a target behind a
+jump host is reached from the jump host and is not affected. The server cannot
+tell that a public address is its own: if the SSH port of its public address is
+open to the server itself but closed to the Internet, protect that login with
+keys. `BLOCK_INTERNAL_SSH` closes the private network to everyone.
 
 #### Operator responsibilities
 

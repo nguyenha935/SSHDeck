@@ -11,6 +11,18 @@ Tailscale sees the SSHDeck node, not the individual SSHDeck account that clicked
 Connect. Therefore every SSHDeck user authorized for this feature shares the
 same tailnet identity and all permissions assigned to that node or tag.
 
+Two rules keep that identity from every other account:
+
+- An account that is not an administrator reaches public addresses only. The
+  tailnet counts as private, whatever login is chosen, until an administrator
+  allows the private network for that account in Settings → Users.
+- Tailscale SSH accepts **any** password and any key, because it looks only at
+  the calling machine. SSHDeck therefore recognises a Tailscale SSH server when
+  it answers and stops a password or key login there, before it is sent, unless
+  the account passes the same check as a Tailscale login. This applies to
+  administrators too: with `TAILSCALE_SSH_ENABLED=false`, no login of SSHDeck
+  enters a Tailscale SSH server.
+
 Use this mode only in a trusted homelab or similarly controlled environment:
 
 1. Give SSHDeck a dedicated tag such as `tag:sshdeck`.
@@ -22,7 +34,8 @@ Use this mode only in a trusted homelab or similarly controlled environment:
 
 Every authorized or denied Tailscale SSH attempt is written to the security
 audit log with the SSHDeck username, target, remote username, client IP, and the
-`shared-node` identity marker.
+`shared-node` identity marker. An attempt recognised only when the server
+answered has no client IP in its entry.
 
 ## SSHDeck configuration
 

@@ -19,8 +19,7 @@ from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
-from .ssh_target import (INTERNAL_ADDRESS_ERROR,
-                         is_internal_address as _is_internal_address,
+from .ssh_target import (Account, ErrorText, address_refusal,
                          is_valid_host as _is_valid_host)
 from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
@@ -35,15 +34,15 @@ from pathlib import Path
 import config
 
 
-def _validate_ssh_params(host, port, username, allow_internal=False,
-                         allow_tailnet=False):
+def _validate_ssh_params(account, host, port, username, allow_internal=False):
     """Validate SSH connection parameters. Returns (clean_host, clean_port, clean_username, error).
 
-    allow_internal: skip the internal-address block. Used for the *target* of a
-    ProxyJump connection — it is reached from the bastion, not from this server,
-    so internal targets behind a bastion are legitimate. The bastion itself is
-    always validated without this flag (it is reached directly by the server).
-    allow_tailnet: a Tailscale login, whose targets have their own allowlist.
+    allow_internal: leave the address to the connection's own check. For the
+    *target* of a ProxyJump connection -- it is reached from the bastion, not
+    from this server, so internal targets behind a bastion are legitimate. The
+    bastion itself is always validated without this flag (it is reached directly
+    by the server). And for a Tailscale login, whose own allowlist answers first
+    and writes a refusal to the audit log.
     """
     host = (host or '').strip()
     if not host:
@@ -51,10 +50,11 @@ def _validate_ssh_params(host, port, username, allow_internal=False,
     if not _is_valid_host(host):
         return None, None, None, 'Invalid host format'
 
-    if (config.BLOCK_INTERNAL_SSH and not allow_internal
-            and _is_internal_address(host, allow_tailnet)):
-        log_warning(f"SECURITY: SSH to internal address blocked", host=host)
-        return None, None, None, INTERNAL_ADDRESS_ERROR
+    refusal = None if allow_internal else address_refusal(account, host)
+    if refusal:
+        log_warning("SECURITY: SSH target refused for this account",
+                    user=account.username, host=host, error=refusal)
+        return None, None, None, refusal
 
     try:
         port = int(port)
@@ -644,10 +644,10 @@ def handle_ssh_connect(data, current_user=None):
         proxy_jump = data.get('proxy_jump')
 
         # The target may be internal when reached via a bastion (legitimate).
+        account = Account.of(current_user)
         host, port, username, error = _validate_ssh_params(
-            data.get('host'), data.get('port', 22), data.get('username'),
-            allow_internal=bool(proxy_jump),
-            allow_tailnet=auth_type == 'tailscale'
+            account, data.get('host'), data.get('port', 22), data.get('username'),
+            allow_internal=bool(proxy_jump) or auth_type == 'tailscale'
         )
         if error:
             emit_error(error)
@@ -688,10 +688,12 @@ def handle_ssh_connect(data, current_user=None):
                 emit_error('Jump host: invalid parameters')
                 return
             bastion_host, bastion_port, bastion_username, bastion_error = _validate_ssh_params(
-                proxy_jump.get('host'), proxy_jump.get('port', 22), proxy_jump.get('username')
+                account, proxy_jump.get('host'), proxy_jump.get('port', 22),
+                proxy_jump.get('username')
             )
             if bastion_error:
-                emit_error(f'Jump host: {bastion_error}')
+                emit_error(ErrorText(f'Jump host: {bastion_error}',
+                                     **getattr(bastion_error, 'details', {})))
                 return
             if raw_jump_host_id:
                 user_jumps = jump_host_manager.load_jump_hosts(current_user.id)
@@ -852,11 +854,12 @@ def handle_ssh_connect(data, current_user=None):
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
-        # check took goes back first. The id is read before that: a read after
-        # it takes a connection again (models.release_db_connection).
-        user_id = current_user.id
+        # check took goes back first. `account` was read before that: a read of
+        # current_user after it takes a connection again
+        # (models.release_db_connection).
         release_db_connection()
         transport_params = dict(
+            account=account,
             host=host,
             port=int(port),
             username=username,
@@ -881,7 +884,6 @@ def handle_ssh_connect(data, current_user=None):
                 **transport_params,
                 socketio_instance=socketio,
                 app=current_app._get_current_object(),
-                user_id=user_id,
                 startup_commands='' if reconnect_tmux_name else startup_commands,
                 display_name=display_name,
                 session_id=reattach_session_id,
@@ -1187,7 +1189,7 @@ def handle_ssh_reconnect(data, current_user=None):
 
         client_sid = request.sid
         client_ip = request.remote_addr
-        account_name = current_user.username
+        account = Account.of(current_user)
         app = current_app._get_current_object()
         pending_key_content = key_content
         pending_password = password
@@ -1199,6 +1201,7 @@ def handle_ssh_reconnect(data, current_user=None):
             try:
                 swapped, swap_error = ssh_manager.reconnect_live_session(
                     session_id, socketio, app, host, port, username,
+                    account=account,
                     password=local_password,
                     key_content=local_key_content,
                     use_tmux=use_tmux,
@@ -1213,7 +1216,7 @@ def handle_ssh_reconnect(data, current_user=None):
                 if not swapped:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
-                    _audit_host_key(swap_error, account_name, host, port, client_ip)
+                    _audit_host_key(swap_error, account.username, host, port, client_ip)
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
                         'error': swap_error,
@@ -3014,11 +3017,12 @@ def handle_quick_connect(data, current_user=None):
         password = data.get('password')
         key_id = data.get('key_id')
 
+        account = Account.of(current_user)
         host, port, username, error = _validate_ssh_params(
-            data.get('host'), data.get('port', 22), data.get('username')
+            account, data.get('host'), data.get('port', 22), data.get('username')
         )
         if error:
-            emit('quick_connect_error', {'error': error})
+            emit('quick_connect_error', {'error': error, **getattr(error, 'details', {})})
             return
 
         if not password and not key_id:
@@ -3032,7 +3036,6 @@ def handle_quick_connect(data, current_user=None):
                 emit('quick_connect_error', {'error': f'SSH key error: {key_error}'})
                 return
 
-        user_id = str(current_user.id)
         release_db_connection()
         connection_id, error = connection_pool.temp_connection_pool.create_connection(
             host=host,
@@ -3040,7 +3043,7 @@ def handle_quick_connect(data, current_user=None):
             username=username,
             password=password,
             key_content=key_content,
-            user_id=user_id
+            account=account
         )
 
         if password:

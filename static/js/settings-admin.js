@@ -275,6 +275,9 @@
             main.append(name, el('div', 'sv-arow-meta',
                 [created && say('admin.created', { when: created }), signedIn].filter(Boolean).join(' · ')));
             const chips = el('div', 'sv-arow-chips');
+            if (user.private_network && !user.is_admin) {
+                chips.append(el('span', 'sv-chip', t('admin.privateNetwork')));
+            }
             chips.append(
                 el('span', `sv-chip${user.is_admin ? ' is-accent' : ''}`,
                     t(user.is_admin ? 'admin.roleAdmin' : 'admin.roleUser')),
@@ -294,6 +297,10 @@
                 user.is_admin
                     ? { label: t('admin.demote'), run: act('demote') }
                     : { label: t('admin.promote'), run: act('promote') },
+                // An administrator has the private network by being one.
+                ...(user.is_admin ? [] : [user.private_network
+                    ? { label: t('admin.denyPrivateNetwork'), run: act('deny_private_network') }
+                    : { label: t('admin.allowPrivateNetwork'), run: act('allow_private_network') }]),
                 user.is_locked
                     ? { label: t('admin.unlock'), run: act('unlock') }
                     : { label: t('admin.lock'), run: act('lock') },

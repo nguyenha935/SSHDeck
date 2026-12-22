@@ -47,6 +47,11 @@ class User(db.Model, UserMixin):
     last_login = db.Column(db.DateTime)
     is_admin = db.Column(db.Boolean, nullable=False, default=False)
     is_locked = db.Column(db.Boolean, nullable=False, default=False)
+    # May connect to the server's private networks (app/ssh_target.py). The
+    # database holds the default too, so an image from before the column can
+    # still add accounts.
+    private_network = db.Column(db.Boolean, nullable=False, default=False,
+                                server_default=db.text('0'))
     # Part of every login this account has open (login_token): a new value ends
     # them all. Nullable, so an image from before the column can still add
     # accounts; ensure_user_columns fills the ones it left empty.
@@ -104,6 +109,8 @@ def ensure_user_columns():
         additions.append("ALTER TABLE users ADD COLUMN is_admin BOOLEAN NOT NULL DEFAULT 0")
     if 'is_locked' not in existing:
         additions.append("ALTER TABLE users ADD COLUMN is_locked BOOLEAN NOT NULL DEFAULT 0")
+    if 'private_network' not in existing:
+        additions.append("ALTER TABLE users ADD COLUMN private_network BOOLEAN NOT NULL DEFAULT 0")
     if 'login_epoch' not in existing:
         additions.append("ALTER TABLE users ADD COLUMN login_epoch VARCHAR(32)")
     for stmt in additions:

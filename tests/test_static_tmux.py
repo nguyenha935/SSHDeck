@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 from app import ssh_manager
+from tests.accounts import account
 
 ROOT = Path(__file__).resolve().parents[1]
 VENDOR = ROOT / 'vendor' / 'tmux'
@@ -222,7 +223,7 @@ def connect(monkeypatch, host, **overrides):
     monkeypatch.setattr(ssh_manager.paramiko, 'SSHClient', lambda: Client(host))
     monkeypatch.setattr(ssh_manager.time, 'sleep', lambda _s: None)
     kwargs = {'host': 'target.example', 'port': 22, 'username': 'alice',
-              'password': 'pw', 'user_id': 7, 'use_tmux': True}
+              'password': 'pw', 'account': account(7), 'use_tmux': True}
     kwargs.update(overrides)
     return ssh_manager.create_ssh_connection(**kwargs)
 
@@ -372,13 +373,13 @@ def test_a_swapped_transport_brings_its_own_answer(monkeypatch):
     assert _registered(session_id)['tmux_bin'] == ssh_manager.SSHDECK_TMUX
     assert _registered(session_id)['tmux_version'] == (3, 8)
     replacement, error = ssh_manager._build_transport(
-        'target.example', 22, 'alice', password='pw', use_tmux=True,
+        'target.example', 22, 'alice', account=account(7), password='pw', use_tmux=True,
         reconnect_tmux_name=name)
     assert error is None
     monkeypatch.setattr(ssh_manager.paramiko, 'SSHClient',
                         lambda: Client(Host(tmux_on_path=True)))
     on_path, error = ssh_manager._build_transport(
-        'target.example', 22, 'alice', password='pw', use_tmux=True,
+        'target.example', 22, 'alice', account=account(7), password='pw', use_tmux=True,
         reconnect_tmux_name=name)
     assert error is None and replacement['tmux_bin'] == ssh_manager.SSHDECK_TMUX
     ok, error = ssh_manager.swap_session_transport(session_id, on_path)

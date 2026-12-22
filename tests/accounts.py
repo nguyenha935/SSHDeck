@@ -1,0 +1,8 @@
+"""The account a test opens a connection for."""
+from app.ssh_target import Account
+
+
+def account(user_id=1, **rights):
+    """An administrator unless `rights` says otherwise: the hosts tests connect
+    to are on this machine, which is not open to every account."""
+    return Account(user_id, **{'username': f'user{user_id}', 'is_admin': True, **rights})

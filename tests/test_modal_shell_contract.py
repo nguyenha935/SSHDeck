@@ -342,7 +342,7 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # dropped; a cached v107 keeps it up for good.
     # app.js 108 -> 109: Send never focuses the composer; a cached v108 raises
     # the keyboard again from a Send.
-    assert "filename='js/app.js') }}?v=113" in idx
+    assert "filename='js/app.js') }}?v=114" in idx
     # S34: v46 -- the control-mode transport. pty_geometry may now arrive with
     # `render_local`, which this client must NOT adopt as its grid (it wraps the
     # relative %output stream at its own fit instead). A browser on v45 would adopt
@@ -422,7 +422,7 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     assert "\"filename='css/style.css'\": '?v=78'," in tp
     assert "\"filename='js/file-transfer.js'\": '?v=4'," in tp
     assert "\"filename='js/sftp-file-manager.js'\": '?v=23'," in tp
-    assert "\"filename='js/app.js'\": '?v=113'," in tp
+    assert "\"filename='js/app.js'\": '?v=114'," in tp
     # session-manager v51 -> v52 (S35 P5): restore-driven pane eviction stopped
     # (displaceOccupant:false) and the remembered session selection is applied on
     # arrival. v51 is RELEASED without the fix, so the pin must move.

@@ -352,17 +352,17 @@ await withContext('§1', async (ctx) => {
     await say(page, 'admin.actionsFor', { name: 'alice' }));
 
     await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
-    check('§1 an active user\'s menu: make administrator, lock, delete',
+    check('§1 an active user\'s menu: make administrator, private network, lock, delete',
         await menuState(page), { sheet: false, title: null, items: [
-            [await say(page, 'admin.promote'), false], [await say(page, 'admin.lock'), false],
-            [await say(page, 'admin.deleteUser'), true]], backdrop: false });
+            [await say(page, 'admin.promote'), false], [await say(page, 'admin.allowPrivateNetwork'), false],
+            [await say(page, 'admin.lock'), false], [await say(page, 'admin.deleteUser'), true]], backdrop: false });
     const placed = await page.evaluate(() => {
         const button = document.querySelector('#usersList .sv-arow[data-user-id="2"] .sv-row-menu').getBoundingClientRect();
         const menu = document.querySelector('#settingsView .sv-menu').getBoundingClientRect();
         return [Math.round(menu.top - button.bottom), Math.round(menu.right - button.right)];
     });
     check('§1 ...under its ⋮, right edges aligned', placed, [4, 0]);
-    await clickItem(page, 1);
+    await clickItem(page, 2);
     await settle(page);
     const lock = api.posts().at(-1);
     check('§1 Lock posts to the account\'s lock address with the CSRF header, then lists again',
@@ -379,7 +379,7 @@ await withContext('§1', async (ctx) => {
 
     // ── §2 confirmations ──
     await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
-    await clickItem(page, 2);
+    await clickItem(page, 3);
     check('§2 Delete asks in the app\'s dialog, naming the account, and sends nothing yet',
         [await confirmState(page), api.posts().length],
         [{ title: await say(page, 'admin.deleteTitle', { name: 'alice' }),
@@ -393,12 +393,12 @@ await withContext('§1', async (ctx) => {
     check('§2 Cancel sends nothing and Settings stays open',
         [await confirmState(page), api.posts().length, await settingsOpen(page)], [null, 1, true]);
     await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
-    await clickItem(page, 2);
+    await clickItem(page, 3);
     await page.keyboard.press('Escape');
     check('§2 Escape closes the dialog alone: nothing sent, Settings open',
         [await confirmState(page), api.posts().length, await settingsOpen(page)], [null, 1, true]);
     await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
-    await clickItem(page, 2);
+    await clickItem(page, 3);
     await page.click('#sessionConfirmAccept');
     await settle(page);
     check('§2 Accept deletes that account and lists again',
@@ -618,6 +618,36 @@ await withContext('§6', async (ctx) => {
     await page.fill('#auditSearch', 'nothing like it');
     await settle(page, 500);
     check('§6 no match says so', await page.textContent('#auditList'), await say(page, 'admin.noLogs'));
+});
+
+await withContext('§1 private network', async (ctx) => {
+    const { page, api } = await openPage(ctx);
+    await page.evaluate(() => SettingsView.open('users'));
+    const chips = () => page.evaluate(() => [...document.querySelectorAll('#usersList .sv-arow-chips')]
+        .map(row => [...row.children].map(chip => chip.textContent)));
+    const word = await say(page, 'admin.privateNetwork');
+    const withRight = { users: USERS.map(user => ({ ...user, private_network: true })) };
+    check('§1 nobody is marked while no account was given the private network',
+        (await chips()).some(row => row.includes(word)), false);
+
+    await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
+    api.refuse('GET', '/admin/api/users', 200, withRight);
+    await clickItem(page, 1);
+    await settle(page);
+    check('§1 allowing it posts for that account and says so',
+        [api.posts().at(-1).path, await page.evaluate(() => window.__toasts.at(-1))],
+        ['/admin/api/users/2/allow_private_network',
+            [await say(page, 'admin.done_allow_private_network', { name: 'alice' }), 'success']]);
+    check('§1 ...and marks the account; an administrator has it by being one',
+        (await chips()).map(row => row.includes(word)), [false, true, false]);
+
+    await openMenuOf(page, '#usersList .sv-arow[data-user-id="2"]');
+    check('§1 the menu then offers to take it back',
+        (await menuState(page)).items[1], [await say(page, 'admin.denyPrivateNetwork'), false]);
+    await clickItem(page, 1);
+    await settle(page);
+    check('§1 ...which posts the other way', api.posts().at(-1).path,
+        '/admin/api/users/2/deny_private_network');
 });
 
 await withContext('§1 ADMIN_USERS', async (ctx) => {

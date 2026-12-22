@@ -289,8 +289,8 @@ def test_a_demoted_administrator_loses_the_shared_identity(
     create('boss')
     target_id = create('second', is_admin=True).id
     monkeypatch.setattr(ssh_manager, 'sessions', {
-        'ts': {'user_id': target_id, 'auth_type': 'tailscale'},
-        'key': {'user_id': target_id, 'auth_type': 'key'},
+        'ts': {'user_id': target_id, 'shared_identity': True},
+        'key': {'user_id': target_id, 'shared_identity': False},
     })
     calls = []
     monkeypatch.setattr(
