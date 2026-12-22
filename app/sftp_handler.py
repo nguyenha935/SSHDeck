@@ -5,10 +5,13 @@ import secrets
 import time
 import posixpath
 import uuid
+from collections import deque
 from pathlib import Path
 from threading import Lock, Timer
 from contextlib import contextmanager
 import paramiko
+from paramiko.sftp import (CMD_CLOSE, CMD_OPENDIR, CMD_READ, CMD_READDIR,
+                           CMD_STATUS, int64)
 import config
 from . import ssh_manager
 from .audit_logger import log_info, log_warning, log_error, log_debug
@@ -41,7 +44,7 @@ from .models import release_db_connection
 #   Close_sftp_cache PUBLIC: acquires the Lock, calls
 #                         _close_sftp_cache_locked.
 #   Get_any_sftp_client LOCKED helper: caller must already hold the Lock
-#                         (sftp_session and the socket download handler do).
+#                         (sftp_session does).
 # The locked helpers never reacquire the per-session Lock. Session identity,
 # connected state, client and owner token are all resolved INSIDE the locked
 # boundary, so a caller that waited while A was replaced by B resolves B.
@@ -95,6 +98,19 @@ SERVER_SILENT = (f"The server stopped answering (nothing received for "
                  f"{SFTP_IO_TIMEOUT_S} s)")
 SESSION_NOT_FOUND = "Session not found"
 
+# What every SFTP server accepts in one read, and how many reads one download
+# keeps in flight: 2 MB, all the memory it may hold on this side.
+READ_REQUEST_SIZE = 32768
+READS_IN_FLIGHT = 64
+
+
+class _Answers(dict):
+    """Replies to asynchronous requests, by request number. The one method is
+    what paramiko calls with each."""
+
+    def _async_response(self, kind, message, number):
+        self[number] = (kind, message)
+
 
 class BoundedSFTPClient(paramiko.SFTPClient):
     """An SFTP client whose reads and writes give up after SFTP_IO_TIMEOUT_S.
@@ -129,6 +145,73 @@ class BoundedSFTPClient(paramiko.SFTPClient):
             self.sock.close()
         except Exception:
             pass
+
+    def read_ahead(self, remote_file, size):
+        """Yield the first `size` bytes of an open file, or all it has if fewer.
+
+        One read at a time costs a round trip per 32 KB, 1 MB/s at 20 ms, so
+        the next pieces are requested before the current one arrives. Not
+        paramiko's prefetch(): that requests the whole file at once from a
+        second thread, and spins on a lock, which under eventlet never yields,
+        when an answer overtakes that thread's bookkeeping.
+        """
+        answers = _Answers()
+        in_flight = deque()
+        request_size = READ_REQUEST_SIZE
+        asked = received = 0
+        while received < size:
+            while asked < size and len(in_flight) < READS_IN_FLIGHT:
+                length = min(request_size, size - asked)
+                in_flight.append((self._async_request(
+                    answers, CMD_READ, remote_file.handle, int64(asked), length),
+                    length))
+                asked += length
+            number, length = in_flight.popleft()
+            while number not in answers:
+                self._read_response()
+            kind, message = answers.pop(number)
+            if kind == CMD_STATUS:
+                try:
+                    self._convert_status(message)
+                except EOFError:
+                    return
+            data = message.get_string()
+            if not data:
+                return
+            received += len(data)
+            yield data
+            if len(data) < length:
+                # The server gives less at a time than was asked for. The reads
+                # in flight start past the gap: drop them, and ask from where
+                # this one stopped, for as much as it gives.
+                in_flight.clear()
+                answers = _Answers()
+                request_size = len(data)
+                asked = received
+
+    def entries(self, path):
+        """Yield a directory's entries as the server sends them.
+
+        listdir_attr holds the whole directory before it returns, whatever its
+        size. (paramiko's listdir_iter does not, but leaves the handle open on
+        the server when it is not read to the end.)
+        """
+        _kind, message = self._request(CMD_OPENDIR, self._adjust_cwd(path))
+        handle = message.get_binary()
+        try:
+            while True:
+                try:
+                    _kind, message = self._request(CMD_READDIR, handle)
+                except EOFError:
+                    return
+                for _ in range(message.get_int()):
+                    name, long_name = message.get_text(), message.get_text()
+                    entry = paramiko.SFTPAttributes._from_msg(message, name, long_name)
+                    if name not in ('.', '..'):
+                        yield entry
+        finally:
+            if not self.sock.closed:
+                self._request(CMD_CLOSE, handle)
 
 
 def open_bounded_sftp(client):
@@ -319,14 +402,43 @@ def sftp_session(identifier):
         sftp, error, source_type = get_any_sftp_client(identifier)
         if error:
             raise SFTPOperationError(error)
-        try:
+        with _silence_named(sftp):
             yield sftp, source_type
-        except Exception as exc:
-            if getattr(sftp, 'timed_out', False):
-                raise SFTPOperationError(SERVER_SILENT) from exc
-            raise
+
+
+@contextmanager
+def _silence_named(sftp):
+    """Raise SERVER_SILENT if the server stopped answering during the block."""
+    try:
+        yield
+    except Exception as exc:
         if getattr(sftp, 'timed_out', False):
-            raise SFTPOperationError(SERVER_SILENT)
+            raise SFTPOperationError(SERVER_SILENT) from exc
+        raise
+    if getattr(sftp, 'timed_out', False):
+        raise SFTPOperationError(SERVER_SILENT)
+
+
+@contextmanager
+def transfer_session(identifier):
+    """An SFTP channel of its own for one upload or download.
+
+    The channel sftp_session hands out carries one operation at a time, so a
+    transfer on it made every listing of that session wait until the page gave
+    up. Nothing is cached or locked here: closing the SSH session closes the
+    channel under the transfer, which ends it.
+    """
+    from . import exec_fs
+    release_db_connection()
+    client, error = exec_fs.get_ssh_client(identifier)
+    if error:
+        raise SFTPOperationError(error)
+    sftp = open_bounded_sftp(client)
+    try:
+        with _silence_named(sftp):
+            yield sftp
+    finally:
+        sftp.close()
 
 
 class SFTPOperationError(Exception):
@@ -634,48 +746,6 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
         return False, "Remote directory not found"
     except Exception as e:
         return False, str(e)
-
-def download_file_chunked(session_id, remote_path, socketio_instance=None, to_sid=None):
-    """Download file and send in chunks to client."""
-    try:
-        safe_path = sanitize_path(remote_path)
-        if safe_path is None:
-            return None, "Invalid remote path"
-
-        with sftp_session(session_id) as (sftp, source_type):
-            file_stat = sftp.stat(safe_path)
-            file_size = file_stat.st_size
-            if file_size > config.MAX_DOWNLOAD_SIZE:
-                max_mb = config.MAX_DOWNLOAD_SIZE // (1024 * 1024)
-                return None, f"File too large for download ({file_size // (1024*1024)}MB). Maximum: {max_mb}MB"
-            filename = posixpath.basename(safe_path)
-
-            chunks = []
-            transferred = 0
-
-            with sftp.file(safe_path, 'rb') as remote_file:
-                while True:
-                    chunk = remote_file.read(config.CHUNK_SIZE)
-                    if not chunk:
-                        break
-
-                    chunks.append(chunk)
-                    transferred += len(chunk)
-
-                    emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
-                        'session_id': session_id,
-                        'type': 'download',
-                        'filename': filename,
-                        'transferred': transferred,
-                        'total': file_size,
-                        'percent': int((transferred / file_size) * 100)
-                    })
-
-        return {'filename': filename, 'chunks': chunks, 'size': file_size}, None
-    except SFTPOperationError as e:
-        return None, str(e)
-    except Exception as e:
-        return None, str(e)
 
 def rename_item(session_id, old_path, new_path):
     """Rename a file or directory on remote server."""
@@ -1011,10 +1081,9 @@ def get_any_sftp_client(identifier):
     Get SFTP client from either an SSH session or temporary connection pool.
 
     LOCKED HELPER: the caller MUST already hold the per-session Lock obtained
-    via _get_sftp_lock(identifier). Both callers do -- sftp_session acquires
-    it in its with-block, and the socket download handler acquires it manually
-    before calling here. This function never acquires the per-session Lock, so
-    there is no reacquire and no deadlock.
+    via _get_sftp_lock(identifier), as sftp_session does in its with-block.
+    This function never acquires the per-session Lock, so there is no reacquire
+    and no deadlock.
 
     Pool clients are recorded in the ISOLATED _sftp_pool_cache (never the
     session cache) so close_sftp_cache(expected_owner=None) can clean them up

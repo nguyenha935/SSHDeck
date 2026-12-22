@@ -417,7 +417,7 @@ def create_app():
             response.headers['Expires'] = '0'
         return response
 
-    from . import socket_events, command_manager
+    from . import socket_events, command_manager, downloads
 
     def setup_background_tasks():
         """Setup background tasks like session cleanup."""
@@ -970,6 +970,21 @@ def create_app():
         no host, no user, no configuration -- only about the software.
         """
         return jsonify(notice_payload())
+
+    @app.route('/api/files/download/<token>')
+    def api_file_download(token):
+        """Stream the download a socket event prepared (app/downloads.py).
+
+        Not @login_required: the browser fetches this for a link, so a redirect
+        to the login page would be saved under the file's name.
+        """
+        if not current_user.is_authenticated:
+            downloads.fail(token, 'Your sign-in has expired. Sign in again')
+            return jsonify({'error': 'Sign in again'}), 401
+        response = downloads.respond(token, current_user.id)
+        if response is None:
+            return jsonify({'error': 'This download link has expired'}), 404
+        return response
 
     @app.route('/api/upload', methods=['POST'])
     @login_required

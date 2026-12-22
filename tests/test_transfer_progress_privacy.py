@@ -1,17 +1,19 @@
-"""Transfer progress reaches the socket that asked for the transfer, and only it.
+"""Upload progress reaches the socket that asked for the transfer, and only it.
 
 Restated (class a): uploads now stream over HTTP POST /api/upload through
 ``sftp_handler.upload_file_stream`` rather than Socket.IO ``upload_file`` /
-``upload_file_binary``. Both the streaming upload and the two download helpers
-emit only to ``to_sid`` (and nothing without one), and ``POST /api/upload``
-verifies that ``socket_sid`` belongs to ``current_user.id`` before emitting.
+``upload_file_binary``. It emits only to ``to_sid`` (and nothing without one),
+and ``POST /api/upload`` verifies that ``socket_sid`` belongs to
+``current_user.id`` before emitting. Restated again: the two download helpers
+this file also covered are gone; tests/test_downloads.py holds the same rule
+for the HTTP downloads that replaced them.
 """
 import io
 from contextlib import contextmanager
 
 import pytest
 
-from app import binary_transfer, sftp_handler
+from app import sftp_handler
 
 
 class FakeSocketIO:
@@ -23,9 +25,9 @@ class FakeSocketIO:
 
 
 class FakeRemoteFile:
-    def __init__(self, data):
-        self.data = data
-        self.pos = 0
+    _reqs = ()
+
+    def __init__(self):
         self.written = bytearray()
 
     def __enter__(self):
@@ -34,27 +36,16 @@ class FakeRemoteFile:
     def __exit__(self, *exc):
         return False
 
+    def set_pipelined(self, on):
+        pass
+
     def write(self, chunk):
         self.written.extend(chunk)
 
-    def read(self, size):
-        chunk = self.data[self.pos:self.pos + size]
-        self.pos += len(chunk)
-        return chunk
-
 
 class FakeSFTP:
-    def __init__(self, data):
-        self.data = data
-        self.files = {}
-
     def file(self, path, mode):
-        rf = FakeRemoteFile(self.data if 'r' in mode else b'')
-        self.files[path] = rf
-        return rf
-
-    def stat(self, path):
-        return type('Stat', (), {'st_size': len(self.data)})()
+        return FakeRemoteFile()
 
 
 @pytest.fixture
@@ -64,48 +55,36 @@ def remote(monkeypatch):
 
     @contextmanager
     def fake_session(session_id):
-        yield FakeSFTP(data), 'session'
+        yield FakeSFTP(), 'session'
 
     monkeypatch.setattr(sftp_handler, 'sftp_session', fake_session)
     return data
 
 
-TRANSFERS = {
-    'stream upload': lambda sio, sid, data: sftp_handler.upload_file_stream(
+def upload(sio, sid, data):
+    return sftp_handler.upload_file_stream(
         's1', 'a.bin', io.BytesIO(data), '/tmp/a.bin', total_size=len(data),
-        socketio_instance=sio, to_sid=sid),
-    'binary download': lambda sio, sid, data: binary_transfer.handle_binary_download(
-        's1', '/tmp/a.bin', socketio_instance=sio, to_sid=sid),
-    'chunked download': lambda sio, sid, data: sftp_handler.download_file_chunked(
-        's1', '/tmp/a.bin', socketio_instance=sio, to_sid=sid),
-}
+        socketio_instance=sio, to_sid=sid)
 
 
-@pytest.mark.parametrize('name', sorted(TRANSFERS))
-def test_every_transfer_event_names_the_requesting_socket(remote, name):
+def test_every_transfer_event_names_the_requesting_socket(remote):
     sio = FakeSocketIO()
-    result = TRANSFERS[name](sio, 'sock-A', remote)
+    assert upload(sio, 'sock-A', remote) == (True, None)
 
-    assert result[1] is None, result
     assert len(sio.emits) >= 4
     assert {event for event, _payload, _kw in sio.emits} <= {'file_progress', 'file_complete'}
     assert [kw for _event, _payload, kw in sio.emits] == [{'to': 'sock-A'}] * len(sio.emits)
 
 
-@pytest.mark.parametrize('name', sorted(TRANSFERS))
-def test_with_no_socket_to_name_nothing_is_sent(remote, name):
+def test_with_no_socket_to_name_nothing_is_sent(remote):
     sio = FakeSocketIO()
-    result = TRANSFERS[name](sio, None, remote)
-
-    assert result[1] is None, result
+    assert upload(sio, None, remote) == (True, None)
     assert sio.emits == []
 
 
-def test_download_handlers_and_http_upload_scope_progress_to_owner_socket(app, client, monkeypatch):
-    from flask import request
+def test_http_upload_scopes_progress_to_owner_socket(app, client, monkeypatch):
     from app.auth import register_socket_session, register_user
     from app.models import db, SSHSession
-    import app.socket_events as socket_events
 
     with app.app_context():
         owner, err1 = register_user('progressowner', 'progress-password-123')
@@ -125,21 +104,8 @@ def test_download_handlers_and_http_upload_scope_progress_to_owner_socket(app, c
             return result
         return record
 
-    monkeypatch.setattr(binary_transfer, 'handle_binary_download',
-                        recorder('binary download', (None, 'stopped here')))
-    monkeypatch.setattr(sftp_handler, 'download_file_chunked',
-                        recorder('chunked download', (None, 'stopped here')))
     monkeypatch.setattr(sftp_handler, 'upload_file_stream',
                         recorder('stream upload', (True, None)))
-    monkeypatch.setattr(socket_events, 'emit', lambda *_a, **_k: None)
-
-    with app.test_request_context('/socket.io', environ_base={'REMOTE_ADDR': '127.0.0.1'}):
-        request.sid = 'sock-owner'
-        socket_events.handle_download_file({'session_id': 's1', 'remote_path': '/tmp/a'})
-        socket_events.handle_download_file_binary({'session_id': 's1', 'remote_path': '/tmp/a'})
-
-    assert calls['binary download'].get('to_sid') == 'sock-owner'
-    assert calls['chunked download'].get('to_sid') == 'sock-owner'
 
     resp = client.post('/login', data={'username': 'progressowner', 'password': 'progress-password-123'})
     assert resp.status_code == 302

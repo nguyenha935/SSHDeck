@@ -2127,9 +2127,9 @@ def test_close_sftp_cache_owner_none_never_touches_session_entries(monkeypatch):
 
 
 def test_get_any_sftp_client_under_held_lock_does_not_deadlock(monkeypatch):
-    """Regression for the socket download pattern (socket_events download
-    handler): the caller manually acquires the exact per-session Lock via
-    _get_sftp_lock, then calls get_any_sftp_client while HOLDING it.
+    """The sftp_session pattern, by hand: the caller acquires the exact
+    per-session Lock via _get_sftp_lock, then calls get_any_sftp_client while
+    HOLDING it.
 
     get_any_sftp_client is the LOCKED helper and must never reacquire the
     non-reentrant per-session Lock -- a reacquire would deadlock this exact
