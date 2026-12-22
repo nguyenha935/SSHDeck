@@ -194,7 +194,7 @@ class FakeChannel:
             return self.has_session_exit_status
         return self.probe_exit_status
 
-    def get_pty(self, term, width, height):
+    def get_pty(self, term, width, height, width_pixels=0, height_pixels=0):
         self.pty = (term, width, height)
         self.calls.append('get_pty')
 
@@ -1072,7 +1072,8 @@ def test_a_server_that_refuses_a_bare_session_falls_back_to_invoke_shell(
     assert error is None
     assert session_id in ssh_manager.sessions
     assert clients[0].shell_kwargs == {
-        'term': 'xterm-256color', 'width': 80, 'height': 24}
+        'term': 'xterm-256color', 'width': 80, 'height': 24,
+        'width_pixels': 1280, 'height_pixels': 768}
     assert clients[0].channel.timeout == 0.1
     # No env was recorded anywhere: the fallback cannot make the request, and
     # that is a degradation, not a failure.

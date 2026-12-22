@@ -94,7 +94,7 @@ class Channel:
     def settimeout(self, _t):
         pass
 
-    def get_pty(self, *_a):
+    def get_pty(self, *_a, **_size):
         pass
 
     def exec_command(self, command):

@@ -1068,6 +1068,18 @@ def build_login_shell_command(utf8_locale, login_shell):
     return f"exec env {env_args} '{login_shell}' -l"
 
 
+def _pty_size(cols, rows):
+    """The size arguments of a PTY request or resize, pixels included.
+
+    tmux 3.8 asks the terminal for its cell size when the PTY reports no pixels,
+    and holds every Esc back for 500 ms until an answer comes; the browser gives
+    none. 16x32 a cell is what tmux assumes by itself, so the programs in a pane
+    see the cell size they always saw.
+    """
+    return {'width': cols, 'height': rows,
+            'width_pixels': cols * 16, 'height_pixels': rows * 32}
+
+
 class HostSilent(socket.timeout):
     """The host accepted a request and never answered it."""
 
@@ -1146,7 +1158,7 @@ def open_shell_channel(client, transport, utf8_locale=None,
             try:
                 channel = transport.open_session()
                 if login_command is not None:
-                    channel.get_pty(term, width, height)
+                    channel.get_pty(term, **_pty_size(width, height))
                     channel.exec_command(login_command)
                     return channel
                 try:
@@ -1156,7 +1168,7 @@ def open_shell_channel(client, transport, utf8_locale=None,
                     # is the documented behaviour of a restrictive AcceptEnv.
                     log_debug("Shell locale env rejected by server",
                               error=str(env_error))
-                channel.get_pty(term, width, height)
+                channel.get_pty(term, **_pty_size(width, height))
                 channel.invoke_shell()
                 return channel
             except Exception as shell_error:
@@ -1167,7 +1179,7 @@ def open_shell_channel(client, transport, utf8_locale=None,
                         channel.close()
                     except Exception:
                         pass
-        return client.invoke_shell(term=term, width=width, height=height)
+        return client.invoke_shell(term=term, **_pty_size(width, height))
 
 
 def probe_target_capabilities(transport):
@@ -2926,7 +2938,7 @@ def _apply_session_geometry(session_id, socketio_instance, target=None,
         if view.get('pty') == (cols, rows):
             continue
         try:
-            view['channel'].resize_pty(width=cols, height=rows)
+            view['channel'].resize_pty(**_pty_size(cols, rows))
             view['pty'] = (cols, rows)
             if view.get('tty'):
                 redrawn.append(view['tty'])
@@ -3174,7 +3186,7 @@ def open_session_view(session_id, socket_sid, cols, rows,
                 return False, "SSH transport is not active"
             channel = transport.open_session(timeout=10.0)
             with _answer_within(channel, 10.0):
-                channel.get_pty('xterm-256color', target[0], target[1])
+                channel.get_pty('xterm-256color', **_pty_size(*target))
                 channel.exec_command(
                     _tmux(build_tmux_attach_command(tmux_session_name, tmux_version), tmux_bin))
             channel.settimeout(0.1)
@@ -3696,7 +3708,7 @@ def resize_terminal(session_id, rows, cols):
             session = sessions[session_id]
             channel = session['channel']
 
-        channel.resize_pty(width=cols, height=rows)
+        channel.resize_pty(**_pty_size(cols, rows))
         return True, None
     except Exception as e:
         return False, str(e)

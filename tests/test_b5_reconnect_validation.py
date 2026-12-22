@@ -414,7 +414,7 @@ class _RuntimeChannel:
     def settimeout(self, _timeout):
         pass
 
-    def get_pty(self, *_args):
+    def get_pty(self, *_args, **_size):
         self.calls.append('get_pty')
 
     def exec_command(self, command):

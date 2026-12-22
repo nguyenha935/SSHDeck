@@ -75,6 +75,7 @@ class FakeViewChannel:
         self.command = None
         self.sent = []
         self.sizes = []
+        self.pixels = []
         self.closed = False
         self.timeout = None
         self.socketio = None
@@ -85,8 +86,9 @@ class FakeViewChannel:
     def get_transport(self):
         return self.transport
 
-    def get_pty(self, term, width, height):
+    def get_pty(self, term, width, height, width_pixels=0, height_pixels=0):
         self.pty = (term, width, height)
+        self.pixels.append((width_pixels, height_pixels))
 
     def exec_command(self, command):
         self.command = command
@@ -94,8 +96,9 @@ class FakeViewChannel:
     def settimeout(self, timeout):
         self.timeout = timeout
 
-    def resize_pty(self, width, height):
+    def resize_pty(self, width, height, width_pixels=0, height_pixels=0):
         self.sizes.append((width, height))
+        self.pixels.append((width_pixels, height_pixels))
         if self.socketio is not None:
             self.frames_before_resize.append(len(self.socketio.emits))
 
@@ -533,6 +536,21 @@ def test_a_resize_moves_the_shared_minimum(quiet_threads, no_tmux_commands):
     # session's problem.
     assert ssh_manager.resize_session_view('sess-views', 'nobody', 80, 24) == (
         False, "No view for this socket")
+
+
+def test_every_pty_size_carries_pixels(quiet_threads, no_tmux_commands):
+    """MEASURED with tmux 3.8: a PTY that reports no pixels makes it ask the
+    terminal for them, which the browser never answers, and hold every Esc for
+    500 ms meanwhile (tty-keys.c, TTY_WINSIZEQUERY). With pixels: 14 ms."""
+    socketio = FakeSocketIO()
+    transport = install_session(transport=FakeTransport(socketio=socketio))
+    ssh_manager.open_session_view('sess-views', 'phone', 51, 48, socketio, object())
+    ssh_manager.resize_session_view('sess-views', 'phone', 60, 50,
+                                    socketio_instance=socketio)
+    [phone] = transport.channels
+    assert phone.sizes == [(60, 50)]
+    # tmux's own cell size, so programs in the pane see what they always saw.
+    assert phone.pixels == [(51 * 16, 48 * 32), (60 * 16, 50 * 32)]
 
 
 def test_resizing_a_plain_shell_leaves_the_registry_lock_free(monkeypatch):
