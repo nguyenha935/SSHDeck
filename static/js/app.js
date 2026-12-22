@@ -407,6 +407,14 @@
                 this.renderCount(true);
             });
 
+            // The bar follows the terminal on screen: the matches of the one
+            // left behind are cleared, and the count with them.
+            document.addEventListener('sshdeck:active-session-changed', (e) => {
+                if (!this.isOpen) return;
+                TerminalManager.clearSearch(e.detail.previousSessionId);
+                if (this.searchCount) this.searchCount.textContent = '';
+            });
+
             document.getElementById('terminalSearchNext')?.addEventListener('click', () => this.findNext());
             document.getElementById('terminalSearchPrev')?.addEventListener('click', () => this.findPrevious());
             document.getElementById('terminalSearchClose')?.addEventListener('click', () => this.close());
@@ -4611,16 +4619,21 @@
         const modal = document.getElementById('shortcutsModal');
         const list = document.getElementById('shortcutsList');
         const shortcuts = [
-            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
-            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { headingKey: 'shortcuts.inTerminal' },
+            { keys: 'Ctrl+Shift+F', labelKey: 'shortcuts.searchTerminal' },
+            { keys: 'Ctrl+Shift+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+Shift+L', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+Shift+E', labelKey: 'shortcuts.newConnection' },
+            { keys: 'Ctrl+Shift+]', labelKey: 'shortcuts.nextTab' },
+            { keys: 'Ctrl+Shift+[', labelKey: 'shortcuts.previousTab' },
             { keys: 'Ctrl+?', labelKey: 'shortcuts.showShortcuts' },
-            { keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.newConnection' },
-            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'Ctrl/Cmd+C', labelKey: 'shortcuts.copyTerminal' },
             { keys: 'Ctrl/Cmd+V', labelKey: 'shortcuts.pasteTerminal' },
+            { headingKey: 'shortcuts.outsideTerminal' },
             { keys: 'Ctrl+1-9', labelKey: 'shortcuts.switchTab' },
-            { keys: 'Ctrl+Tab', labelKey: 'shortcuts.nextTab' },
-            { keys: 'Ctrl+Shift+Tab', labelKey: 'shortcuts.previousTab' },
+            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'F2', labelKey: 'shortcuts.renameFile' },
             { keys: 'F5', labelKey: 'shortcuts.transferFile' },
             { keys: 'F7', labelKey: 'shortcuts.newFolder' },
@@ -4636,6 +4649,13 @@
         const renderShortcuts = () => {
             list.innerHTML = '';
             shortcuts.forEach(shortcut => {
+                if (shortcut.headingKey) {
+                    const heading = document.createElement('h3');
+                    heading.className = 'shortcuts-heading';
+                    heading.textContent = i18n.t(shortcut.headingKey);
+                    list.appendChild(heading);
+                    return;
+                }
                 const row = document.createElement('div');
                 row.className = 'shortcut-row';
                 const label = window.i18n ? i18n.t(shortcut.labelKey) : shortcut.labelKey;
@@ -4665,8 +4685,9 @@
         }
 
         const actions = [
-            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+N', action: () => document.getElementById('newConnectionBtn').click() },
-            { labelKey: 'commands.library', hint: 'F1', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
+            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+E', action: () => document.getElementById('newConnectionBtn').click() },
+            { labelKey: 'shortcuts.searchTerminal', hint: 'Ctrl+Shift+F', action: () => TerminalSearch.open() },
+            { labelKey: 'commands.library', hint: 'Ctrl+Shift+L', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
             { labelKey: 'files.fileTransfer', hint: '', action: () => document.getElementById('fileTransferBtn').click() },
             { labelKey: 'keys.manageKeys', hint: '', action: () => document.getElementById('manageKeysBtn').click() },
             { labelKey: 'auth.changePassword', hint: '', action: () => window.SettingsView?.open('account') },
@@ -5422,7 +5443,43 @@
             }
         });
 
+        /*
+         * The shortcuts that work everywhere, the terminal included. A shell,
+         * vim or claude needs the plain Ctrl and function keys, and a browser
+         * keeps Ctrl+Tab, Ctrl+N, T and W (and their Shift forms) for itself.
+         * Ctrl+Shift with a letter or a bracket is neither: xterm sends
+         * nothing for it (nor for Ctrl+/ and Ctrl+?) and lets it through to here.
+         * Read by `code`, the key's place: Shift changes what a key types.
+         */
+        const stepSession = (step) => {
+            const ids = SessionManager.switchableSessionIds();
+            if (ids.length === 0) return;
+            const index = ids.indexOf(SessionManager.activeSessionId);
+            SessionManager.switchSession(ids[(index + step + ids.length) % ids.length]);
+        };
+        const GLOBAL_SHORTCUTS = {
+            KeyF: () => TerminalSearch.toggle(),
+            KeyK: () => openPalette(),
+            KeyL: () => CommandLibrary.toggleLibrary(),
+            KeyE: () => document.getElementById('newConnectionBtn').click(),
+            BracketRight: () => stepSession(1),
+            BracketLeft: () => stepSession(-1),
+        };
+
         document.addEventListener('keydown', (e) => {
+            const run = GLOBAL_SHORTCUTS[e.code];
+            if (run && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey
+                && !window.ModalManager.activeModal) {
+                e.preventDefault();
+                run();
+                return;
+            }
+            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
+                e.preventDefault();
+                openShortcuts();
+                return;
+            }
+
             const tag = document.activeElement?.tagName;
             if ((tag === 'INPUT' || tag === 'TEXTAREA') && e.key !== 'F1' && e.key !== 'Escape') {
                 return;
@@ -5447,36 +5504,12 @@
                 }
             }
 
-            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
-                e.preventDefault();
-                if (openShortcuts) {
-                    openShortcuts();
-                }
-            }
-
-            if (e.ctrlKey && e.shiftKey && e.key === 'N') {
-                e.preventDefault();
-                document.getElementById('newConnectionBtn').click();
-            }
-
             if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '9') {
                 e.preventDefault();
                 const index = parseInt(e.key) - 1;
                 const tabs = document.querySelectorAll('.session-tab');
                 if (tabs[index]) {
                     tabs[index].click();
-                }
-            }
-
-            if (e.ctrlKey && e.key === 'Tab') {
-                e.preventDefault();
-                const tabs = Array.from(document.querySelectorAll('.session-tab'));
-                const activeIndex = tabs.findIndex(t => t.classList.contains('active'));
-                if (tabs.length > 0) {
-                    const nextIndex = e.shiftKey
-                        ? (activeIndex - 1 + tabs.length) % tabs.length
-                        : (activeIndex + 1) % tabs.length;
-                    tabs[nextIndex].click();
                 }
             }
 
@@ -5518,6 +5551,8 @@
         };
 
         openPalette = setupCommandPalette();
+        document.getElementById('searchTerminalBtn')
+            ?.addEventListener('click', () => TerminalSearch.open());
 
         document.getElementById('closeCommandPaletteModal')?.addEventListener('click', () => {
             window.ModalManager.close(document.getElementById('commandPaletteModal'));

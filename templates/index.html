@@ -186,6 +186,10 @@
                                 data-i18n-title="files.fileTransfer"
                                 aria-label="File Transfer"
                                 data-i18n-aria-label="files.fileTransfer"><span class="account-item-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-arrow-right-left"></use></svg></span> <span data-i18n="files.fileTransfer">File Transfer</span></button>
+                        <!-- [INF] The search bar is the mockup's (line 185);
+                             it draws no control that opens it, so it had only
+                             a key that the terminal swallowed. -->
+                        <button id="searchTerminalBtn" class="account-item account-action" type="button"><span class="account-item-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-search"></use></svg></span> <span data-i18n="shortcuts.searchTerminal">Search in Terminal</span></button>
 
                         <div class="account-divider" role="separator"></div>
 
@@ -495,7 +499,7 @@
                          carry five columns without truncating the primary action. -->
                     <div class="commands-card-list" id="commandsList"></div>
                     <div class="command-help">
-                        <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-highlighter"></use></svg> <strong data-i18n="common.tip">Tip</strong>: <span data-i18n="commands.helpTip">Press F1 to open the library anytime. Clicking ⤵ inserts the command into your editable draft — nothing runs until you press Send or Ctrl+Enter.</span></p>
+                        <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-highlighter"></use></svg> <strong data-i18n="common.tip">Tip</strong>: <span data-i18n="commands.helpTip">Press Ctrl+Shift+L to open the library anytime. Clicking ⤵ inserts the command into your editable draft — nothing runs until you press Send or Ctrl+Enter.</span></p>
                         <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-lock"></use></svg> <span data-i18n="commands.helpSystem">System commands (gray background) are read-only. User commands can be edited or deleted.</span></p>
                     </div>
                 </section>

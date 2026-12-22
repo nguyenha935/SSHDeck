@@ -2274,6 +2274,20 @@
     white-space: nowrap;
 }
 
+/* The spec draws the desktop bar. A finger needs 44px (priority axis 1), and
+   iOS zooms the page into a field whose text is smaller than 16px. */
+@media (pointer: coarse) and (hover: none), (max-width: 767px) {
+    .terminal-search-bar input {
+        font-size: 16px;
+    }
+
+    .terminal-search-bar .search-btn {
+        flex: 0 0 auto;
+        min-width: 44px;
+        min-height: 44px;
+    }
+}
+
 /* P6 -- keypad sheet chrome ================================================
 
    Spec 342: .tw5-keypad { flex:0 0 auto; padding:5px;
