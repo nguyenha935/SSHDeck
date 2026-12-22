@@ -13,6 +13,7 @@ through the real create_ssh_connection.
 import hashlib
 import platform
 import re
+import shlex
 import subprocess
 import time
 from pathlib import Path
@@ -330,7 +331,8 @@ def test_a_reattach_finds_the_tmux_sshdeck_placed_earlier(monkeypatch):
                                 reconnect_tmux_name='sshdeck_alice_target_22_aaaa')
     assert error is None
     exists = [c for c in host.commands if 'has-session' in c]
-    assert exists[0].startswith(ssh_manager.SSHDECK_TMUX + ' has-session')
+    assert shlex.split(exists[0])[2].startswith(
+        ssh_manager.SSHDECK_TMUX + ' has-session')
     assert _registered(session_id)['tmux_bin'] == ssh_manager.SSHDECK_TMUX
     assert _registered(session_id)['tmux_version'] == (3, 8)
 

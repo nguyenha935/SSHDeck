@@ -286,6 +286,8 @@ await section('§8', async (page) => {
         await new Promise(r => setTimeout(r, 60));
         window.__end(`/d/${name}`, breaks ? { status: 'failed', error: 'The SSH connection was closed' } : {});
         await done;
+        // The row ends with the server's word; the half file goes just after.
+        await new Promise(r => setTimeout(r, 300));
         const files = [];
         for await (const entry of root.values()) files.push([entry.name, await (await entry.getFile()).text()]);
         return files;
