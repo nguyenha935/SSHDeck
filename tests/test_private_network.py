@@ -5,6 +5,7 @@ Tailscale SSH host lets in the machine that calls, whatever password comes with
 it. The rows that log in run a real paramiko server in this process; it answers
 as Tailscale SSH does and counts the logins that reached it.
 """
+import ipaddress
 import socket
 import stat
 import threading
@@ -16,7 +17,9 @@ from flask import request
 
 import config
 from app import connection_pool, socket_events, ssh_manager, ssh_target
-from app.ssh_target import PRIVATE_NETWORK_ERROR, Account, split_known_hosts
+from app.ssh_target import PRIVATE_NETWORK_ERROR, Account, is_inside, note_revocation
+from app.user_lifecycle import split_known_hosts
+from tests.accounts import account
 from tests.test_connection_pool import make_pool
 
 STRANGER = Account(2, 'stranger')
@@ -26,7 +29,7 @@ ADMIN = Account(1, 'admin', is_admin=True)
 INTERNAL = ['127.0.0.1', 'localhost', '::1', '10.0.0.5', '192.168.1.10',
             '169.254.169.254', '100.88.4.55', 'fd7a:115c:a1e0::1', '0.0.0.0',
             '::ffff:10.0.0.5', '64:ff9b::7f00:1', '2002:7f00:1::1',
-            '2130706433', '0x7f.1', '127.1']
+            'fec0::2', '2130706433', '0x7f.1', '127.1']
 
 
 @pytest.fixture(autouse=True)
@@ -145,6 +148,31 @@ def test_a_public_address_is_open_to_everyone(host):
     assert ssh_target.address_refusal(STRANGER, host) is None
 
 
+@pytest.mark.parametrize('address, own, inside', [
+    ('203.0.114.7', '203.0.114.7', True),          # this machine's own address
+    ('203.0.114.8', '203.0.114.7', False),         # another customer's machine
+    ('2a01:4f8:1:2::20', '2a01:4f8:1:2::10', True),  # a neighbour on the link
+    ('2a01:4f8:1:3::20', '2a01:4f8:1:2::10', False),
+    ('10.0.0.5', '10.0.0.4', True)])
+def test_a_public_address_can_be_inside_too(monkeypatch, address, own, inside):
+    assert is_inside(ipaddress.ip_address(address), ipaddress.ip_address(own)) is inside
+    monkeypatch.setattr(ssh_target, '_own_address_towards',
+                        lambda _family, _target: ipaddress.ip_address(own))
+    opened = []
+
+    def connect(_self, target):
+        opened.append(target[0])
+        raise ConnectionRefusedError
+    monkeypatch.setattr(socket.socket, 'connect', connect)
+    with pytest.raises(ssh_target.TargetRefused if inside else ConnectionRefusedError):
+        ssh_target.open_checked_socket(STRANGER, address, 22, 1)
+    assert opened == ([] if inside else [address])
+
+
+def test_the_own_address_comes_from_the_routing_table():
+    assert str(ssh_target._own_address_towards(socket.AF_INET, ('127.0.0.1', 22))) == '127.0.0.1'
+
+
 def test_blocking_internal_addresses_still_blocks_everyone(monkeypatch):
     monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
     for who in (STRANGER, GUEST, ADMIN):
@@ -183,6 +211,42 @@ def test_an_ordinary_ssh_server_is_not_mistaken_for_it(
     tailscale_host.version = 'SSH-2.0-OpenSSH_9.6'
     way(GUEST, tailscale_host.port, monkeypatch)
     assert tailscale_host.logins == ['root']
+
+
+@pytest.mark.parametrize('here, reached', [(True, False), (False, True)])
+def test_a_jump_host_that_is_this_machine_does_not_hide_the_caller(
+        tailscale_host, identity_shared, monkeypatch, here, reached):
+    """Through this machine's own SSH server the target still sees this machine;
+    through any other jump host it sees that one."""
+    monkeypatch.setattr(ssh_manager, 'leads_back_here', lambda _client: here)
+    tunnel = socket.create_connection(('127.0.0.1', tailscale_host.port))
+    jump = types.SimpleNamespace(
+        connect=lambda **_kw: None, close=lambda: None,
+        get_transport=lambda: types.SimpleNamespace(
+            set_keepalive=lambda _s: None, remote_version='SSH-2.0-OpenSSH_9.6',
+            sock=tunnel, open_channel=lambda *_a: tunnel))
+    real = ssh_manager.host_key_client
+    monkeypatch.setattr(ssh_manager, 'host_key_client', lambda who, host, *a, **kw: (
+        (jump, host) if host == 'jump.example' else real(who, host, *a, **kw)))
+    result, error = ssh_manager._build_transport(
+        'nas.example', 22, 'root', account=GUEST, password='anything',
+        proxy_jump_host='jump.example', proxy_jump_username='root', proxy_jump_password='x')
+    assert (error is None) is reached
+    assert tailscale_host.logins == (['root'] if reached else [])
+    if reached:
+        assert result['shared_identity'] is False, 'the identity used is the jump host\'s'
+        result['client'].close()
+
+
+def test_a_loopback_or_own_address_leads_back_here():
+    def ends(own, other):
+        sock = types.SimpleNamespace(getsockname=lambda: (own, 1), getpeername=lambda: (other, 2))
+        return types.SimpleNamespace(get_transport=lambda: types.SimpleNamespace(sock=sock))
+    assert ssh_manager.leads_back_here(ends('127.0.0.1', '127.0.0.2'))
+    assert ssh_manager.leads_back_here(ends('192.168.1.4', '192.168.1.4'))
+    assert not ssh_manager.leads_back_here(ends('192.168.1.4', '192.168.1.5'))
+    assert ssh_manager.leads_back_here(types.SimpleNamespace(
+        get_transport=lambda: types.SimpleNamespace())), 'unknown counts as here'
 
 
 @pytest.mark.parametrize('limit, reached', [
@@ -276,15 +340,51 @@ def test_an_administrator_gives_and_takes_the_right(app, monkeypatch):
         'lan': {'user_id': guest_id, 'private_network': True},
         'web': {'user_id': guest_id, 'private_network': False, 'shared_identity': False},
         'other': {'user_id': guest_id + 1, 'private_network': True}})
-    before = ssh_manager.revocation_count(guest_id)
+    before = ssh_target.revocation_count(guest_id)
 
     assert act('deny_private_network')['private_network'] is False
     assert closed == [('lan', False)], 'the tmux work on the host stays'
     assert list(pool.connections) == ['web']
-    assert ssh_manager.revocation_count(guest_id) == before + 1, \
+    assert ssh_target.revocation_count(guest_id) == before + 1, \
         'a connection still opening is dropped too'
     db.session.expire_all()
     assert not db.session.get(User, guest_id).private_network
+
+
+def test_a_reconnect_in_flight_does_not_outlive_the_right(monkeypatch):
+    """The session it replaces needed no right, so it is not closed; the
+    replacement was built with the right that is gone by now."""
+    who = account(41, is_admin=False, private_network=True)
+    old, new = [types.SimpleNamespace(close=lambda: None) for _ in range(2)]
+    session = {'user_id': who.id, 'connected': True, 'client': old, 'channel': None,
+               'private_network': False, 'views': {}}
+    monkeypatch.setattr(ssh_manager, 'sessions', {'s': session})
+
+    def build(*_a, account, **_kw):
+        note_revocation(account.id)
+        return {'client': new, 'channel': None, 'bastion_client': None, 'use_tmux': False,
+                'tmux_session_name': None, 'account': account, 'private_network': True}, None
+    monkeypatch.setattr(ssh_manager, '_build_transport', build)
+    assert ssh_manager.reconnect_live_session(
+        's', None, None, 'h', 22, 'u', account=who) == (False, 'Connection failed')
+    assert session['client'] is old and session['private_network'] is False
+
+
+def test_an_account_is_read_again_after_its_count(app):
+    from app.auth import register_user
+    from app.models import User, db
+    register_user('owner', 'pw-123456789')
+    guest, _error = register_user('guest', 'pw-123456789')
+    guest.private_network = True
+    db.session.commit()
+    assert guest.private_network
+    # Taken away behind this session's back, as another request does.
+    with db.engine.begin() as other:
+        other.execute(db.text(f'UPDATE users SET private_network = 0 WHERE id = {guest.id}'))
+    before = Account.of(guest)
+    assert before.public_only and not before.revoked
+    note_revocation(guest.id)
+    assert before.revoked and not Account.of(db.session.get(User, guest.id)).revoked
 
 
 def test_a_session_remembers_what_it_owes_to_the_servers_place(
@@ -328,18 +428,41 @@ def test_one_accounts_host_key_is_not_anothers(data_dir):
     assert not (data_dir / 'known_hosts').exists()
 
 
-def test_the_shared_host_keys_are_copied_once_to_the_accounts_there_are(data_dir):
+def test_the_shared_host_keys_are_split_once(app, data_dir, monkeypatch):
+    from app import jump_host_manager, profile_manager
+    from app.auth import register_user
+    from app.models import SSHSession, db
+    owner, _error = register_user('owner', 'pw-123456789')
+    guest, _error = register_user('guest', 'pw-123456789')
+    late, _error = register_user('late', 'pw-123456789')
+    monkeypatch.setattr(config, 'DATA_DIR', data_dir)
+    monkeypatch.setattr(profile_manager, 'load_profiles', lambda user_id: (
+        [{'host': 'Saved.example'}] if user_id == guest.id else []))
+    monkeypatch.setattr(jump_host_manager, 'load_jump_hosts', lambda user_id: (
+        [{'host': 'jump.example'}] if user_id == guest.id else []))
+    db.session.add(SSHSession(session_id='s', user_id=guest.id, host='10.0.0.5', port=22,
+                              username='u', connected=False))
+    db.session.commit()
+    guests = ['saved.example ssh-rsa A\n', '[jump.example]:2222 ssh-rsa B\n',
+              '10.0.0.5@jump.example:2222 ssh-rsa C\n', '[10.0.0.5@jump.example:22]:2022 ssh-rsa D\n']
+    lines = guests[:2] + ['owners-nas ssh-rsa E\n'] + guests[2:] + ['[owners-box]:22022 ssh-rsa F\n']
     shared = data_dir / 'known_hosts'
-    shared.write_text('box.example ssh-rsa AAAA\n')
-    ADMIN.known_hosts.parent.mkdir(parents=True)
-    ADMIN.known_hosts.write_text('kept\n')
-    split_known_hosts([ADMIN.id, GUEST.id])
-    assert ADMIN.known_hosts.read_text() == 'kept\n', 'a second run changes nothing'
-    assert GUEST.known_hosts.read_text() == 'box.example ssh-rsa AAAA\n'
-    assert stat.S_IMODE(GUEST.known_hosts.stat().st_mode) == 0o600
-    assert not shared.exists() and (data_dir / 'known_hosts.shared').exists()
-    split_known_hosts([ADMIN.id, GUEST.id, STRANGER.id])
-    assert not STRANGER.known_hosts.exists(), 'a later account starts with none'
+    shared.write_text(''.join(lines))
+    kept = Account.of(late).known_hosts
+    kept.parent.mkdir(parents=True)
+    kept.write_text('kept\n')
+
+    split_known_hosts()
+    of_owner, of_guest = Account.of(owner).known_hosts, Account.of(guest).known_hosts
+    assert of_owner.read_text() == ''.join(lines)
+    assert of_guest.read_text() == ''.join(guests), 'nothing about where others connect to'
+    assert kept.read_text() == 'kept\n', 'one interrupted half way goes on where it stopped'
+    assert stat.S_IMODE(of_guest.stat().st_mode) == 0o600
+    assert not shared.exists()
+    assert (data_dir / 'known_hosts.shared').read_text() == ''.join(lines)
+    of_guest.unlink()
+    split_known_hosts()
+    assert not of_guest.exists(), 'once'
 
 
 # ── output a page does not take ─────────────────────────────────────────────

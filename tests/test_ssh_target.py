@@ -156,13 +156,17 @@ class Sockets:
     def __init__(self, refuse=()):
         self.opened, self.refuse = [], refuse
 
-    def __call__(self, *_family):
+    def __call__(self, _family, kind, *_protocol):
         outer = self
 
         class Socket:
-            settimeout = close = lambda self, *_a: None
+            settimeout = close = __exit__ = lambda self, *_a: None
+            __enter__ = lambda self: self
+            getsockname = lambda self: ('198.51.100.9', 0)
 
             def connect(self, address):
+                if kind == socket.SOCK_DGRAM:
+                    return  # asks for the way there, opens nothing
                 outer.opened.append(address[0])
                 if address[0] in outer.refuse:
                     raise ConnectionRefusedError()
@@ -179,7 +183,8 @@ def blocked(network, monkeypatch):
         def getaddrinfo(host, port, *_a, **_k):
             lookups.append(host)
             found = addresses[min(len(lookups), len(addresses)) - 1]
-            return [(0, 1, 6, '', (address, port)) for address in found]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))
+                    for address in found]
         monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
         return lookups
     return answers

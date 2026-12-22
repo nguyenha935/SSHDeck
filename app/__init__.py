@@ -342,8 +342,8 @@ def create_app():
         reconcile_socket_sessions()
         reconcile_ssh_sessions()
         install_shutdown_hook(app)
-        from .ssh_target import split_known_hosts
-        split_known_hosts([user_id for user_id, in db.session.query(User.id)])
+        from .user_lifecycle import split_known_hosts
+        split_known_hosts()
         from .auth import sync_admin_users
         sync_admin_users()
         app_settings.apply_saved()

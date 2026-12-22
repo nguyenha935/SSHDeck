@@ -8,12 +8,12 @@ from uuid import uuid4
 import config
 
 from .audit_logger import log_error, log_info, log_warning
-from .models import db, SocketSession, SSHSession, WorkerClaim
+from .models import db, SocketSession, SSHSession, User, WorkerClaim
 from .profile_manager import SECRET_FIELDS
-from .ssh_target import Account
+from .ssh_target import Account, note_revocation
 from .storage_utils import atomic_write_json
 from .tailscale_ssh import user_can_use_tailscale_ssh
-from . import connection_pool, ssh_manager
+from . import connection_pool, jump_host_manager, profile_manager, ssh_manager
 
 
 def disconnect_sockets(socket_sids, socketio_instance=None):
@@ -91,7 +91,7 @@ def revoke_user_access(user_id, socketio_instance=None):
     result['errors'] += disconnect_sockets(socket_sids, socketio_instance)
 
     with ssh_manager.sessions_lock:
-        ssh_manager.note_revocation(user_id)
+        note_revocation(user_id)
         # S2 step 4 (expected_session forwarding): capture the session OBJECT
         # inside the same lock as the id, so a concurrent re-registration under
         # a reused id cannot be closed by this revoke (R3-A window).
@@ -340,7 +340,7 @@ def close_unreachable_connections(user):
             or connection.get('shared_identity') and not user_can_use_tailscale_ssh(account))
 
     with ssh_manager.sessions_lock:
-        ssh_manager.note_revocation(account.id)
+        note_revocation(account.id)
         entries = [
             (session_id, session)
             for session_id, session in ssh_manager.sessions.items()
@@ -438,3 +438,51 @@ def delete_user_account(user, socketio_instance=None):
     clear_derived_key_cache()
 
     return quarantined
+
+
+def split_known_hosts():
+    """Give each account its own host keys out of the file all accounts shared.
+
+    Runs once: the shared file is set aside afterwards. An administrator gets
+    all of them. Anybody else gets the hosts they have saved or have a session
+    on; the others would tell them where other accounts connect to. A copy, not
+    a fresh start, because an empty list accepts whatever key a host shows next.
+    """
+    shared = config.DATA_DIR / 'known_hosts'
+    if not shared.exists():
+        return
+    lines = shared.read_text(encoding='utf-8').splitlines(keepends=True)
+    accounts = [Account.of(user) for user in User.query.all()]
+    for account in accounts:
+        own = account.known_hosts
+        if own.exists():
+            continue
+        kept = lines
+        if not account.is_admin:
+            used = _hosts_of(account.id)
+            kept = [line for line in lines if _host_in(line) in used]
+        own.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        draft = own.with_name('known_hosts.tmp')
+        with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                       'w', encoding='utf-8') as out:
+            out.writelines(kept)
+        os.replace(draft, own)
+    os.replace(shared, shared.with_name('known_hosts.shared'))
+    log_info("Host keys are now kept per account", accounts=len(accounts))
+
+
+def _hosts_of(user_id):
+    """The hosts an account has saved or has a session on, in lower case."""
+    places = (profile_manager.load_profiles(user_id)
+              + jump_host_manager.load_jump_hosts(user_id))
+    return ({str(place.get('host')).lower() for place in places}
+            | {row.host.lower() for row in SSHSession.query.filter_by(user_id=user_id)})
+
+
+def _host_in(line):
+    """The host a known_hosts line is for: `host`, `host@jump:port` or
+    `[either]:port`."""
+    name = line.split(' ', 1)[0].lower()
+    if name.startswith('['):
+        name = name[1:].rsplit(']', 1)[0]
+    return name.split('@', 1)[0]

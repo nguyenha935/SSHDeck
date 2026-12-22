@@ -17,7 +17,8 @@ import config
 from pathlib import Path
 from .audit_logger import log_info, log_warning, log_error, log_debug
 from .ssh_key_loader import load_private_key as _load_private_key
-from .ssh_target import TargetRefused, ip_is_internal, open_checked_socket
+from .ssh_target import (TargetRefused, is_inside, note_revocation,
+                         open_checked_socket)
 from .startup_commands import to_terminal_input
 from .storage_utils import storage_lock
 from .tailscale_ssh import check_shared_identity, is_tailscale_ssh
@@ -28,22 +29,6 @@ sessions_lock = Lock()
 _pending_connections = 0
 # user id -> that user's share of the attempts still in progress.
 _pending_by_user = Counter()
-
-# How many times each account's access was revoked (locked or deleted). A
-# connection can take many seconds to open, and closing what is registered
-# does not reach one still on its way: it reads the count when it starts and
-# is dropped if the count moved before it is ready. Guarded by sessions_lock.
-_revocations = {}
-
-
-def revocation_count(user_id):
-    return _revocations.get(str(user_id), 0)
-
-
-def note_revocation(user_id):
-    """Drop this account's connections that are still being opened. The caller
-    holds sessions_lock."""
-    _revocations[str(user_id)] = revocation_count(user_id) + 1
 
 # ============================================================================
 # ONE TMUX CLIENT PER BROWSER SOCKET ("views"). redesign.
@@ -1527,19 +1512,35 @@ def login_transport(account, host, port, username):
         check_shared_identity, account, host, port, username))
 
 
+def _ends(client):
+    """This machine's address and the other one's on a client's connection."""
+    sock = client.get_transport().sock
+    return (ipaddress.ip_address(sock.getsockname()[0]),
+            ipaddress.ip_address(sock.getpeername()[0]))
+
+
+def leads_back_here(jump_client):
+    """Whether a jump host is this machine itself, so that what is reached
+    through it is still called by this machine."""
+    try:
+        own, address = _ends(jump_client)
+    except (AttributeError, OSError, ValueError):
+        return True
+    return address.is_loopback or address == own
+
+
 def server_position_used(client, tailscale_login=False):
     """What a connection from this server owes to the server's own place in the
     network, for user_lifecycle.close_unreachable_connections."""
-    transport = client.get_transport()
     try:
-        address = ipaddress.ip_address(transport.sock.getpeername()[0])
-        private = ip_is_internal(address, allow_tailnet=tailscale_login)
+        own, address = _ends(client)
+        private = is_inside(address, own, allow_tailnet=tailscale_login)
     except (AttributeError, OSError, ValueError):
         private = True
     return {
         'private_network': private,
         'shared_identity': tailscale_login or is_tailscale_ssh(
-            getattr(transport, 'remote_version', '')),
+            getattr(client.get_transport(), 'remote_version', '')),
     }
 
 
@@ -1769,6 +1770,7 @@ def _build_transport(host, port, username, *, account,
 
         # Optional ProxyJump: connect to the bastion first, then tunnel to the target.
         sock = None
+        called_from_here = True
         if proxy_jump_host:
             bastion_client, bastion_name = host_key_client(
                 account, proxy_jump_host, proxy_jump_port)
@@ -1816,6 +1818,7 @@ def _build_transport(host, port, username, *, account,
                 account, proxy_jump_host, proxy_jump_port or 22, config.SSH_CONNECT_TIMEOUT)
             bastion_client.connect(**bastion_auth)
             bastion_transport = tune_transport(bastion_client)
+            called_from_here = leads_back_here(bastion_client)
             log_info("Jump host connection established", bastion=proxy_jump_host)
             # The target is what fails here, so it fails in the words a direct
             # connection uses; a jump host that went away itself is not that.
@@ -1849,7 +1852,7 @@ def _build_transport(host, port, username, *, account,
 
         # A target behind a jump host sees the jump host, not this server. A
         # Tailscale login has been through the same check in its handler.
-        if sock is None and auth_type != 'tailscale':
+        if called_from_here and auth_type != 'tailscale':
             auth_kwargs['transport_factory'] = login_transport(
                 account, host, port, username)
 
@@ -1878,6 +1881,8 @@ def _build_transport(host, port, username, *, account,
         position = server_position_used(
             bastion_client or client,
             tailscale_login=bastion_client is None and auth_type == 'tailscale')
+        if called_from_here and is_tailscale_ssh(getattr(transport, 'remote_version', '')):
+            position['shared_identity'] = True
 
         # ONE probe round trip for EVERY session, tmux or not. The `locale -a`
         # half decides whether multi-byte input survives, and that question is
@@ -2132,6 +2137,7 @@ def _build_transport(host, port, username, *, account,
             'tmux_provisioned': tmux_provisioned,
             'tmux_installed_with': tmux_installed_with,
             'tmux_unavailable': tmux_unavailable,
+            'account': account,
             **position,
         }
         client = None
@@ -2227,7 +2233,6 @@ def create_ssh_connection(host, port, username, *, account,
     # A prepare-and-swap reconnect goes through _build_transport too and adds no
     # session, so the per-user check lives here.
     user_id = account.id
-    revocations = revocation_count(user_id)
     with sessions_lock:
         user_live = sum(
             1 for s in sessions.values()
@@ -2282,7 +2287,7 @@ def create_ssh_connection(host, port, username, *, account,
         if session_id in sessions:
             capacity_reached = True
             capacity_error = "Session is already connected"
-        elif revocation_count(user_id) != revocations:
+        elif account.revoked:
             capacity_reached = True
             capacity_error = "Connection failed"
         elif len(sessions) >= config.MAX_SESSIONS:
@@ -2457,6 +2462,11 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
                 return False, "Session no longer exists"
             if not session.get('connected'):
                 return False, "Session is not connected"
+            account = transport_result.get('account')
+            if account is not None and account.revoked:
+                # A right was taken away while the replacement was connecting,
+                # and close_unreachable_connections saw the old transport only.
+                return False, "Connection failed"
 
             # The generation being RETIRED, captured before the bump: the flag
             # names the exact reader that owns the transport about to be closed,

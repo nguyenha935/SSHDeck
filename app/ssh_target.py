@@ -7,15 +7,11 @@ gave it (`private_network`); every other account reaches public addresses only.
 """
 
 import ipaddress
-import os
 import re
-import shutil
 import socket
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import config
-
-from .audit_logger import log_info
 
 _HOSTNAME_RE = re.compile(
     r'[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
@@ -57,6 +53,23 @@ class TargetRefused(Exception):
         self.error = error
 
 
+# How many times something was taken from each account: its access (locked or
+# deleted) or a right. A connection can take many seconds to open, and closing
+# what is registered does not reach one still on its way: its Account holds the
+# count from before, and it is dropped if the count moved before it is ready.
+_revocations = {}
+
+
+def revocation_count(user_id):
+    return _revocations.get(str(user_id), 0)
+
+
+def note_revocation(user_id):
+    """Drop this account's connections that are still being opened. The caller
+    holds ssh_manager.sessions_lock."""
+    _revocations[str(user_id)] = revocation_count(user_id) + 1
+
+
 @dataclass(frozen=True)
 class Account:
     """The account a connection is opened for: a copy of its row, because a
@@ -65,11 +78,22 @@ class Account:
     username: str = ''
     is_admin: bool = False
     private_network: bool = False
+    revocations: int = field(default=0, compare=False)
 
     @classmethod
     def of(cls, user):
+        """The count first and the row again after it: whatever is taken away
+        meanwhile shows in one of the two."""
+        from .models import db
+        revocations = revocation_count(user.id)
+        db.session.refresh(user)
         return cls(user.id, user.username, bool(user.is_admin),
-                   bool(user.private_network))
+                   bool(user.private_network), revocations)
+
+    @property
+    def revoked(self):
+        """Whether something was taken from the account since."""
+        return revocation_count(self.id) != self.revocations
 
     @property
     def public_only(self):
@@ -122,7 +146,30 @@ def ip_is_internal(address, allow_tailnet=False):
     if any(address in network for network in _TAILNET):
         return not allow_tailnet
     return (address.is_loopback or address.is_link_local or address.is_private
-            or address.is_reserved or address.is_multicast or address.is_unspecified)
+            or address.is_reserved or address.is_multicast or address.is_unspecified
+            or getattr(address, 'is_site_local', False))
+
+
+def is_inside(address, own, allow_tailnet=False):
+    """Whether a connection from this machine's `own` address to `address` uses
+    the machine's place in its networks.
+
+    A public address can do that too: the machine's own, which no firewall in
+    front of it covers from here, and with IPv6 every machine on its link.
+    """
+    if allow_tailnet and any(address in network for network in _TAILNET):
+        return False
+    return (ip_is_internal(address) or address == own
+            or (address.version == own.version == 6
+                and int(address) >> 64 == int(own) >> 64))
+
+
+def _own_address_towards(family, target):
+    """The address a connection to `target` leaves from. Connecting a datagram
+    socket asks the routing table and sends nothing."""
+    with socket.socket(family, socket.SOCK_DGRAM) as probe:
+        probe.connect(target)
+        return ipaddress.ip_address(probe.getsockname()[0])
 
 
 def is_internal_address(host, allow_tailnet=False):
@@ -172,8 +219,15 @@ def open_checked_socket(account, host, port, timeout, allow_tailnet=False):
     if not account.public_only:
         return None
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-    if any(ip_is_internal(ipaddress.ip_address(info[4][0]), allow_tailnet)
-           for info in infos):
+    for family, _kind, _protocol, _name, target in infos:
+        address = ipaddress.ip_address(target[0])
+        if not ip_is_internal(address, allow_tailnet):
+            try:
+                own = _own_address_towards(family, target)
+            except OSError:
+                continue  # no way there: the connect below fails too
+            if not is_inside(address, own, allow_tailnet):
+                continue
         raise TargetRefused(account.refusal)
     failure = None
     for family, kind, protocol, _name, address in infos:
@@ -186,25 +240,3 @@ def open_checked_socket(account, host, port, timeout, allow_tailnet=False):
             sock.close()
             failure = error
     raise failure or OSError(f'no address for {host}')
-
-
-def split_known_hosts(user_ids):
-    """Give each account its own copy of the host keys all accounts shared.
-
-    Runs once: the shared file is set aside afterwards. A copy, not a fresh
-    start, because an empty list accepts whatever key a host shows next.
-    """
-    shared = config.DATA_DIR / 'known_hosts'
-    if not shared.exists():
-        return
-    for user_id in user_ids:
-        own = Account(user_id).known_hosts
-        if own.exists():
-            continue
-        own.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        copy = own.with_name('known_hosts.tmp')
-        os.close(os.open(copy, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-        shutil.copyfile(shared, copy)
-        os.replace(copy, own)
-    os.replace(shared, shared.with_name('known_hosts.shared'))
-    log_info("Host keys are now kept per account", accounts=len(user_ids))

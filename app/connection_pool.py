@@ -20,7 +20,7 @@ import paramiko
 from datetime import datetime, timedelta
 import config
 from .ssh_manager import (HostKeyChanged, host_key_client, login_transport,
-                          revocation_count, server_position_used, tune_transport)
+                          server_position_used, tune_transport)
 from .ssh_key_loader import load_private_key as _load_private_key
 from .ssh_target import TargetRefused, open_checked_socket
 from .audit_logger import log_info, log_warning, log_error, log_debug
@@ -105,7 +105,6 @@ class TemporaryConnectionPool:
                 'username': username
             }
 
-        revocations = revocation_count(user_id)
         client = None
         connected = False
         try:
@@ -149,9 +148,8 @@ class TemporaryConnectionPool:
                 if conn_id not in self.connections:
                     # The user's last page closed while this was connecting.
                     return None, "Connection has been closed"
-                if revocation_count(user_id) != revocations:
-                    # The account was locked or deleted meanwhile
-                    # (ssh_manager.note_revocation).
+                if account.revoked:
+                    # The account was locked or deleted, or lost a right.
                     return None, "Connection failed"
                 record.update(server_position_used(client))
                 record['client'] = client
