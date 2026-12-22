@@ -1,9 +1,12 @@
 import logging
 import json
 import sys
+import time
+from collections import deque
 from pathlib import Path
 from datetime import datetime
 import config
+from .rate_limiter import InMemoryRateLimiter, network_of
 
 LOGS_DIR = config.DATA_DIR / 'logs'
 try:
@@ -262,7 +265,13 @@ def log_key_delete(username, key_name, ip_address):
         f"key={_sanitize_log_value(key_name)} | ip={_sanitize_log_value(ip_address)}"
     )
 
+_refusals = InMemoryRateLimiter()
+
 def log_rate_limit_exceeded(endpoint, ip_address, user=None):
+    """One line a minute for each source. With one for every refused request,
+    whoever repeats it decides what is left in the administrator's view."""
+    if not _refusals.allow(f'{endpoint}:{network_of(ip_address)}:{user}', 1, 60):
+        return
     user_info = f" | user={_sanitize_log_value(user)}" if user else ""
     audit_logger.warning(
         f"RATE_LIMIT_EXCEEDED | endpoint={_sanitize_log_value(endpoint)} | "
@@ -272,24 +281,32 @@ def log_rate_limit_exceeded(endpoint, ip_address, user=None):
 def read_audit_logs(offset=0, limit=100, level=None, q=None, max_scan=20000):
     """Read parsed audit log entries, newest first, for the admin viewer.
 
-    Reads security_audit.log and scans at most the last `max_scan` lines so it
-    stays bounded on large files. Each line is one JSON object written by the
-    StructuredFormatter. Malformed lines are skipped.
+    Goes through security_audit.log and keeps the last `max_scan` lines that
+    match, so a search finds an entry however many others came after it. Each
+    line is one JSON object written by the StructuredFormatter. Malformed lines
+    are skipped.
 
     Returns: {'items': [...], 'total': int, 'offset': int, 'limit': int}
     """
-    from collections import deque
+    level_norm = level.upper() if level else None
+    q_norm = q.lower() if q else None
+
+    def matching(lines):
+        for number, line in enumerate(lines):
+            if number % 5000 == 0:
+                time.sleep(0)  # the other pages' turn, in a file of any size
+            if ((not level_norm or f'"level": "{level_norm}"' in line)
+                    and (not q_norm or q_norm in line.lower())):
+                yield line
+
     log_file = LOGS_DIR / 'security_audit.log'
     try:
         with open(log_file, 'r', encoding='utf-8', errors='replace') as fh:
-            raw_lines = deque(fh, maxlen=max_scan)
+            raw_lines = deque(matching(fh), maxlen=max_scan)
     except FileNotFoundError:
         return {'items': [], 'total': 0, 'offset': 0, 'limit': limit}
     except Exception:
         return {'items': [], 'total': 0, 'offset': 0, 'limit': limit}
-
-    level_norm = level.upper() if level else None
-    q_norm = q.lower() if q else None
 
     entries = []
     for line in reversed(raw_lines):  # newest first
@@ -299,10 +316,6 @@ def read_audit_logs(offset=0, limit=100, level=None, q=None, max_scan=20000):
         try:
             entry = json.loads(line)
         except (ValueError, TypeError):
-            continue
-        if level_norm and str(entry.get('level', '')).upper() != level_norm:
-            continue
-        if q_norm and q_norm not in line.lower():
             continue
         entries.append(entry)
 

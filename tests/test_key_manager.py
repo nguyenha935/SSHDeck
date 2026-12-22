@@ -122,15 +122,17 @@ def test_load_key_summaries_marks_missing_key_file_unusable(
 
 def test_listing_keys_parses_each_one_only_once(
         app, ed25519_private_key_pem, monkeypatch):
-    """Parsing stops the whole server: 0.2 s for an RSA key of 4096 bits, 3 s at
-    8192 (measured on the host), and the page lists its keys on every load."""
+    """The page lists its keys on every load."""
     from app import key_encryption, key_manager
 
     user_id = create_user(app, username='key-parse-user')
-    original = key_manager.identify_private_key
     parsed = []
-    monkeypatch.setattr(key_manager, 'identify_private_key',
-                        lambda content: parsed.append(1) or original(content))
+
+    def counted(parse):
+        return lambda content: parsed.append(1) or parse(content)
+
+    for name in ('verify_new_private_key', 'identify_private_key'):
+        monkeypatch.setattr(key_manager, name, counted(getattr(key_manager, name)))
     with app.app_context():
         for name in ('a', 'b', 'c'):
             assert key_manager.save_key(user_id, name, ed25519_private_key_pem)[1] is None
@@ -177,7 +179,7 @@ def test_a_key_too_large_to_check_is_refused_unparsed(app, monkeypatch):
     def parsed(content):
         raise AssertionError('an oversized key was parsed')
 
-    monkeypatch.setattr(key_manager, 'identify_private_key', parsed)
+    monkeypatch.setattr(key_manager, 'verify_new_private_key', parsed)
     with app.app_context():
         key, error = key_manager.save_key(user_id, 'big', 'x' * (8 * 1024 + 1))
         assert key is None and error == 'Key content must be 8192 characters or fewer'

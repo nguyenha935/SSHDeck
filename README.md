@@ -177,7 +177,7 @@ external service is required. Command sets are stored per user in the existing
 ## Connect
 
 - **Password, SSH key or [Tailscale SSH](docs/tailscale-ssh.md)**, directly or through a **jump host**.
-- **Keys**: import RSA, Ed25519 or ECDSA private keys; they are stored encrypted at rest. Passphrase-protected imported keys and DSA keys are not supported.
+- **Keys**: import RSA (up to 4096 bits), Ed25519 or ECDSA private keys; they are stored encrypted at rest. Passphrase-protected imported keys and DSA keys are not supported.
 - **Profiles** save host, user, authentication choice, jump host and what to run after connecting. A password profile can also save its password (and its jump host's), encrypted on the server with the account's key and never sent back to the browser, so it connects and reconnects in one tap. Leave the password blank to type it each time.
 - Tailscale SSH uses the SSHDeck node's shared identity and is limited to administrators and explicitly allowed users.
 

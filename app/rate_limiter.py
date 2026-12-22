@@ -21,6 +21,7 @@ Both backends record allowed requests only. Denied requests do not grow the
 sliding-window bucket and therefore cannot keep allocating backend storage.
 """
 
+import ipaddress
 import logging
 import time
 import uuid
@@ -48,6 +49,18 @@ redis.call('ZADD', key, now, member)
 redis.call('EXPIRE', key, ttl)
 return 1
 """
+
+
+def network_of(address):
+    """The address as the limiter counts it: one home or phone holds a whole
+    IPv6 /64 and can use a new address from it for every request."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 4 or parsed.ipv4_mapped:
+        return address
+    return ipaddress.IPv6Network((int(parsed), 64), strict=False)
 
 
 class BaseRateLimiter(ABC):

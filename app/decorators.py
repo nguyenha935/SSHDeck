@@ -1,10 +1,11 @@
 import inspect
 from functools import wraps
 from flask_socketio import disconnect, emit
-from flask import request, abort
+from flask import request, abort, current_app
 from flask_login import current_user
 from .auth import get_user_from_socket
 from .audit_logger import log_warning
+from .page_queue import keep_within_limit
 
 
 def admin_required(f):
@@ -89,23 +90,14 @@ def socket_login_required(f):
                    and p.name != 'current_user']
     _takes_data = bool(_positional)
 
-    @wraps(f)
-    def decorated_function(*args, **kwargs):
-        socket_sid = request.sid
-        user = get_user_from_socket(socket_sid)
-        if not user:
-            log_warning(f"Unauthorized socket event attempt", event=f.__name__, sid=socket_sid)
-            disconnect()
-            return
-        kwargs['current_user'] = user
-
+    def answer(*args, **kwargs):
         # Never raise from here: a raising handler is dropped silently, which
         # is the production failure mode this contract exists to end. Refuse
         # loudly instead, to THIS client (emit is context-local; socketio.emit
         # without a room would broadcast one client's error to everyone).
         if len(args) > 1:
             log_warning("Multi-arg socket payload refused",
-                        event=f.__name__, sid=socket_sid)
+                        event=f.__name__, sid=request.sid)
             emit('error', {'error': 'Invalid payload'})
             return None
         payload = args[0] if args else None
@@ -136,7 +128,7 @@ def socket_login_required(f):
             # a malformed frame itself opts in with @accepts_raw_payload.
             if not getattr(f, '_accepts_raw_payload', False):
                 log_warning("Non-dict socket payload refused",
-                            event=f.__name__, sid=socket_sid)
+                            event=f.__name__, sid=request.sid)
                 emit('error', {'error': 'Invalid payload'})
                 return None
             # Opted in: hand the raw value through UNCHANGED so the handler can
@@ -145,5 +137,20 @@ def socket_login_required(f):
             # Else {}` and then echoes request_id on every reply,).
 
         return f(payload, **kwargs) if _takes_data else f(**kwargs)
+
+    @wraps(f)
+    def decorated_function(*args, **kwargs):
+        socket_sid = request.sid
+        user = get_user_from_socket(socket_sid)
+        if not user:
+            log_warning(f"Unauthorized socket event attempt", event=f.__name__, sid=socket_sid)
+            disconnect()
+            return
+        kwargs['current_user'] = user
+        user_id = user.id
+        try:
+            return answer(*args, **kwargs)
+        finally:
+            keep_within_limit(current_app.extensions['socketio'], user_id)
 
     return decorated_function

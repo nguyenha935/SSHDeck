@@ -627,7 +627,8 @@ def test_a_deleted_account_leaves_no_host_key_to_the_next_one(data_dir):
 class Page:
     def __init__(self, waiting):
         self.waiting, self.closing, self.closed = waiting, False, False
-        self.queue = types.SimpleNamespace(qsize=lambda: self.waiting)
+        self.queue = types.SimpleNamespace(qsize=lambda: self.waiting,
+                                           clear=lambda: None)
 
     def close(self, **_kwargs):
         self.closing = True  # `closed` only when the disconnect handlers are done

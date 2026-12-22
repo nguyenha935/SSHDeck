@@ -52,7 +52,8 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The Compose file publishes port 5000 on its own machine only and no longer
   allows every origin. Deployments with their own Compose file are unaffected.
 - There are limits on what one account can store, on one input event (1 MB) and
-  on the size of an uploaded key.
+  on uploaded keys: 10 a minute, RSA up to 4096 bits. Larger RSA keys that are
+  already stored keep working.
 
 ### Fixed
 
@@ -98,6 +99,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A password or key login enters a Tailscale SSH server only for an account that
   may use the server's own Tailscale identity: it accepts any password. For
   administrators too this now needs `TAILSCALE_SSH_ENABLED=true`.
+- One account can no longer stop the server with an RSA key that takes long to
+  test, or fill its memory with answers its pages never read.
+- Refused requests leave one audit line a minute for each source, and a search in
+  Settings → Audit log goes through the whole log.
 - Unfinished uploads, slow name servers and shells that print nothing no longer
   hold the database connections every page needs.
 - A changed host key is reported with both fingerprints.

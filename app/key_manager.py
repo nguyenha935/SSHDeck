@@ -7,13 +7,12 @@ from pathlib import Path
 import config
 from .audit_logger import log_info, log_warning, log_error, log_debug
 from . import key_encryption
-from .ssh_key_loader import identify_private_key, UnsupportedPrivateKeyError
+from .ssh_key_loader import (identify_private_key, verify_new_private_key,
+                             UnsupportedPrivateKeyError)
 from .storage_utils import storage_lock, atomic_write_json, check_room, check_text
 
 MAX_KEYS = 100
-# Room for an RSA key of 8192 bits in either format (about 6,500 characters).
-# Parsing one stops the whole server while its numbers are checked, 0.2 s at
-# 4096 bits and 3 s at 8192, so a larger one is refused before that.
+# Room for any key that is accepted; ssh_key_loader has the limit on RSA.
 MAX_KEY_LENGTH = 8 * 1024
 
 def get_user_keys_dir(user_id):
@@ -77,7 +76,7 @@ def save_key(user_id, name, key_content):
         filename = f"{key_id}.pem"
         key_path = keys_dir / filename
         try:
-            key_type = identify_private_key(key_content)
+            key_type = verify_new_private_key(key_content)
         except paramiko.PasswordRequiredException:
             return None, "Passphrase-encrypted private keys are not supported"
         except UnsupportedPrivateKeyError as exc:
@@ -172,10 +171,10 @@ def _mark_verified(user_id, key_ids):
 def load_key_summaries(user_id):
     """Return key metadata with a transient usability status for clients.
 
-    A key is parsed once, at upload or on the first listing after it: that is
-    what takes time (see MAX_KEY_LENGTH). Afterwards decrypting it is proof
-    enough, because the encryption is authenticated: a file that is missing,
-    altered, or written under another SECRET_KEY fails there.
+    A key is parsed once, at upload or on the first listing after it. Afterwards
+    decrypting it is proof enough, because the encryption is authenticated: a
+    file that is missing, altered, or written under another SECRET_KEY fails
+    there.
     """
     keys = load_keys(user_id)
     keys_dir = get_user_keys_dir(user_id)

@@ -17,6 +17,7 @@ from threading import Condition, Lock, Thread, Timer
 import config
 from pathlib import Path
 from .audit_logger import log_info, log_warning, log_error, log_debug
+from .page_queue import close_page
 from .ssh_key_loader import load_private_key as _load_private_key
 from .ssh_target import (TargetRefused, is_inside, note_revocation,
                          open_checked_socket)
@@ -152,10 +153,7 @@ class OutputBrake:
     def _close(self, sid, page, waiting):
         log_warning("Closed a page that stopped taking output",
                     room=self._room, waiting=waiting)
-        # Out of the room first: closing waits for the disconnect handlers, and
-        # its queue would go on growing until they are done.
-        self._server.leave_room(sid, self._room)
-        self._socketio.start_background_task(page.close, wait=False, abort=True)
+        close_page(self._socketio, sid, self._room, page)
 
 
 def _shell_ended(channel):

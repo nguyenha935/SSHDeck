@@ -23,6 +23,7 @@ from .audit_logger import (log_rate_limit_exceeded, log_info, log_warning, log_e
 from .user_settings import VALID_THEMES, get_user_settings
 from . import app_settings
 from .app_settings import is_registration_enabled
+from .page_queue import count_page_queues
 from . import sftp_handler
 from .tailscale_ssh import user_can_use_tailscale_ssh
 from .version import COPYRIGHT_NOTICE, notice_payload
@@ -381,6 +382,7 @@ def create_app():
         logger=False,
         engineio_logger=False
     )
+    count_page_queues(socketio)
 
     def signed_in(environ):
         """Whether the session or remember cookie of this request names a user,
