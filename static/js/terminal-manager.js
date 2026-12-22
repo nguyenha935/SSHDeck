@@ -1702,7 +1702,7 @@ const TerminalManager = {
         // select + drag-extend + auto-copy. Bound on the wrapper (container) in
         // capture phase so it can gate xterm's own touch handling. See
         // setupTouchGestures for the full rationale.
-        this.setupTouchGestures(key, container);
+        this.setupTouchGestures(key, container, sessionId);
 
         this.setupComposerInputOwnership(terminal);
         this.setupTerminalLinks(container, terminal);
@@ -1791,6 +1791,43 @@ const TerminalManager = {
         viewportRow = Math.max(0, Math.min(terminal.rows - 1, viewportRow));
         const bufferRow = terminal.buffer.active.viewportY + viewportRow;
         return { col, row: bufferRow };
+    },
+
+    // The cell a touch selection means: a wide character is painted over two
+    // cells and lives in the first.
+    selectableCell(terminal, clientX, clientY) {
+        const cell = this.clientToCell(terminal, clientX, clientY);
+        const width = cell && terminal.buffer.active.getLine(cell.row)
+            ?.getCell(cell.col)?.getWidth();
+        if (width === 0 && cell.col > 0) {
+            cell.col -= 1;
+        }
+        return cell;
+    },
+
+    // First and last cell, counted from the top of the buffer, of the word at
+    // `cell` across the rows it wraps over; the cell alone when it holds none.
+    // xterm's own word separators, so a double click takes the same word.
+    wordRange(terminal, cell) {
+        const { cols } = terminal;
+        const buffer = terminal.buffer.active;
+        const separators = terminal.options.wordSeparator;
+        const inWord = (index) => {
+            const at = buffer.getLine(Math.floor(index / cols))?.getCell(index % cols);
+            if (!at) return false;
+            const chars = at.getChars().trim();
+            // The second half of a wide character has no text of its own.
+            return at.getWidth() === 0 || (chars !== '' && !separators.includes(chars));
+        };
+        const joined = (index) => index % cols !== 0
+            || buffer.getLine(index / cols)?.isWrapped === true;
+        let first = cell.row * cols + cell.col;
+        let last = first;
+        if (inWord(first)) {
+            while (joined(first) && inWord(first - 1)) first -= 1;
+            while (joined(last + 1) && inWord(last + 1)) last += 1;
+        }
+        return { first, last };
     },
 
     // Route focus after a touch gesture that suppressed its synthetic click.
@@ -2288,7 +2325,7 @@ const TerminalManager = {
     // (D-3b, §4.6.2). Multi-touch is stopPropagation-only, so the browser keeps
     // its pinch-zoom. Before S6 the stopPropagation lived inside the `selecting`
     // branch alone, which left every other row with two competing owners.
-    setupTouchGestures(terminalKey, container) {
+    setupTouchGestures(terminalKey, container, sessionId) {
         const terminal = this.terminals[terminalKey];
         const element = terminal?.element;
         if (!terminal || !element) {
@@ -2346,7 +2383,7 @@ const TerminalManager = {
         let longPressTimer = null;
         let selecting = false;
         let moved = false;
-        let selAnchor = null;
+        let selAnchor = null;   // the word the press began on (wordRange)
         let scrollAccum = 0;
         /*
          * The row THIS gesture last decided through the app's
@@ -2516,9 +2553,14 @@ const TerminalManager = {
                 longPressTimer = null;
             }
         };
+        const selectRange = (first, last) => {
+            terminal.select(first % terminal.cols,
+                Math.floor(first / terminal.cols), last - first + 1);
+        };
         const endSelection = () => {
             selecting = false;
             selAnchor = null;
+            this.releaseOutput(sessionId);
             if (wrapper && wrapper.classList) {
                 wrapper.classList.remove('touch-selecting');
             }
@@ -2584,14 +2626,15 @@ const TerminalManager = {
                 if (moved) {
                     return;
                 }
-                // Enter selection mode: anchor at the cell under the finger.
-                const cell = this.clientToCell(terminal, startX, startY);
+                // Enter selection mode: the word under the finger.
+                const cell = this.selectableCell(terminal, startX, startY);
                 if (!cell) {
                     return;
                 }
                 selecting = true;
-                selAnchor = cell;
-                terminal.select(cell.col, cell.row, 1);
+                this.holdOutput(sessionId);
+                selAnchor = this.wordRange(terminal, cell);
+                selectRange(selAnchor.first, selAnchor.last);
                 if (navigator.vibrate) {
                     try { navigator.vibrate(10); } catch (e) { /* unsupported */ }
                 }
@@ -2650,26 +2693,14 @@ const TerminalManager = {
             const touch = event.touches[0];
 
             if (selecting) {
-                // Extend the selection to the cell under the finger. The
+                // Extend the word to the cell under the finger. The
                 // exclusion and the cancel already happened above -- this branch
                 // used to own them, and losing them here is what would let the
                 // viewport scroll out from under a selection anchor.
-                const cell = this.clientToCell(terminal, touch.clientX, touch.clientY);
+                const cell = this.selectableCell(terminal, touch.clientX, touch.clientY);
                 if (cell && selAnchor) {
-                    const cols = terminal.cols;
-                    const anchorAbs = selAnchor.row * cols + selAnchor.col;
-                    const curAbs = cell.row * cols + cell.col;
-                    let startRow, startCol, length;
-                    if (curAbs >= anchorAbs) {
-                        startRow = selAnchor.row;
-                        startCol = selAnchor.col;
-                        length = curAbs - anchorAbs + 1;
-                    } else {
-                        startRow = cell.row;
-                        startCol = cell.col;
-                        length = anchorAbs - curAbs + 1;
-                    }
-                    terminal.select(startCol, startRow, length);
+                    const at = cell.row * terminal.cols + cell.col;
+                    selectRange(Math.min(at, selAnchor.first), Math.max(at, selAnchor.last));
                 }
                 return;
             }
@@ -3044,7 +3075,34 @@ const TerminalManager = {
         this.resizeObservers[terminalKey] = observer;
     },
 
+    /*
+     * A touch selection is held in cells, and under tmux new output scrolls the
+     * text through them: the finger would copy another line than the one it
+     * pressed. Live output waits until the finger lifts, up to a limit.
+     */
+    heldOutput: {},
+    HELD_OUTPUT_MAX: 1024 * 1024,
+
+    holdOutput(sessionId) {
+        this.heldOutput[sessionId] = { chunks: [], size: 0 };
+    },
+
+    releaseOutput(sessionId) {
+        const held = this.heldOutput[sessionId];
+        delete this.heldOutput[sessionId];
+        held?.chunks.forEach(data => this.writeOutput(sessionId, data));
+    },
+
     writeOutput(sessionId, data) {
+        const held = this.heldOutput[sessionId];
+        if (held) {
+            held.chunks.push(data);
+            held.size += data.length;
+            if (held.size > this.HELD_OUTPUT_MAX) {
+                this.releaseOutput(sessionId);
+            }
+            return;
+        }
         // While a replay is open, live output waits. Writing it now would
         // put newer bytes ahead of the history they follow, and can cut a
         // replayed escape sequence in half -- which corrupts the screen rather
@@ -5760,6 +5818,7 @@ const TerminalManager = {
         delete this.searchResults[terminalKey];
         delete this.terminalReady[terminalKey];
         delete this.pendingOutput[terminalKey];
+        delete this.heldOutput[sessionId];
         delete this.touchScrollControllers[terminalKey];
         delete this.resizeObservers[terminalKey];
         delete this.scrollbarCleanups[terminalKey];
