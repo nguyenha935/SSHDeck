@@ -1641,19 +1641,21 @@ const TerminalManager = {
     },
 
     /*
-     * The cell the active renderer draws for a character of this size. The
-     * DOM renderer draws the character's own advance. The WebGL renderer snaps
-     * it to whole device pixels, width down and height up (xterm 6
-     * WebglRenderer._updateDimensions) -- measured: 8.429 px wide becomes 8 px
-     * at DPR 1, 1.25, 1.75 and 2. A fit that used the advance left 105 px of
-     * the 1801 px pane empty at the owner's 1.75.
+     * The cell the active renderer draws for a character of this size. Both
+     * renderers snap the height up to whole device pixels (xterm 6
+     * _updateDimensions): at 90 % browser zoom a 16 px character is drawn on a
+     * 16.67 px row, and a fit that used 16 gave the pane two rows too many,
+     * pushed out at its top. The DOM renderer draws the character's own
+     * advance; the WebGL renderer snaps the width down too -- measured:
+     * 8.429 px wide becomes 8 px at DPR 1, 1.25, 1.75 and 2. A fit that used
+     * the advance left 105 px of the 1801 px pane empty at the owner's 1.75.
      */
     rendererCell(terminal, width, height) {
-        if (!terminal.__sshdeckWebgl) {
-            return { width, height };
-        }
         const dpr = window.devicePixelRatio || 1;
-        return { width: Math.floor(width * dpr) / dpr, height: Math.ceil(height * dpr) / dpr };
+        return {
+            width: terminal.__sshdeckWebgl ? Math.floor(width * dpr) / dpr : width,
+            height: Math.ceil(height * dpr) / dpr,
+        };
     },
 
     attachTerminal(sessionId, containerId, terminalKey = null) {
