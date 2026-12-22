@@ -4252,14 +4252,14 @@ def _send_escape_to_session_clients(session_id):
         # client key handling to deliver Escape to. Not a failure -- and the
         # caller's idempotent `copy-mode -q` still clears the pane mode.
         return True, None
-    first_error = None
     for tty in ttys:
-        ok, error = _run_tmux_control_command(
+        # A refused key is not a failure of the exit: tmux before 3.4 has no
+        # `-K`, a client can be gone since the listing, and the caller's
+        # `copy-mode -q` takes the pane out of its mode either way.
+        _ok, error = _run_tmux_control_command(
             session_id, 'send-keys', ['-K', 'Escape'], target_override=tty)
-        if not ok and first_error is None:
-            first_error = error
-    if first_error is not None:
-        return False, first_error
+        if isinstance(error, _TmuxTransportError):
+            return False, error
 
     with sessions_lock:
         if session_id in sessions:
