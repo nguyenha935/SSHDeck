@@ -20,8 +20,9 @@ Two rules keep that identity from every other account:
   the calling machine. SSHDeck therefore recognises a Tailscale SSH server when
   it answers and stops a password or key login there, before it is sent, unless
   the account passes the same check as a Tailscale login. This applies to
-  administrators too: with `TAILSCALE_SSH_ENABLED=false`, no login of SSHDeck
-  enters a Tailscale SSH server.
+  administrators too: with `TAILSCALE_SSH_ENABLED=false`, no login that SSHDeck
+  makes from this server enters a Tailscale SSH server. Behind a jump host on
+  another machine the target sees that machine, and its identity is used.
 
 Use this mode only in a trusted homelab or similarly controlled environment:
 

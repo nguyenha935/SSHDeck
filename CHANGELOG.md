@@ -32,8 +32,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **An account that is not an administrator connects to public addresses only**
   until an administrator allows it the private network. Existing accounts need
   that permission too if they use hosts on the server's LAN or tailnet.
-- Accepted host keys are kept per account. Each existing account gets a copy of
-  the shared list; the old file stays as `known_hosts.shared`.
+- Accepted host keys are kept per account, up to 5,000. An existing
+  administrator gets a copy of the shared list, any other account the hosts it
+  has saved or has a session on; the old file stays as `known_hosts.shared`.
 - **Every browser signs in again once** after this update. A login now ends on
   the server after seven days, with a lock and with the account.
 - The right mouse button in the terminal always opens the browser's menu;

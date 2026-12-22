@@ -150,10 +150,12 @@ in Settings → Users, may connect to loopback, link-local, private, tailnet and
 other non-public addresses. Every other account reaches public addresses only.
 The check covers the address the connection really uses, after DNS resolution,
 for terminals, jump hosts and file-transfer connections alike; a target behind a
-jump host is reached from the jump host and is not affected. The server cannot
-tell that a public address is its own: if the SSH port of its public address is
-open to the server itself but closed to the Internet, protect that login with
-keys. `BLOCK_INTERNAL_SSH` closes the private network to everyone.
+jump host is reached from the jump host and is not affected. A public address
+counts as private when it is the server's own or on the same IPv6 link, and a
+name without a dot is refused without being looked up. Inside a container the
+server knows only the container's addresses: if the SSH port of the host's
+public address is open to the container but closed to the Internet, protect that
+login with keys. `BLOCK_INTERNAL_SSH` closes the private network to everyone.
 
 #### Operator responsibilities
 
