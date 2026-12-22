@@ -218,6 +218,34 @@ def test_a_jump_host_that_refuses_the_target_says_why(remote, answer, message):
     assert _finish(_start(_through_jump_host, remote), 'the connect') == (None, message)
 
 
+# ---- closing does not wait for a running file operation ----------------------
+
+def test_closing_a_session_ends_its_running_file_operation(remote, monkeypatch):
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.connect('127.0.0.1', remote.port, 'u', 'right', look_for_keys=False,
+                   allow_agent=False)
+    with ssh_manager.sessions_lock:
+        ssh_manager.sessions['busy'] = {
+            'connected': True, 'client': client, 'channel': None,
+            'user_id': '1', '_sftp_owner_token': object()}
+    listing = _start(sftp_handler.list_directory, 'busy', '/stuck')
+    assert remote.reading.wait(SLACK)
+    assert _finish(_start(ssh_manager.close_session, 'busy'), 'the close') is True
+    assert not client.get_transport()
+    files, error = _finish(listing, 'the listing')
+    assert files is None and error
+
+
+def test_a_dead_connection_is_closed_before_its_sftp_handle_is_waited_for(monkeypatch):
+    order = []
+    monkeypatch.setattr(sftp_handler, 'close_sftp_cache',
+                        lambda *a, **k: order.append('sftp'))
+    client = types.SimpleNamespace(close=lambda: order.append('client'))
+    ssh_manager._close_retired_parts('gone', (client, None, None, object()))
+    assert order == ['client', 'sftp']
+
+
 # ---- quick connections ------------------------------------------------------
 
 def _pool_answers(pool):

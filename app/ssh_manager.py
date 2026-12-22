@@ -423,13 +423,15 @@ def _close_retired_parts(session_id, parts):
         return
     # parts is (client, channel, bastion_client, sftp_owner_token)
     sftp_owner = parts[3] if len(parts) > 3 else None
+    # The transport first: closing it ends a running file operation, and the
+    # SFTP cache waits for that operation.
+    _close_transport_parts(parts[0], parts[1], parts[2])
     try:
         from .sftp_handler import close_sftp_cache
         close_sftp_cache(session_id, expected_owner=sftp_owner)
     except Exception as e:
         log_debug("Error closing SFTP cache", session_id=session_id,
                   error=str(e))
-    _close_transport_parts(parts[0], parts[1], parts[2])
 
 # Logical session ids with a prepare-and-swap reconnect currently building
 # its replacement transport. One lifecycle owner: a second reconnect request
@@ -4460,12 +4462,6 @@ def close_session(session_id, kill_tmux=False, expected_session=None):
         # All network I/O happens after removing the session from the shared
         # registry, so a slow or half-open SSH transport cannot block unrelated
         # session operations behind sessions_lock.
-        try:
-            from .sftp_handler import close_sftp_cache
-            close_sftp_cache(session_id, expected_owner=sftp_owner)
-        except Exception as e:
-            log_debug(f"Error closing SFTP cache", session_id=session_id, error=str(e))
-
         if kill_tmux and session.get('use_tmux') and session.get('tmux_session_name') and session['client']:
             kill_channel = None
             try:
@@ -4522,6 +4518,14 @@ def close_session(session_id, kill_tmux=False, expected_session=None):
                 session['bastion_client'].close()
             except Exception as e:
                 log_debug(f"Error closing jump host client", session_id=session_id, error=str(e))
+
+        # Last, because it waits for the file operation running on this session:
+        # closing the client above is what ends that operation.
+        try:
+            from .sftp_handler import close_sftp_cache
+            close_sftp_cache(session_id, expected_owner=sftp_owner)
+        except Exception as e:
+            log_debug(f"Error closing SFTP cache", session_id=session_id, error=str(e))
 
         return True
     except Exception as e:
