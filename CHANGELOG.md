@@ -101,8 +101,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   administrators too this now needs `TAILSCALE_SSH_ENABLED=true`.
 - One account can no longer stop the server with an RSA key that takes long to
   test, or fill its memory with answers its pages never read.
-- Refused requests leave one audit line a minute for each source, and a search in
-  Settings → Audit log goes through the whole log.
+- Refused requests and repeated sign-outs leave one audit line a minute for each
+  source. Settings → Audit log shows and searches the whole log, accented names
+  included.
 - Unfinished uploads, slow name servers and shells that print nothing no longer
   hold the database connections every page needs.
 - A changed host key is reported with both fingerprints.

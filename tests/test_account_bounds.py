@@ -212,10 +212,11 @@ def test_what_is_being_sent_is_counted_and_little_of_it_leaves_at_once(app):
     assert waiting.held() == full * 29 // 40, 'and has left once more is asked for'
 
 
-def test_a_refused_source_leaves_one_line_a_minute(monkeypatch):
+def test_what_a_source_repeats_leaves_one_line_a_minute(monkeypatch):
     lines = []
-    monkeypatch.setattr(audit_logger, '_refusals', audit_logger.InMemoryRateLimiter())
-    monkeypatch.setattr(audit_logger.audit_logger, 'warning', lines.append)
+    monkeypatch.setattr(audit_logger, '_repeats', audit_logger.InMemoryRateLimiter())
+    for level in ('info', 'warning'):
+        monkeypatch.setattr(audit_logger.audit_logger, level, lines.append)
     for host in range(50):
         audit_logger.log_rate_limit_exceeded('login', '198.51.100.7')
         audit_logger.log_rate_limit_exceeded('login', f'2001:db8:1:2::{host:x}')
@@ -224,9 +225,12 @@ def test_a_refused_source_leaves_one_line_a_minute(monkeypatch):
     audit_logger.log_rate_limit_exceeded('register', '198.51.100.7')
     audit_logger.log_rate_limit_exceeded('login', '198.51.100.7', user='somebody')
     assert len(lines) == 5
+    for user in ('somebody', 'somebody', 'another'):
+        audit_logger.log_logout(user, '198.51.100.7')
+    assert len(lines) == 7
 
 
-def test_a_search_finds_what_a_flood_came_after(tmp_path, monkeypatch):
+def test_every_entry_can_be_found_whatever_came_after_it(tmp_path, monkeypatch):
     monkeypatch.setattr(audit_logger, 'LOGS_DIR', tmp_path)
     formatter = audit_logger.StructuredFormatter()
 
@@ -235,15 +239,21 @@ def test_a_search_finds_what_a_flood_came_after(tmp_path, monkeypatch):
             'security_audit', level, '', 0, message, (), None)) + '\n'
 
     with open(tmp_path / 'security_audit.log', 'w', encoding='utf-8') as log:
-        log.write(line(logging.WARNING, 'LOGIN_SUCCESS | user=Earlier'))
-        log.write('{"level": "WARNING", earlier but broken\n')
-        log.writelines(line(logging.INFO, 'KEY_UPLOAD_FAILED | "level": "WARNING"')
-                       for _ in range(300))
+        log.write(line(logging.WARNING, 'LOGIN_SUCCESS | user=Nguy\u1ec5n "A"'))
+        log.write('{"level": "WARNING", broken\n')
+        log.writelines(line(logging.INFO, f'KEY_UPLOAD_FAILED | {n} "level": "WARNING"')
+                       for n in range(25_000))
 
     def found(**query):
-        return [entry['message'] for entry in
-                audit_logger.read_audit_logs(max_scan=100, **query)['items']]
+        page = audit_logger.read_audit_logs(**query)
+        return page['total'], [entry['message'] for entry in page['items']]
 
-    assert found(q='earlier') == found(level='warning') == ['LOGIN_SUCCESS | user=Earlier']
-    assert found(q='earlier', level='INFO') == []
-    assert len(found()) == 100
+    first = 'LOGIN_SUCCESS | user=Nguy\u1ec5n "A"'
+    for q in ('login_success', 'nguy\u1ec5n "a"', 'NGUY\u1ec4N', '"message": "LOGIN_SUCCESS'):
+        assert found(q=q) == (1, [first])
+    assert found(level='warning') == (2, [first])
+    assert found(q='nguy\u1ec5n', level='INFO') == (0, [])
+    total, newest = found(limit=2)
+    assert total == 25_002 and [text.split()[2] for text in newest] == ['24999', '24998']
+    assert found(offset=24_999, limit=50)[1][-1] == first
+    assert found(offset=30_000) == (25_002, [])
