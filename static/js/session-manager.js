@@ -2483,7 +2483,7 @@ const SessionManager = {
 
             const dot = tab.querySelector('.status-dot');
             if (dot) {
-                dot.classList.remove('connected', 'disconnected', 'connecting');
+                dot.classList.remove('connected', 'disconnected', 'connecting', 'unanswered');
                 dot.classList.add(status);
             }
         }
@@ -2494,6 +2494,7 @@ const SessionManager = {
             // measured figure from outliving the connection it described.
             if (status !== 'connected') {
                 this.sessions[sessionId].latencyMs = null;
+                this.sessions[sessionId].missedProbes = 0;
             }
 
             /*
@@ -3652,6 +3653,9 @@ const SessionManager = {
         if (!session.connected) {
             return window.i18n ? i18n.t('session.disconnectedShort') : 'Đã ngắt';
         }
+        if (this.isUnanswered(session)) {
+            return window.i18n ? i18n.t('session.notAnswering') : 'Not answering';
+        }
         const user = session.username || '';
         const fine = !(window.TerminalManager
             && typeof TerminalManager.isTouchShell === 'function'
@@ -3783,12 +3787,25 @@ const SessionManager = {
     applySessionLatency(sessionId, latencyMs) {
         const session = this.sessions[sessionId];
         if (!session) return;
-        session.latencyMs = session.connected && typeof latencyMs === 'number'
-            ? latencyMs : null;
+        const answered = typeof latencyMs === 'number';
+        session.latencyMs = session.connected && answered ? latencyMs : null;
+        session.missedProbes = session.connected && !answered
+            ? (session.missedProbes || 0) + 1 : 0;
+        document.getElementById(`tab-${sessionId}`)?.querySelector('.status-dot')
+            ?.classList.toggle('unanswered', this.isUnanswered(session));
+        if (answered) {
+            TerminalManager.retryViewNow(sessionId);
+        }
         this.updateSessionLabel(sessionId);
         document.dispatchEvent(new CustomEvent('sshdeck:session-latency-changed', {
             detail: { sessionId, latencyMs: session.latencyMs },
         }));
+    },
+
+    // Two probes in a row without an answer: the host is silent, so what is
+    // typed waits for it. The connection itself is left alone.
+    isUnanswered(session) {
+        return session.connected && session.missedProbes >= 2;
     },
 
     updateSessionLabel(sessionId) {

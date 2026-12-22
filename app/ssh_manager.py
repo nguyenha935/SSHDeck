@@ -4649,8 +4649,9 @@ def get_session(session_id):
 
 
 LATENCY_PROBE_TIMEOUT_S = 5.0
-# Session ids with a latency request still out (see measure_session_latency).
-_latency_probes = set()
+# session id -> (thread, its answer) of a latency request still out
+# (see measure_session_latency).
+_latency_probes = {}
 _latency_probes_lock = Lock()
 
 
@@ -4678,6 +4679,8 @@ def measure_session_latency(session_id):
     again every 15 s. So the request runs on its own thread, this returns None
     after LATENCY_PROBE_TIMEOUT_S, and while a request is still out no second
     one is sent -- a silent host costs one waiting probe, not one per poll.
+    Whoever asks meanwhile waits for that same answer: two pages polling at the
+    same moment must not read each other's probe as a host that is silent.
     """
     with sessions_lock:
         session = sessions.get(session_id)
@@ -4693,10 +4696,6 @@ def measure_session_latency(session_id):
         return None
     if not transport or not transport.is_active():
         return None
-    with _latency_probes_lock:
-        if session_id in _latency_probes:
-            return None
-        _latency_probes.add(session_id)
     elapsed = []
 
     def probe():
@@ -4711,10 +4710,16 @@ def measure_session_latency(session_id):
                       error=str(e))
         finally:
             with _latency_probes_lock:
-                _latency_probes.discard(session_id)
+                _latency_probes.pop(session_id, None)
 
-    worker = Thread(target=probe, daemon=True)
-    worker.start()
+    with _latency_probes_lock:
+        running = _latency_probes.get(session_id)
+        if running is None:
+            worker = Thread(target=probe, daemon=True)
+            _latency_probes[session_id] = (worker, elapsed)
+            worker.start()
+        else:
+            worker, elapsed = running
     worker.join(LATENCY_PROBE_TIMEOUT_S)
     return elapsed[0] if elapsed else None
 
