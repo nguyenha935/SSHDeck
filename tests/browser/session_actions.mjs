@@ -3871,9 +3871,11 @@ for (const [label, w, h] of [
     const removalStart = smSrc.indexOf('removeSessionUI(sessionId) {');
     const removalBody = smSrc.slice(removalStart,
         smSrc.indexOf('notifyActiveSessionChanged(', removalStart));
+    // Restated from 3: with sessions left there is one call now, made only when
+    // the session that went was the one displayed.
     check('§6 static: removal pane maintenance preserves lifecycle selection',
         (removalBody.match(/setActivePane\([^;]+preserveLifecycleTarget: true/g) || []).length,
-        3);
+        2);
     const pendingStart = smSrc.indexOf('setPendingLifecycleTarget(requestId) {');
     const pendingEnd = smSrc.indexOf('dispatchLifecycleAction(action) {', pendingStart);
     const pendingBody = smSrc.slice(pendingStart, pendingEnd);

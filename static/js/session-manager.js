@@ -215,6 +215,7 @@ const SessionManager = {
 
     restoreSession(data) {
         const sessionId = data.session_id;
+        this.unrestored.delete(sessionId);
 
         // A session this page already holds is skipped -- unless it holds it as
         // an offer and the snapshot is live: the server reattaches under the
@@ -1475,6 +1476,7 @@ const SessionManager = {
         // preserves it. Captured before the delete, re-applied after the tail's
         // setActivePane (which writes the target for its own pane via J3 --
         // correct for every other caller, wrong as a selection override here).
+        const wasDisplayed = this.activeSessionId === sessionId;
         const targetWasRemoved = this.lifecycleActionTargetId === sessionId;
         const intendedTargetId = targetWasRemoved ? null : this.lifecycleActionTargetId;
         if (targetWasRemoved) {
@@ -1514,11 +1516,15 @@ const SessionManager = {
 
         const remainingSessions = Object.keys(this.sessions);
         if (remainingSessions.length > 0) {
-            const assignedIndex = this.paneAssignments.findIndex(id => id);
-            if (assignedIndex !== -1) {
-                this.setActivePane(assignedIndex, { preserveLifecycleTarget: true });
-            } else {
-                this.setActivePane(this.activePaneIndex, { preserveLifecycleTarget: true });
+            // Only the session being worked in leaves a selection to make: the
+            // active pane again (it was shown full screen), else the first pane
+            // that holds one. Any other session goes without moving the view or
+            // the keyboard.
+            if (wasDisplayed) {
+                const assignedIndex = this.paneAssignments[this.activePaneIndex]
+                    ? this.activePaneIndex : this.paneAssignments.findIndex(id => id);
+                this.setActivePane(assignedIndex !== -1 ? assignedIndex : this.activePaneIndex,
+                    { preserveLifecycleTarget: true });
             }
             // Pane state has been synchronized without re-deciding deliberate
             // lifecycle selection. The target removed above therefore stays null;
@@ -4778,6 +4784,13 @@ const SessionManager = {
          * function, and the fit is requested by setActivePane after it returns.
          */
         if (TerminalManager.notepadOwnsKeyboard()) {
+            return;
+        }
+        // Nor from an open dialog or a name being typed: the rest of it -- the
+        // rest of a password -- would go to the shell.
+        const confirm = document.getElementById('sessionConfirm');
+        if (document.querySelector('.modal.show') || (confirm && !confirm.hidden)
+                || document.activeElement?.matches('.tab-rename-input')) {
             return;
         }
         /*
