@@ -1,12 +1,16 @@
 """Central cleanup helpers for revoking a user's live access."""
 
+import json
 import os
+import shutil
 from uuid import uuid4
 
 import config
 
 from .audit_logger import log_error, log_info, log_warning
 from .models import db, SocketSession, SSHSession, WorkerClaim
+from .profile_manager import SECRET_FIELDS
+from .storage_utils import atomic_write_json
 from . import connection_pool, ssh_manager
 
 
@@ -358,6 +362,26 @@ def restore_quarantined_user_data(original, quarantined):
     quarantined.replace(original)
 
 
+def erase_quarantined_secrets(quarantined):
+    """Remove a deleted account's SSH keys and saved passwords. The rest of its
+    files stays for the operator; these would open the account's machines."""
+    if quarantined is None:
+        return
+    try:
+        if (quarantined / 'keys').exists():
+            shutil.rmtree(quarantined / 'keys')
+        profiles_file = quarantined / 'profiles.json'
+        if profiles_file.exists():
+            data = json.loads(profiles_file.read_text(encoding='utf-8'))
+            for profile in data['profiles']:
+                for stored in SECRET_FIELDS.values():
+                    profile.pop(stored, None)
+            atomic_write_json(profiles_file, data)
+    except Exception as exc:
+        log_error("Could not erase a deleted account's keys and passwords",
+                  path=str(quarantined), error=str(exc))
+
+
 def delete_user_account(user, socketio_instance=None):
     """Revoke a user and delete their row without exposing retained files."""
     user_id = int(user.id)
@@ -397,6 +421,7 @@ def delete_user_account(user, socketio_instance=None):
             )
         raise
 
+    erase_quarantined_secrets(quarantined)
     from .key_encryption import clear_derived_key_cache
     clear_derived_key_cache()
 

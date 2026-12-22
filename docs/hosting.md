@@ -71,7 +71,8 @@ The persistent data directory contains:
 - Quarantined files from deleted accounts under
   `DATA_DIR/deleted_users/user_<id>_<uuid>`. Deleting an account revokes its
   live access and moves its active `users/user_<id>` directory atomically out
-  of the active namespace; it does not securely erase the retained files.
+  of the active namespace. Its SSH keys and saved passwords are then deleted;
+  the other files are retained, and nothing is securely erased.
 - Persistent `known_hosts` fingerprints.
 - Application and audit logs. Depending on the event, audit entries include
   usernames, source IPs, user agents, target hosts, filenames, sizes, and
@@ -152,7 +153,8 @@ private, and reserved targets after DNS resolution.
   metadata, encrypted private keys, and the Docker-generated `SECRET_KEY`.
 - Define a retention and secure-disposal policy for `DATA_DIR/deleted_users`.
   Account deletion quarantines those files to prevent numeric user-id reuse
-  from exposing them, but does not wipe them automatically.
+  from exposing them and deletes the SSH keys and saved passwords among them,
+  but does not wipe the rest automatically.
 - Configure log rotation and a retention policy. The application writes log
   files but does not rotate them itself.
 - Keep the service single-worker while SSH state remains in memory. Running

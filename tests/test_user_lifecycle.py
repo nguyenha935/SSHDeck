@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -658,6 +659,11 @@ class TestSafeUserDeletion:
                 'must-not-be-inherited',
                 encoding='utf-8',
             )
+            (target_data_dir / 'keys').mkdir(exist_ok=True)
+            (target_data_dir / 'keys' / 'a-key').write_text('encrypted', encoding='utf-8')
+            (target_data_dir / 'profiles.json').write_text(json.dumps({'profiles': [
+                {'id': 'p', 'host': 'h', 'password_enc': 'x', 'jump_password_enc': 'y'}]}),
+                encoding='utf-8')
             assert admin.is_admin
 
         _login(client, 'deleteadmin')
@@ -679,6 +685,10 @@ class TestSafeUserDeletion:
             assert (quarantined[0] / 'private-marker.txt').read_text(
                 encoding='utf-8'
             ) == 'must-not-be-inherited'
+            # What would still open the account's machines does not stay.
+            assert not (quarantined[0] / 'keys').exists()
+            assert json.loads((quarantined[0] / 'profiles.json').read_text(
+                encoding='utf-8')) == {'profiles': [{'id': 'p', 'host': 'h'}]}
 
             replacement, error = register_user('replacement', 'password123')
             assert error is None
@@ -698,6 +708,8 @@ class TestSafeUserDeletion:
             target_data_dir = target.get_data_dir()
             marker = target_data_dir / 'restore-marker.txt'
             marker.write_text('restore-me', encoding='utf-8')
+            (target_data_dir / 'keys').mkdir(exist_ok=True)
+            (target_data_dir / 'keys' / 'a-key').write_text('encrypted', encoding='utf-8')
             db.session.commit()
 
             monkeypatch.setattr(
@@ -717,6 +729,7 @@ class TestSafeUserDeletion:
             assert db.session.get(User, target_id) is not None
             assert db.session.get(User, target_id).is_locked is True
             assert marker.read_text(encoding='utf-8') == 'restore-me'
+            assert (target_data_dir / 'keys' / 'a-key').exists()
 
 
     def test_logout_browser_session_unmarks_authenticated_eio_sid(self, app):
