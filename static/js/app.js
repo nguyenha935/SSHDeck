@@ -44,11 +44,26 @@
         }
     });
 
-    window.showNotification = function(message, type = 'info', duration) {
+    // `action` ({ label, run }) adds one button that closes the notice and runs
+    // inside its click or tap. Returns the notice.
+    window.showNotification = function(message, type = 'info', duration, action) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');
         notification.className = `notification notification-${type}`;
         notification.textContent = message;
+        if (action) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'notification-action btn btn-primary btn-sm';
+            button.textContent = action.label;
+            // Focus stays in the terminal, or in a phone's composer.
+            button.addEventListener('mousedown', event => event.preventDefault());
+            button.addEventListener('click', () => {
+                notification.remove();
+                action.run();
+            });
+            notification.append(button);
+        }
         container.appendChild(notification);
 
         const timeout = duration || (type === 'success' || type === 'info' ? 2000 : 3000);
@@ -56,6 +71,7 @@
             notification.classList.add('fade-out');
             setTimeout(() => notification.remove(), 300);
         }, timeout);
+        return notification;
     };
 
     /*
@@ -685,6 +701,7 @@
             document.getElementById('fileEditor')?.classList.add('hidden');
             this.modal?.classList.remove('editing');
             this.hideEditButton();
+            this._previewFullContent = null;
             this.showPreviewActions();
 
             const fileType = this.getFileType(filename);
@@ -856,6 +873,7 @@
             // single trailing newline so the file's terminator isn't rendered
             // (and numbered) as a spurious empty last line.
             this._previewFullContent = content;
+            this.showPreviewActions();
             const display = content.replace(/\n$/, '');
             codeEl.textContent = display;
 
@@ -876,15 +894,9 @@
         },
 
         copyToClipboard() {
-            const codeEl = document.getElementById('previewCode');
-            if (!codeEl) return;
-
-            const text = this._previewFullContent != null ? this._previewFullContent : codeEl.textContent;
-            navigator.clipboard.writeText(text).then(() => {
-                showNotification('Copied to clipboard', 'success');
-            }).catch(() => {
-                showNotification('Failed to copy', 'error');
-            });
+            if (this._previewFullContent !== null) {
+                TerminalManager.reportCopyResult(this._previewFullContent);
+            }
         },
 
         downloadFile() {
@@ -906,9 +918,13 @@
         },
 
         showPreviewActions() {
-            ['previewCopyBtn', 'previewDownloadBtn', 'previewRefreshBtn'].forEach(id => {
+            ['previewDownloadBtn', 'previewRefreshBtn'].forEach(id => {
                 document.getElementById(id)?.classList.remove('hidden');
             });
+            // Copy is for the text on screen: an image, a binary file, an
+            // error or a file still loading has none.
+            document.getElementById('previewCopyBtn')?.classList.toggle(
+                'hidden', this._previewFullContent === null);
         },
 
         hidePreviewActions() {
@@ -1558,8 +1574,10 @@
         // failed, so nothing is reported.
         const superseded = data.code === 'already_live' || data.code === 'in_flight';
         const cancelled = cancelledConnects.delete(data.client_request_id);
-        if (data.code === 'input_too_large') {
-            showNotification(window.i18n ? i18n.t('terminal.inputTooLarge') : data.error, 'error');
+        const inputError = { input_too_large: 'terminal.inputTooLarge',
+            input_stalled: 'terminal.inputStalled' }[data.code];
+        if (inputError) {
+            showNotification(window.i18n ? i18n.t(inputError) : data.error, 'error');
         } else if (!superseded && !cancelled) {
             showConnectError('SSH Error', data);
         }
@@ -1720,6 +1738,7 @@
      */
     window.emitTerminalInput = (sessionId, data) => {
         if (!window.socket || !sessionId) return false;
+        TerminalManager.usedElsewhere.delete(sessionId);
         const payload = { session_id: sessionId, data };
         /*
          * A mouse tracking report is NOT a deliberate write, so it never
@@ -1747,6 +1766,10 @@
         }
         return true;
     };
+
+    socket.on('session_used_elsewhere', (data) => {
+        TerminalManager.usedElsewhere.add(data.session_id);
+    });
 
     socket.on('ssh_disconnected', (data) => {
         const session = SessionManager.sessions[data.session_id];

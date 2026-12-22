@@ -2261,9 +2261,7 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
 
     if startup_commands and not reconnect_tmux_name:
         terminal_input = to_terminal_input(startup_commands).rstrip('\r') + '\r'
-        delivered, _delivery_error = send_ssh_input(
-            session_id, terminal_input, require_complete=True
-        )
+        delivered, _delivery_error = send_ssh_input(session_id, terminal_input)
         if not delivered:
             close_session(session_id, kill_tmux=use_tmux)
             return None, "Connection failed"
@@ -2934,6 +2932,11 @@ def ensure_tmux_window_options(session_id):
     session-scoped, never `-g`: the tmux server is shared with whatever else the
     user runs on that host.
 
+    `set-clipboard on` is a SERVER option, so it is set only on SSHDeck's own
+    server (`-L sshdeck`), never on the host's. Under the default, `external`,
+    tmux drops the OSC 52 a program sends, and a copy made inside Claude Code
+    or vim never reaches the browser.
+
     Reported, never raised: a session that will not take an option still works.
     A session that is not a tmux session issues NO command at all: there is no
     tmux to configure, and reporting that as a failure would log a warning on
@@ -2943,11 +2946,11 @@ def ensure_tmux_window_options(session_id):
     if not session or not session.get('use_tmux'):
         return True, None
 
-    # Tmux option refusals (exit_status != 0) fail independently so all four
-    # are still attempted when the SSH transport is alive. An SSH transport /
+    # Tmux option refusals (exit_status != 0) fail independently so every one
+    # is still attempted when the SSH transport is alive. An SSH transport /
     # exec-channel failure (_TmuxTransportError) aborts immediately after 1x so
-    # a half-open dead transport does not cascade across 4 timeouts.
-    steps = (
+    # a half-open dead transport does not cascade across the timeouts.
+    steps = [
         lambda: _run_tmux_control_command(
             session_id, 'set-option',
             ['-w', 'window-size', 'smallest'],
@@ -2959,7 +2962,12 @@ def ensure_tmux_window_options(session_id):
             exact_target=True),
         lambda: set_tmux_mouse_mode(session_id, True),
         lambda: set_tmux_mode_keys(session_id, 'emacs'),
-    )
+    ]
+    with sessions_lock:
+        own_server = (sessions.get(session_id) or {}).get('tmux_bin') == SSHDECK_TMUX
+    if own_server:
+        steps.append(lambda: _run_tmux_control_command(
+            session_id, 'set-option', ['-s', 'set-clipboard', 'on']))
     errors = []
     for step in steps:
         ok, error = step()
@@ -3889,6 +3897,7 @@ def report_transport_death(session_id, transport_generation, transport,
 # its turn. Per SOCKET, not per session: one device types in order, and a
 # socket can only ever delay itself.
 INPUT_TURN_TIMEOUT_S = 2.0
+INPUT_STALLED = "The host stopped accepting input; the rest of it was not sent"
 _input_turns = {}
 _input_turns_lock = Lock()
 
@@ -3930,13 +3939,49 @@ def end_input_turn(socket_sid, ticket):
         state['cond'].notify_all()
 
 
+def note_input_device(session_id, socket_sid):
+    """Record the socket this session was last used from; True if it changed."""
+    with sessions_lock:
+        session = sessions.get(session_id)
+        if session is None or session.get('input_sid') == socket_sid:
+            return False
+        session['input_sid'] = socket_sid
+        return True
+
+
 def forget_input_turns(socket_sid):
     """The socket is gone; drop its counters."""
     with _input_turns_lock:
         _input_turns.pop(socket_sid, None)
 
 
-def send_ssh_input(session_id, data, require_complete=False, socket_sid=None):
+def _send_all(channel, data):
+    """Write all of `data` to a channel; returns (ok, error).
+
+    One Channel.send takes at most one SSH packet (32 KB) and returns how many
+    bytes it took, and it counts characters when handed a str, so the text is
+    encoded first and sent until none is left. The channel times out after
+    0.1 s so that its reader can poll; for a writer that only means the host's
+    window is full. A host that takes nothing for INPUT_TURN_TIMEOUT_S, when
+    the next keystroke stops waiting for this one, is reported.
+    """
+    remaining = data.encode('utf-8') if isinstance(data, str) else data
+    deadline = time.monotonic() + INPUT_TURN_TIMEOUT_S
+    while remaining:
+        try:
+            sent = channel.send(remaining)
+        except socket.timeout:
+            if time.monotonic() >= deadline:
+                return False, INPUT_STALLED
+            continue
+        if not isinstance(sent, int) or sent <= 0:
+            return False, "Failed to send SSH input"
+        remaining = remaining[sent:]
+        deadline = time.monotonic() + INPUT_TURN_TIMEOUT_S
+    return True, None
+
+
+def send_ssh_input(session_id, data, socket_sid=None):
     """Send user input to the session, from the socket that typed it.
 
     Routing, in order, for a TMUX session:
@@ -3993,15 +4038,9 @@ def send_ssh_input(session_id, data, require_complete=False, socket_sid=None):
                     sessions[session_id]['last_interaction'] = now
             return True, None
 
-        if require_complete:
-            remaining = data.encode('utf-8') if isinstance(data, str) else data
-            while remaining:
-                sent = channel.send(remaining)
-                if not isinstance(sent, int) or sent <= 0:
-                    return False, "Failed to send SSH input"
-                remaining = remaining[sent:]
-        else:
-            channel.send(data)
+        ok, error = _send_all(channel, data)
+        if not ok:
+            return False, error
 
         with sessions_lock:
             if session_id in sessions:
@@ -4331,8 +4370,9 @@ def set_tmux_mouse_mode(session_id, enabled):
                      forwards wheel/drag/touch to tmux, which scrolls its own
                      history and drives copy-mode — the same behaviour as any
                      tmux+mouse setup. This is the default SSHDeck initializes.
-                     Shift+drag still forces a local browser selection in xterm
-                     (so Ctrl+C can copy via xterm's native copy handler).
+                     Shift+drag (Option+drag on a Mac) still forces a local
+                     browser selection in xterm, so Ctrl+C can copy via
+                     xterm's native copy handler.
     enabled=False -> mouse off: the browser keeps the pointer for local text
                      selection.
 
@@ -4625,14 +4665,14 @@ def _send_escape_to_session_clients(session_id):
         # client key handling to deliver Escape to. Not a failure -- and the
         # caller's idempotent `copy-mode -q` still clears the pane mode.
         return True, None
-    first_error = None
     for tty in ttys:
-        ok, error = _run_tmux_control_command(
+        # A refused key is not a failure of the exit: tmux before 3.4 has no
+        # `-K`, a client can be gone since the listing, and the caller's
+        # `copy-mode -q` takes the pane out of its mode either way.
+        _ok, error = _run_tmux_control_command(
             session_id, 'send-keys', ['-K', 'Escape'], target_override=tty)
-        if not ok and first_error is None:
-            first_error = error
-    if first_error is not None:
-        return False, first_error
+        if isinstance(error, _TmuxTransportError):
+            return False, error
 
     with sessions_lock:
         if session_id in sessions:
@@ -5441,6 +5481,9 @@ def build_replay_chunks(session_id, max_bytes=None, max_lines=None,
     # Only the gap buffer can contain one -- the history stream is stripped of
     # every escape by _normalise_history_text.
     output = _re.sub(r'\x1b\[[?>]?[0-9;]*c', '', output)
+    # An OSC 52 in the buffer is a copy the page already made when it was live;
+    # replayed, it would overwrite what the user has copied since.
+    output = _re.sub(r'\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)', '', output)
     # Age order, oldest first: scrollback, then the gap buffer (non-tmux only).
     output = history + output
     original_len = len(output)
@@ -5502,26 +5545,6 @@ def build_replay_chunks(session_id, max_bytes=None, max_lines=None,
     }
     return chunks, meta
 
-
-def get_output_buffer(session_id):
-    """Get buffered output for a session (gap-filler replay on reconnect).
-
-    The byte join and the Device-Attributes filter run OUTSIDE sessions_lock:
-    the lock guards the record map, and holding it across a ~512KB regex
-    serializes every other session operation while one restore replays. The
-    list copy taken under the lock is what gets processed.
-    """
-    import re as _re
-    with sessions_lock:
-        if session_id not in sessions:
-            return ''
-        buf = list(sessions[session_id].get('output_buffer') or [])
-    if not buf:
-        return ''
-    output = ''.join(buf)
-    # Filter Device Attributes responses (ESC[c sequences only)
-    output = _re.sub(r'\x1b\[[?>]?[0-9;]*c', '', output)
-    return output
 
 def cleanup_idle_sessions():
     """Clean up sessions that have been idle too long."""

@@ -108,6 +108,19 @@ def test_small_buffer_is_replayed_whole_and_in_order():
     assert meta['total_chunks'] == len(chunks) == 1
 
 
+@pytest.mark.parametrize('end', ['\x07', '\x1b\\'], ids=['BEL', 'ST'])
+def test_a_copy_is_not_made_again_by_a_replay(end):
+    """An OSC 52 in the gap buffer already reached the clipboard when it was live.
+
+    Replayed after a reload it put the old text over whatever the user had
+    copied since. Every other OSC (here a title) is part of the screen.
+    """
+    _seed_buffer('osc52-1', ['before\r\n\x1b]52;c;T0xE', 'IENPUFk=' + end
+                             + 'after\x1b]0;title' + end + '\r\n'])
+    chunks, _meta = ssh_manager.build_replay_chunks('osc52-1')
+    assert ''.join(chunks) == f'before\r\nafter\x1b]0;title{end}\r\n'
+
+
 def test_chunks_are_bounded_by_the_chunk_budget():
     _seed_buffer('chunked-1', ['x' * 100000])
     chunks, meta = ssh_manager.build_replay_chunks(

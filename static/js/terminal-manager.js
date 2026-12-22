@@ -77,13 +77,27 @@ const TerminalManager = {
     },
 
     shouldProcessClipboardKeyEvent(event, terminal, isMac) {
-        if (event.type !== 'keydown' || event.altKey || event.shiftKey) {
+        if (event.type !== 'keydown' || event.altKey) {
             return true;
         }
 
         const key = (event.key || '').toLowerCase();
         if (key !== 'c' && key !== 'v') {
             return true;
+        }
+
+        if (event.shiftKey) {
+            // Ctrl+Shift+C is a terminal's copy key, and in a browser it opens
+            // the developer tools: the copy is run here. Ctrl+Shift+V needs
+            // nothing, the browser pastes on it.
+            if (isMac || key !== 'c' || !event.ctrlKey || event.metaKey) {
+                return true;
+            }
+            event.preventDefault();
+            if (terminal.hasSelection()) {
+                document.execCommand('copy');
+            }
+            return false;
         }
 
         if (isMac) {
@@ -94,7 +108,15 @@ const TerminalManager = {
             return true;
         }
 
-        return key === 'c' ? !terminal.hasSelection() : false;
+        if (key === 'v') {
+            return false;
+        }
+        // The copy ends the selection (setupLocalPointer), so the repeats of a
+        // key held a moment too long must not become an interrupt.
+        const copying = terminal.hasSelection()
+            || (event.repeat && terminal.__sshdeckCopyKeyHeld === true);
+        terminal.__sshdeckCopyKeyHeld = copying;
+        return !copying;
     },
 
     buildTheme() {
@@ -309,6 +331,9 @@ const TerminalManager = {
             scrollOnOutput: true,
             scrollOnUserInput: true,
             tabStopWidth: 4,
+            // On a Mac, Option+drag selects while a program has the mouse, as
+            // Shift+drag does elsewhere; without this nothing does.
+            macOptionClickForcesSelection: true,
             allowProposedApi: true
         });
 
@@ -358,15 +383,9 @@ const TerminalManager = {
             this.shouldProcessClipboardKeyEvent(event, terminal, isMac)
         ));
 
-        // OSC 52 clipboard: when tmux runs a mouse-drag copy (copy-pipe-and-cancel
-        // with set-clipboard on) or an app copies to clipboard, it emits
-        // \x1b]52;c;<base64>\x07. xterm 5.3.0 has no built-in OSC 52 handler, so
-        // register one to write the decoded text to the system clipboard — this is
-        // the single missing piece that makes desktop mouse-drag copy work like a
-        // Real terminal, with no Shift/button/mode toggle. Registered before open
-        // so it is live for the first byte. Note: the PUBLIC API is
-        // terminal.parser.registerOscHandler — terminal.registerOscHandler does not
-        // exist and throws. Writes silently (no toast); the mobile long-press path
+        // OSC 52: tmux's own drag copy, and a program that copies, send
+        // \x1b]52;c;<base64>\x07, and xterm has no handler for it. Registered
+        // before open(), so it is live for the first byte.
         if (terminal.parser && typeof terminal.parser.registerOscHandler === 'function') {
             terminal.parser.registerOscHandler(52, (data) => {
                 // data is "<clipboard>;<base64>" e.g. "c;SGVsbG8="; take the part
@@ -380,9 +399,7 @@ const TerminalManager = {
                     const bytes = new Uint8Array(bin.length);
                     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                     const text = new TextDecoder('utf-8').decode(bytes);
-                    if (text && navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(text).catch(() => {});
-                    }
+                    if (text) this.copyFromHost(sessionId, text);
                 } catch (e) {
                     // Malformed payload: swallow so a bad OSC 52 never breaks the parser.
                 }
@@ -1721,6 +1738,8 @@ const TerminalManager = {
 
         this.setupComposerInputOwnership(terminal);
         this.setupTerminalLinks(container, terminal);
+        this.setupLocalPointer(container, terminal);
+        this.setupScrolledPaste(container, terminal, sessionId);
 
         // Safari + a Vietnamese IME: deliver the composed text ourselves when
         // the engine's own composition path delivers nothing. See
@@ -1836,26 +1855,114 @@ const TerminalManager = {
         SessionManager.focusActivePane();
     },
 
-    // Toast the real clipboard outcome. navigator.clipboard.writeText rejects on
-    // iOS when the write is not tied to a user gesture (or permission is denied),
-    // so an unconditional "copied" toast was reporting success for an empty
-    // clipboard.
-    reportCopyResult(text) {
-        const notify = (key, fallback, type) => {
-            const msg = (window.i18n ? window.i18n.t(key) : fallback);
-            if (window.showNotification) {
-                window.showNotification(msg, type);
-            }
+    /*
+     * The one way text reaches the clipboard; resolves to whether it did.
+     *
+     * navigator.clipboard exists only on a secure origin -- not on
+     * http://<server>:5000 -- and refuses a page without focus, and in Safari
+     * any call outside a gesture. The copy command needs no secure origin,
+     * only a gesture, so it is the second try.
+     */
+    async writeClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (e) {
+            return this.runCopyCommand(text);
+        }
+    },
+
+    runCopyCommand(text) {
+        let taken = false;
+        const put = (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            event.clipboardData.setData('text/plain', text);
+            taken = true;
         };
-        if (!navigator.clipboard || !navigator.clipboard.writeText) {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
+        // Safari runs the command with nothing selected only when a page
+        // claims `beforecopy`. Selecting something instead would take the
+        // caret from a field being typed in.
+        const claim = event => event.preventDefault();
+        document.addEventListener('beforecopy', claim, true);
+        document.addEventListener('copy', put, true);
+        document.execCommand('copy');
+        document.removeEventListener('beforecopy', claim, true);
+        document.removeEventListener('copy', put, true);
+        return taken;
+    },
+
+    // For a copy the user asked for, in its click or touch: says what happened.
+    async reportCopyResult(text) {
+        const copied = await this.writeClipboard(text);
+        const key = copied ? 'clipboard.copied' : 'clipboard.copyFailed';
+        const fallback = copied ? 'Copied' : 'Copy failed';
+        window.showNotification?.(window.i18n ? window.i18n.t(key) : fallback,
+            copied ? 'success' : 'error');
+    },
+
+    // Sessions another device has used since this page last did
+    // (`session_used_elsewhere`; emitTerminalInput takes one back).
+    usedElsewhere: new Set(),
+
+    /*
+     * For text that arrives by itself, from a program or tmux (OSC 52). Every
+     * page showing the session receives it, and it belongs on the clipboard of
+     * the device in use only. Silent when the browser takes it. When it does
+     * not -- Safari never does outside a gesture -- a notice holds the text
+     * and its button is the gesture; a newer copy replaces it.
+     */
+    async copyFromHost(sessionId, text) {
+        if (this.usedElsewhere.has(sessionId) || await this.writeClipboard(text)) {
             return;
         }
-        navigator.clipboard.writeText(text).then(() => {
-            notify('clipboard.copied', 'Đã copy', 'success');
-        }).catch(() => {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
-        });
+        const t = (key, fallback) => (window.i18n ? window.i18n.t(key) : fallback);
+        this.copyNotice?.remove();
+        this.copyNotice = window.showNotification?.(
+            t('clipboard.pressCopy', 'The browser held back a copy from the terminal. Press Copy to finish it.'),
+            'info', 10000, {
+                label: t('terminal.linkCopy', 'Copy'),
+                run: () => this.reportCopyResult(text),
+            });
+    },
+
+    /*
+     * What stays with the user while a program or tmux has the mouse.
+     *
+     * The right button is always the browser's menu (OWNER RULING): given it,
+     * tmux opened a menu of its own under the browser's, and that menu ate the
+     * text pasted next, letter by letter as commands -- `X` killed the session.
+     * xterm keeps a press that carries the select-locally key (Shift; Option on
+     * a Mac) and still prepares the browser menu's Copy and Paste for it, so a
+     * right press is given both. On a Mac a Ctrl+click is the right click.
+     *
+     * A selection survives the pointer moving away from it: xterm drops it with
+     * every report it sends, and a program that tracks motion gets one for
+     * every move. A move with a button down is the drag that makes it. It ends
+     * with the copy, except on a Mac: left there, it would turn every later
+     * Ctrl+C into another copy, and nothing could be interrupted.
+     */
+    setupLocalPointer(container, terminal) {
+        const isMac = this.isMacPlatform();
+        container.addEventListener('mousedown', (event) => {
+            if (event.button === 2) {
+                Object.defineProperty(event, 'shiftKey', { value: true });
+                Object.defineProperty(event, 'altKey', { value: true });
+            } else if (isMac && event.button === 0 && event.ctrlKey) {
+                event.stopPropagation();
+            }
+        }, true);
+        container.addEventListener('mousemove', (event) => {
+            if (event.buttons === 2 || (event.buttons === 0 && terminal.hasSelection()
+                    && terminal.modes.mouseTrackingMode !== 'none')) {
+                event.stopPropagation();
+                // xterm no longer says when the pointer leaves a link.
+                terminal.__sshdeckHoveredLink = null;
+            }
+        }, true);
+        if (!isMac) {
+            container.addEventListener('copy', () => terminal.clearSelection());
+        }
     },
 
     /*
@@ -1873,7 +1980,7 @@ const TerminalManager = {
      *  - an OSC 8 hyperlink, through xterm's linkHandler, whose default is a
      *    native confirm(). tmux drops OSC 8 unless the server's
      *    terminal-features has `hyperlinks`, and SSHDeck sets no server
-     *    option, only per-session ones, so these come from sessions without
+     *    option on a host's own tmux, so these come from sessions without
      *    tmux and from SSHDeck's own tmux. The menu shows the real URI, which
      *    the text of an OSC 8 link need not be.
      *
@@ -4343,6 +4450,36 @@ const TerminalManager = {
          * caught on either transport.
          */
         return this.isSessionScrolled(sessionId) && !this.appOwnsMouse(sessionId);
+    },
+
+    /*
+     * Whether the program takes a paste as a paste, asked before one of several
+     * lines: sent bare, each line but the last would run. While the pane is
+     * scrolled back an old tmux says no for every program (measured: 3.3a, not
+     * 3.7c or 3.8), so the pane leaves its scroll mode first and tmux has two
+     * seconds to put the program's own answer back.
+     */
+    async takesPastes(sessionId, terminal) {
+        if (!terminal.modes.bracketedPasteMode && this.writeNeedsScrollExit(sessionId)) {
+            window.emitTerminalInput?.(sessionId, '');
+            for (let i = 0; i < 40 && !terminal.modes.bracketedPasteMode; i += 1) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        }
+        return terminal.modes.bracketedPasteMode;
+    },
+
+    setupScrolledPaste(container, terminal, sessionId) {
+        container.addEventListener('paste', (event) => {
+            const text = event.clipboardData?.getData('text/plain');
+            if (!text?.includes('\n') || terminal.modes.bracketedPasteMode
+                    || !this.writeNeedsScrollExit(sessionId)) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            this.takesPastes(sessionId, terminal).then(() => terminal.paste(text));
+        }, true);
     },
 
     /*
