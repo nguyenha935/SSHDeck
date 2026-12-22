@@ -408,6 +408,8 @@ window.__i18n.fr = {
         'admin.set.ssh_connect_ratelimitHint': 'Tentatives de connexion par utilisateur.',
         'admin.set.login_ratelimit': 'Tentatives de connexion',
         'admin.set.login_ratelimitHint': 'Tentatives de connexion depuis une adresse.',
+        'admin.set.login_name_ratelimit': 'Tentatives de connexion par nom',
+        'admin.set.login_name_ratelimitHint': 'Tentatives de connexion pour un nom d’utilisateur, toutes adresses confondues.',
         'admin.usernameRule': '3 à 32 lettres, chiffres ou _.',
         'admin.selfNote': 'Votre propre ligne n’a pas d’actions : personne ne se rétrograde, ne se verrouille ni ne se supprime, et le serveur le refuse aussi.',
         'admin.levelInfo': 'Info',

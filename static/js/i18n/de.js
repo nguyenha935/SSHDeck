@@ -396,6 +396,8 @@ window.__i18n.de = {
         'admin.set.ssh_connect_ratelimitHint': 'Verbindungsversuche eines Benutzers.',
         'admin.set.login_ratelimit': 'Anmeldeversuche',
         'admin.set.login_ratelimitHint': 'Anmeldeversuche von einer Adresse.',
+        'admin.set.login_name_ratelimit': 'Anmeldeversuche pro Name',
+        'admin.set.login_name_ratelimitHint': 'Anmeldeversuche für einen Benutzernamen, von allen Adressen zusammen.',
         'admin.usernameRule': '3 bis 32 Buchstaben, Ziffern oder _.',
         'admin.selfNote': 'Ihre eigene Zeile hat keine Aktionen: Niemand entzieht sich selbst Rechte, sperrt oder löscht sich selbst, und der Server verweigert es ebenfalls.',
         'admin.levelInfo': 'Info',

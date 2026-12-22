@@ -278,6 +278,8 @@ window.__i18n.en = {
         'admin.set.ssh_connect_ratelimitHint': 'Connection attempts one user may make.',
         'admin.set.login_ratelimit': 'Login attempts',
         'admin.set.login_ratelimitHint': 'Login attempts from one address.',
+        'admin.set.login_name_ratelimit': 'Login attempts per name',
+        'admin.set.login_name_ratelimitHint': 'Login attempts for one user name, from all addresses together.',
         'admin.usernameRule': '3 to 32 letters, digits or _.',
         'admin.selfNote': 'Your own row has no actions: nobody demotes, locks or deletes themselves, and the server refuses it too.',
         'admin.levelInfo': 'Info',

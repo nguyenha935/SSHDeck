@@ -177,6 +177,8 @@ RATELIMIT_ENABLED = os.environ.get('RATELIMIT_ENABLED', 'True') == 'True'
 # in-memory fallback and retries Redis periodically.
 RATELIMIT_STORAGE_URL = os.environ.get('RATELIMIT_STORAGE_URL', 'memory://')
 RATELIMIT_LOGIN_LIMIT = os.environ.get('RATELIMIT_LOGIN_LIMIT', '5 per minute')
+# Password logins for one account name, from every address together.
+RATELIMIT_LOGIN_NAME_LIMIT = os.environ.get('RATELIMIT_LOGIN_NAME_LIMIT', '20 per hour')
 RATELIMIT_DEFAULT = os.environ.get('RATELIMIT_DEFAULT', '200 per hour')
 # Per-user limit on SSH connection attempts via WebSocket (ssh_connect /
 # quick_connect). Prevents an authenticated user from abusing the server as an

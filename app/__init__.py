@@ -12,7 +12,8 @@ import secrets
 from datetime import timezone
 from .models import db, User
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
-                   check_rate_limit, password_exceeds_bcrypt_limit,
+                   check_login_name_limit, check_rate_limit, check_socket_rate_limit,
+                   password_exceeds_bcrypt_limit, username_is_reserved,
                    BROWSER_ID_COOKIE, BROWSER_ID_MAX_AGE, is_valid_browser_id)
 from urllib.parse import parse_qs
 from .audit_logger import (log_rate_limit_exceeded, log_info, log_warning, log_error,
@@ -521,6 +522,12 @@ def create_app():
             return None
         return target
 
+    def loggable_name(username):
+        """The name a refused sign-in may leave in the log. One that is no
+        account's is often a password typed into the wrong field."""
+        known = User.query.filter_by(username=username).first()
+        return known.username if known else '(unknown)'
+
     @app.route('/login', methods=['GET', 'POST'])
     def login():
         if current_user.is_authenticated:
@@ -538,6 +545,11 @@ def create_app():
 
             username = request.form.get('username')
             password = request.form.get('password')
+            if check_login_name_limit(username):
+                log_rate_limit_exceeded('login_name', client_ip,
+                                        user=loggable_name(username))
+                flash('Too many login attempts. Please try again later.', 'error')
+                return render_template('login.html', lang=reader_language(), theme=reader_theme())
             user, error = authenticate_user(username, password)
             if user:
                 session.clear()
@@ -547,7 +559,8 @@ def create_app():
                 log_login_attempt(username, True, client_ip, request.user_agent.string)
                 return redirect(safe_next() or url_for('index'))
             else:
-                log_login_attempt(username, False, client_ip, request.user_agent.string)
+                log_login_attempt(loggable_name(username), False, client_ip,
+                                  request.user_agent.string)
                 flash(error, 'error')
         return render_template('login.html', lang=reader_language(), theme=reader_theme())
 
@@ -576,7 +589,10 @@ def create_app():
             if password != confirm_password:
                 flash('Passwords do not match', 'error')
             else:
-                user, error = register_user(username, password)
+                if username_is_reserved(username):
+                    user, error = None, 'Username already exists'
+                else:
+                    user, error = register_user(username, password)
                 if user:
                     session.clear()
                     login_user(user)
@@ -585,7 +601,7 @@ def create_app():
                     flash('Account created successfully!', 'success')
                     return redirect(url_for('index'))
                 else:
-                    log_registration(username, False, client_ip)
+                    log_registration(loggable_name(username), False, client_ip)
                     flash(error, 'error')
         return render_template('register.html', lang=reader_language(), theme=reader_theme())
 
@@ -644,8 +660,9 @@ def create_app():
         reason code; the page words it in the reader's language.
         """
         client_ip = get_client_ip()
-        if config.RATELIMIT_ENABLED and check_rate_limit(
-                client_ip, 'change_password', config.RATELIMIT_LOGIN_LIMIT):
+        if (check_rate_limit(client_ip, 'change_password', config.RATELIMIT_LOGIN_LIMIT)
+                or check_socket_rate_limit(current_user.id, 'change_password_user',
+                                           config.RATELIMIT_LOGIN_LIMIT)):
             log_rate_limit_exceeded('change_password', client_ip, user=current_user.username)
             return jsonify({'error': 'rate_limited'}), 429
 

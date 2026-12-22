@@ -56,12 +56,23 @@ def parse_rate_limit(limit_str, default_limit=5, default_window=60):
     except (ValueError, IndexError):
         return default_limit, default_window
 
+def _rate_limit_network(address):
+    """The address as the limiter counts it: one home or phone holds a whole
+    IPv6 /64 and can use a new address from it for every request."""
+    try:
+        parsed = ipaddress.ip_address(address)
+    except ValueError:
+        return address
+    if parsed.version == 4 or parsed.ipv4_mapped:
+        return address
+    return ipaddress.IPv6Network((int(parsed), 64), strict=False)
+
 def check_rate_limit(ip_address, endpoint, limit_str):
     """Return True if request should be blocked."""
     if not getattr(config, 'RATELIMIT_ENABLED', True):
         return False
     limit, window = parse_rate_limit(limit_str)
-    key = f'{endpoint}:{ip_address}'
+    key = f'{endpoint}:{_rate_limit_network(ip_address)}'
     return not _get_rate_limiter().allow(key, limit, window)
 
 def check_socket_rate_limit(user_id, endpoint, limit_str):
@@ -76,6 +87,15 @@ def check_socket_rate_limit(user_id, endpoint, limit_str):
     limit, window = parse_rate_limit(limit_str)
     key = f'{endpoint}:{user_id}'
     return not _get_rate_limiter().allow(key, limit, window)
+
+def check_login_name_limit(username):
+    """Return True if password logins for this name should be blocked.
+
+    Counted per name whatever address they come from, and whether or not an
+    account has it, so the answer does not tell which names exist.
+    """
+    name = hashlib.sha256((username or '').encode('utf-8', 'replace')).hexdigest()
+    return check_socket_rate_limit(name, 'login_name', config.RATELIMIT_LOGIN_NAME_LIMIT)
 
 @login_manager.user_loader
 def load_user(token):
@@ -136,6 +156,14 @@ def register_user(username, password):
     db.session.commit()
     user.get_data_dir()
     return user, None
+
+def username_is_reserved(username):
+    """Whether rights are attached to this name in the server's settings, so
+    that only an administrator may create it. The first account of all is the
+    operator's own."""
+    return (username in config.ADMIN_USERS
+            or username in config.TAILSCALE_SSH_ALLOWED_SSHDECK_USERS
+            ) and User.query.count() > 0
 
 def authenticate_user(username, password):
     """

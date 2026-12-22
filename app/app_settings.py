@@ -37,6 +37,7 @@ SETTINGS = {
                         'min': 120, 'max': 7 * 24 * 3600, 'unit': 'seconds'},
     'ssh_connect_ratelimit': {'type': 'rate', 'config': 'RATELIMIT_SSH_CONNECT'},
     'login_ratelimit': {'type': 'rate', 'config': 'RATELIMIT_LOGIN_LIMIT'},
+    'login_name_ratelimit': {'type': 'rate', 'config': 'RATELIMIT_LOGIN_NAME_LIMIT'},
 }
 
 # What the process started with: captured once, before any override is

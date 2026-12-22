@@ -35,7 +35,7 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `REGISTRATION_ENABLED` | No | `True` | Initial self-registration state (can be toggled later in the Admin Panel) |
-| `ADMIN_USERS` | No | - | Comma-separated usernames granted admin on startup (e.g. `alice,bob`) |
+| `ADMIN_USERS` | No | - | Comma-separated usernames granted admin on startup (e.g. `alice,bob`). Once an account exists, only an administrator can create an account with one of these names, or one on the Tailscale list below |
 | `SESSION_TIMEOUT` | No | `1800` | Idle SSH session timeout in seconds (30 minutes) |
 | `BLOCK_INTERNAL_SSH` | No | `false` | Block SSH connections to internal/loopback addresses (`true` or `false`). Tailscale's `100.64.0.0/10` counts as internal, so password and key logins to tailnet machines stop; Tailscale SSH logins that pass their own allowlist keep working |
 | `TMUX_ENABLED` | No | `false` | Show and allow persistent tmux sessions. The provided Compose file sets this to `true` |
@@ -58,7 +58,8 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 | Variable | Required | Default | Description |
 |----------|----------|---------|-------------|
 | `RATELIMIT_ENABLED` | No | `True` | Enable rate limiting (`True` or `False`) |
-| `RATELIMIT_LOGIN_LIMIT` | No | `5 per minute` | Login rate limit (format: `N per {second\|minute\|hour}`) |
+| `RATELIMIT_LOGIN_LIMIT` | No | `5 per minute` | Login attempts from one address, an IPv6 /64 counting as one (format: `N per {second\|minute\|hour}`) |
+| `RATELIMIT_LOGIN_NAME_LIMIT` | No | `20 per hour` | Login attempts for one user name, from all addresses together. Once used up, a new password login for that name waits; browsers already signed in are not affected |
 | `SSH_CONNECT_RATELIMIT` | No | `60 per minute` | Per-user limit on SSH connection attempts (`ssh_connect` / `quick_connect`; format: `N per {second\|minute\|hour}`) |
 | `RATELIMIT_DEFAULT` | No | `200 per hour` | Default rate limit for endpoints (format: `N per {second\|minute\|hour}`) |
 | `RATELIMIT_STORAGE_URL` | No | `memory://` | Rate-limit storage (`memory://`, `redis://`, or `rediss://`). Redis preserves counters across app restarts while the Redis service remains available; it does not remove the single-worker requirement. |

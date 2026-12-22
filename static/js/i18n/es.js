@@ -408,6 +408,8 @@ window.__i18n.es = {
         'admin.set.ssh_connect_ratelimitHint': 'Intentos de conexión por usuario.',
         'admin.set.login_ratelimit': 'Intentos de inicio de sesión',
         'admin.set.login_ratelimitHint': 'Intentos de inicio de sesión desde una dirección.',
+        'admin.set.login_name_ratelimit': 'Intentos de inicio de sesión por nombre',
+        'admin.set.login_name_ratelimitHint': 'Intentos de inicio de sesión para un nombre de usuario, desde todas las direcciones juntas.',
         'admin.usernameRule': 'De 3 a 32 letras, dígitos o _.',
         'admin.selfNote': 'Tu propia fila no tiene acciones: nadie se quita derechos, se bloquea ni se elimina a sí mismo, y el servidor también lo rechaza.',
         'admin.levelInfo': 'Info',

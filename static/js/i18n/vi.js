@@ -272,6 +272,8 @@ window.__i18n.vi = {
         'admin.set.ssh_connect_ratelimitHint': 'Số lần thử kết nối một người dùng được thực hiện.',
         'admin.set.login_ratelimit': 'Lần đăng nhập',
         'admin.set.login_ratelimitHint': 'Số lần thử đăng nhập từ một địa chỉ.',
+        'admin.set.login_name_ratelimit': 'Lần đăng nhập theo tên',
+        'admin.set.login_name_ratelimitHint': 'Số lần thử đăng nhập vào một tên người dùng, tính gộp mọi địa chỉ.',
         'admin.usernameRule': 'Từ 3 đến 32 chữ cái, chữ số hoặc dấu _.',
         'admin.selfNote': 'Hàng của chính bạn không có thao tác: không ai tự hạ quyền, tự khóa hay tự xóa mình, và máy chủ cũng chặn việc đó.',
         'admin.levelInfo': 'Thông tin',

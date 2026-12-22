@@ -163,6 +163,7 @@ const SETTINGS = [
         min: 120, max: 604800, unit: 'seconds' },
     { key: 'ssh_connect_ratelimit', type: 'rate', value: '60 per minute', default: '10 per minute', overridden: true },
     { key: 'login_ratelimit', type: 'rate', value: '5 per minute', default: '5 per minute', overridden: false },
+    { key: 'login_name_ratelimit', type: 'rate', value: '20 per hour', default: '20 per hour', overridden: false },
 ];
 
 function answer(call) {
@@ -626,7 +627,7 @@ await withContext('§7', async (ctx) => {
         ['systemSwitches', 'systemLimits'].map(id =>
             [...document.getElementById(id).children].map(row => row.dataset.key))),
     [['registration_enabled', 'ratelimit_enabled'], ['max_sessions', 'max_sessions_per_user',
-        'max_views_per_session', 'session_timeout', 'ssh_connect_ratelimit', 'login_ratelimit']]);
+        'max_views_per_session', 'session_timeout', 'ssh_connect_ratelimit', 'login_ratelimit', 'login_name_ratelimit']]);
     check('§7 a switch sits at the right of its row, after its words', await page.evaluate(() =>
         [...document.querySelectorAll('#systemSwitches > .sv-row')].map(row => {
             const r = row.getBoundingClientRect();

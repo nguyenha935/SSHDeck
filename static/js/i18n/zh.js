@@ -396,6 +396,8 @@ window.__i18n.zh = {
         'admin.set.ssh_connect_ratelimitHint': '单个用户的连接尝试次数。',
         'admin.set.login_ratelimit': '登录尝试',
         'admin.set.login_ratelimitHint': '来自同一地址的登录尝试次数。',
+        'admin.set.login_name_ratelimit': '按用户名的登录尝试',
+        'admin.set.login_name_ratelimitHint': '所有地址对同一用户名的登录尝试次数合计。',
         'admin.usernameRule': '3 到 32 个字母、数字或 _。',
         'admin.selfNote': '你自己的行没有操作：任何人都不能给自己降级、锁定或删除自己，服务器也会拒绝。',
         'admin.levelInfo': '信息',
