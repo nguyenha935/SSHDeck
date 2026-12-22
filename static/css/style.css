@@ -3266,6 +3266,10 @@ body.broadcast-active .terminal-pane:has(.terminal-wrapper:not(.unassigned))::af
     color: var(--success-color, #4caf50);
 }
 
+.notepad-save-status.failed {
+    opacity: 1;
+}
+
 .notepad-meta {
     font-size: 11px;
     color: var(--text-muted);
@@ -7775,6 +7779,10 @@ body:has(.main-content) .command-rail {
    has no theme override. */
 .notepad-save-status.saved {
     color: var(--chrome-success);
+}
+
+.notepad-save-status.failed {
+    color: var(--chrome-danger);
 }
 
 .notepad-input::placeholder {

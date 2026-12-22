@@ -1270,6 +1270,7 @@
          * can no longer complete, so the double-trigger guards are dropped and
          * each candidate becomes resettable again at once.
          */
+        resendCutNotepadSave();
         SessionManager.abortPendingCandidateRetirements();
         SessionManager.abortInFlightCandidateResets();
         SessionManager.abortAutoRestore();
@@ -1821,7 +1822,7 @@
     // time -- so a burst never self-conflicts on a stale base_revision, and a
     // foreign frame arriving while the box is focused is deferred to blur so it
     // cannot yank the caret mid-type.
-    let notepadSaveInFlight = false;
+    let notepadInFlight = null;         // the save whose ACK has not come yet
     let notepadQueuedSave = null;
     let deferredNotepadFrame = null;
     // The bucket whose text is currently painted in the box. A frame for THIS
@@ -1905,6 +1906,10 @@
         }
     }
 
+    function notepadHasUnsaved() {
+        return !!(notepadPendingSaveTimer || notepadInFlight || notepadQueuedSave);
+    }
+
     /*
      * ADOPT a frame. The REVISION is taken eagerly and always, because it is a
      * scalar with no caret cost and a save typed next must base off the server's
@@ -1928,7 +1933,7 @@
             mode: data.mode || 'global', target_id: data.target_id || null,
         };
         const sameAsBox = sameNotepadBucket(frameBucket, notepadBoxBucket);
-        if ((focused || notepadPendingSaveTimer) && sameAsBox) {
+        if ((focused || notepadHasUnsaved()) && sameAsBox) {
             deferredNotepadFrame = data;
             return;
         }
@@ -3986,6 +3991,9 @@
                     saveStatus.className = 'notepad-save-status';
                     saveStatus.textContent = '';
                 }, 2000);
+            } else if (status === 'failed') {
+                saveStatus.textContent = st('notepad.saveFailed', 'Failed to save note');
+                saveStatus.className = 'notepad-save-status failed';
             }
         };
         // Published so the shared-scope ACK handler (flushNotepadSave) can clear
@@ -4016,7 +4024,7 @@
             // A foreign frame that arrived while the box was focused was deferred
             // (browser test §D); apply it now that the caret has left the box, but
             // never over an unsent local save still waiting to go out.
-            if (deferredNotepadFrame && !notepadPendingSaveTimer) {
+            if (deferredNotepadFrame && !notepadHasUnsaved()) {
                 const frame = deferredNotepadFrame;
                 deferredNotepadFrame = null;
                 applyNotepadFrame(frame);
@@ -4104,7 +4112,7 @@
         if (!window.socket) {
             return;
         }
-        if (notepadSaveInFlight) {
+        if (notepadInFlight) {
             // Coalesce: only the newest pending edit needs to reach the server.
             notepadQueuedSave = req;
             return;
@@ -4138,7 +4146,7 @@
         })) {
             req.base_revision = notepadDataRevision;
         }
-        notepadSaveInFlight = true;
+        notepadInFlight = req;
         // base_revision makes the save conditional: the server only applies it
         // if nobody else saved since this device last synced.
         window.socket.emit('save_notepad', {
@@ -4147,9 +4155,28 @@
             mode: req.mode,
             target_id: req.target_id,
         }, (ack) => {
-            notepadSaveInFlight = false;
+            if (notepadInFlight !== req) return;
+            notepadInFlight = null;
             handleNotepadSaveAck(req, ack);
         });
+    }
+
+    /*
+     * socket.io forgets the ACK of a save that was on its way when the link
+     * went, so the save would stay in flight for good and every later one
+     * behind it. It goes again, as the newest text of that note; emitted while
+     * disconnected, it is the first thing sent on the next connection.
+     */
+    function resendCutNotepadSave() {
+        const cut = notepadInFlight;
+        if (!cut) return;
+        notepadInFlight = null;
+        let next = cut;
+        if (sameNotepadBucket(notepadQueuedSave, cut)) {
+            next = notepadQueuedSave;
+            notepadQueuedSave = null;
+        }
+        flushNotepadSave({ ...next, cutText: cut.text });
     }
 
     /*
@@ -4162,15 +4189,11 @@
      */
     function handleNotepadSaveAck(req, ack) {
         const updateSaveStatus = window.__notepadUpdateSaveStatus;
-        if (!ack || typeof ack !== 'object') {
-            if (updateSaveStatus) updateSaveStatus('saved');
-            drainQueuedNotepadSave(req, null);
-            return;
-        }
-        if (ack.error) {
+        if (!ack || typeof ack !== 'object' || ack.error) {
             showNotification(window.i18n
                 ? i18n.t('notepad.saveFailed')
                 : 'Failed to save note', 'error');
+            if (updateSaveStatus) updateSaveStatus('failed');
             drainQueuedNotepadSave(req, null);
             return;
         }
@@ -4179,6 +4202,14 @@
         const bucketIsCurrent = sameNotepadBucket(req, {
             mode: currentNotepadMode, target_id: currentNotepadTarget,
         });
+        if (ack.applied === false && req.cutText !== undefined && ack.notepad === req.cutText) {
+            // Refused over this page's own text: the save that was cut off had
+            // reached the server. Only what was typed since is missing there.
+            if (bucketIsCurrent) notepadDataRevision = revision;
+            flushNotepadSave({ text: req.text, mode: req.mode, target_id: req.target_id,
+                base_revision: revision });
+            return;
+        }
         /*
          * IS THE USER STILL IN THIS NOTE? A refusal that lands while they are
          * typing must not take their words away: the box is focused, or a save
@@ -4247,10 +4278,13 @@
             if (revision !== null && bucketIsCurrent) {
                 notepadDataRevision = revision;
             }
-            // A frame held for blur described the note BEFORE this write, so
-            // painting it later would undo what was just saved.
+            // A frame held back describes the note BEFORE this write, and
+            // painting it would undo what was just saved -- unless another
+            // device has saved since.
             if (deferredNotepadFrame && bucketIsCurrent) {
+                const held = deferredNotepadFrame;
                 deferredNotepadFrame = null;
+                if (held.revision > revision) adoptNotepadFrame(held);
             }
             if (updateSaveStatus) updateSaveStatus('saved');
         }
