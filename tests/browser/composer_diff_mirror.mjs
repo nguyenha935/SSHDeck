@@ -150,6 +150,9 @@ async function newPage() {
             if (typeof ack !== 'function') return;
             if (ev === 'get_paste_mode') ack({ bracketed: window.__bracketed ?? null });
             else if (ev !== 'ssh_input') ack({ success: true });
+            // The server's answer to more text than one event may carry. The CR
+            // is an event of its own and is taken.
+            else if (window.__refuseText && payload.data !== '\r') setTimeout(ack, 0, { ok: false });
             else if (!window.__linkDead) ack({ ok: true });
         };
     });
@@ -692,18 +695,23 @@ console.log('\n--- §10 reverse sync ---');
     await page.waitForTimeout(40);
     check('§10 and the next edit streams the whole box', await sentBytes(page), 'pwd!?');
 
-    // A reconnect without tmux is a new shell with an empty line.
-    await seedSession(page, 'N');
-    await activate(page, 'N');
-    await focusComposer(page);
-    await page.keyboard.type('echo pending');
-    await page.evaluate(() => window.__server('ssh_reconnected',
-        { session_id: 'N', use_tmux: false }));
-    await clearEmits(page);
-    await page.click('#mobileSendBtn');
-    await page.waitForTimeout(40);
-    check('§10 without tmux, Send after a Reconnect sends the whole box',
-        await sentBytes(page), 'echo pending\r');
+    // A reconnect without tmux is a new shell with an empty line, whether the
+    // server used the key itself or the password was typed into the form.
+    for (const [id, event] of [['N', 'ssh_reconnected'], ['P', 'ssh_connected']]) {
+        await seedSession(page, id);
+        await activate(page, id);
+        await focusComposer(page);
+        await page.keyboard.type('echo pending');
+        await page.evaluate(([session_id, name]) => window.__server(name, {
+            session_id, use_tmux: false, host: 'host.example', port: 22, username: 'sshdeck',
+        }), [id, event]);
+        await activate(page, id);
+        await clearEmits(page);
+        await page.click('#mobileSendBtn');
+        await page.waitForTimeout(40);
+        check(`§10 without tmux, Send after ${event} sends the whole box`,
+            await sentBytes(page), 'echo pending\r');
+    }
     check('§10 no errors', errors.join(' | '), '');
     await ctx.close();
 }
@@ -868,6 +876,20 @@ console.log('\n--- §14 a Send lost with its connection ---');
     await page.click('#mobileSendBtn');
     await page.waitForTimeout(40);
     check('§14 Send adds only what the line lacks', await sentBytes(page), 'B\r');
+
+    // Refused by the server: the text is not on the line, so it is not gone.
+    await clearEmits(page);
+    await page.evaluate(() => { window.__notes = []; window.__refuseText = true; });
+    await page.keyboard.insertText('too much');
+    await page.waitForTimeout(40);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(60);
+    check('§14 a Send the server refused comes back', [await box(page), await warned()], ['too much', 1]);
+    await page.evaluate(() => { window.__refuseText = false; });
+    await clearEmits(page);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§14 and is sent whole the next time', await sentBytes(page), 'too much\r');
 
     // The same while Broadcast owns the box.
     await seedSession(page, 'U');

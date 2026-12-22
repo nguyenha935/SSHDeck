@@ -2420,6 +2420,7 @@ def handle_get_paste_mode(data, current_user=None):
     if not isinstance(session_id, str) \
             or not verify_session_ownership(session_id, current_user.id):
         return {'bracketed': None}
+    release_db_connection()
     return {'bracketed': ssh_manager.read_tmux_bracketed_paste(session_id)}
 
 
@@ -2675,7 +2676,6 @@ def handle_add_command(data, current_user=None):
         return {'success': True, 'command': new_cmd}
 
     except LimitExceeded as e:
-        emit('error', {'error': str(e)})
         return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to add command", error=str(e))
@@ -2711,7 +2711,6 @@ def handle_update_command(data, current_user=None):
         return {'success': False, 'error': 'Failed to update command'}
 
     except LimitExceeded as e:
-        emit('error', {'error': str(e)})
         return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to update command", error=str(e))

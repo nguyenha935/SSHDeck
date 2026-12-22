@@ -130,8 +130,9 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
                 mode, current.get('notepad_mode', 'global'), target_id)
 
             if effective_mode == 'per_server':
-                # The page names a server by its host; DNS allows 253.
-                check_text('Notepad target', target_id, 255)
+                # The page names a server by user@host:port: 32 + 253 + 5 and
+                # the two separators.
+                check_text('Notepad target', target_id, 300)
                 server_notes = current.setdefault('server_notepads', {})
                 if target_id not in server_notes:
                     check_room(server_notes, 'per-server notes', MAX_SERVER_NOTES)

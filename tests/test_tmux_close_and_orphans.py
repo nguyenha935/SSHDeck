@@ -16,6 +16,7 @@ import time
 import pytest
 
 from app import socketio, ssh_manager
+from tests.test_ssh_manager import has_session_question
 
 
 @pytest.fixture(scope='module')
@@ -250,7 +251,7 @@ def test_a_failed_kill_keeps_the_row_as_a_saved_session_and_offers_it(app):
         # Restated: a refused kill asks once whether the session is still there.
         assert _commands(transport) == [
             "tmux kill-session -t '=sshdeck_u_h_22_dddd4444'",
-            "tmux has-session -t '=sshdeck_u_h_22_dddd4444' 2>&1"]
+            has_session_question('sshdeck_u_h_22_dddd4444')]
         assert _row(app, 'live-kept') == {'connected': False,
                                           'tmux': 'sshdeck_u_h_22_dddd4444'}
         assert ssh_manager.get_session('live-kept') is None

@@ -1374,7 +1374,14 @@ console.log('== §12 serial queue, §13 reopen reset, §14 tabs (desktop) ==');
         document.getElementById('fmQcUsername').value = 'u';
         document.getElementById('fmQcPassword').value = 'x';
         await fm.submitQuickConnect();
-        out.room = [sent, fm.quickConnections.map(q => q.connectionId)];
+        out.room = [[...sent], fm.quickConnections.map(q => q.connectionId)];
+        // q2 is on no pane any more, but a download is still reading from it.
+        connected('q4');
+        fm.panes.right.connectionId = null;
+        fm.trackDownload('q2', '/srv/big.iso', 'big.iso');
+        sent.length = 0;
+        await fm.makeRoomForQuickConnection();
+        out.reading = [sent.filter(([evt]) => evt === 'quick_disconnect'), fm.panes.left.connectionId];
         out.typed = ['proj', '../x', '/a//b/', '~/c', '~', './d/..'].map(p => {
             Object.assign(fm.panes.left, { type: 'ssh', path: '/srv/demo', homePath: '/home/u' });
             return fm.resolveTypedPath('left', p);
@@ -1389,6 +1396,8 @@ console.log('== §12 serial queue, §13 reopen reset, §14 tabs (desktop) ==');
     eq('§24c each end still names its connection after another is added', hosts.selects, ['qc:q3', 'qc:q2']);
     eq('§24c a fourth quick connection closes the one nothing uses, first', hosts.room,
         [[['quick_disconnect', 'q1'], ['quick_connect', 'q4']], ['q2', 'q3']]);
+    eq('§24c a connection a download reads from is not the one closed',
+        hosts.reading[0].some(([, id]) => id === 'q2'), false);
     eq('§24c a typed path is read from the folder on screen', hosts.typed,
         ['/srv/demo/proj', '/srv/x', '/a/b', '/home/u/c', '/home/u', '/srv/demo']);
 

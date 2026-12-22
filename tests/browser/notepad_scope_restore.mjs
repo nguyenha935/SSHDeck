@@ -124,10 +124,10 @@ const modeState = (page) => page.evaluate(() => ({
 const bindSession = (page) => page.evaluate(() => {
     const id = 'aaaa1111-note-4aaa-8aaa-000000000001';
     window.__server('ssh_session_restored', {
-        snapshot_version: 1, session_id: id, host: 'goclaw', port: 22,
+        snapshot_version: 1, session_id: id, host: 'alpha', port: 22,
         username: 'root', connected: true, auth_type: 'password', key_id: null,
         via_jump: null, use_tmux: true, tmux_session_name: 'n1',
-        display_name: 'goclaw', pane_index: null, replay_total_chunks: 0,
+        display_name: 'alpha', pane_index: null, replay_total_chunks: 0,
         replay_truncated: false, replay_dropped_bytes: 0,
         replay_history_lines: 0, legacy_tmux_locale: null,
     });
@@ -162,15 +162,15 @@ const bindSession = (page) => page.evaluate(() => {
     check('§B with the active session as the target',
         // The endpoint, not the chip's name this row used to pin: a rename
         // moved the note's key and the note seemed gone.
-        asked[1], { mode: 'per_server', target_id: 'root@goclaw:22' });
+        asked[1], { mode: 'per_server', target_id: 'root@alpha:22' });
 
     // The per-server text arrives and lands in the box.
     await page.evaluate(() => window.__server('notepad_data', {
-        notepad: 'ghi chú của goclaw', revision: 9, mode: 'per_server',
-        target_id: 'root@goclaw:22', stored_mode: 'per_server',
+        notepad: 'ghi chú của alpha', revision: 9, mode: 'per_server',
+        target_id: 'root@alpha:22', stored_mode: 'per_server',
     }));
     await page.waitForTimeout(300);
-    check('§C the box shows the per-server note', await boxText(page), 'ghi chú của goclaw');
+    check('§C the box shows the per-server note', await boxText(page), 'ghi chú của alpha');
 
     // A late reply for the OLD bucket must not clobber it.
     await page.evaluate(() => window.__server('notepad_data', {
@@ -178,7 +178,7 @@ const bindSession = (page) => page.evaluate(() => {
         target_id: null, stored_mode: 'per_server',
     }));
     await page.waitForTimeout(300);
-    check('§C a late global reply is ignored', await boxText(page), 'ghi chú của goclaw');
+    check('§C a late global reply is ignored', await boxText(page), 'ghi chú của alpha');
     check('§Z no page errors', errors, []);
     await ctx.close();
 }

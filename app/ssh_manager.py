@@ -1377,12 +1377,14 @@ _TMUX_NO_SESSION_RE = re.compile(
 
 
 def _has_session(transport, tmux_session_name, tmux_bin):
-    """tmux's answer about this EXACT session: ``(exit status or None, words)``."""
-    return _exec_capture(
-        transport,
-        _tmux('tmux has-session -t ' + _quote_arg(f'={tmux_session_name}')
-              + ' 2>&1', tmux_bin),
-        HOST_ANSWER_TIMEOUT_S)
+    """tmux's answer about this EXACT session: ``(exit status or None, words)``.
+
+    Through `sh`, for tcsh, like TMUX_SESSION_LOCALE_PROBE.
+    """
+    command = _tmux('tmux has-session -t ' + _quote_arg(f'={tmux_session_name}')
+                    + ' 2>&1', tmux_bin)
+    return _exec_capture(transport, 'sh -c ' + shlex.quote(command),
+                         HOST_ANSWER_TIMEOUT_S)
 
 
 def tmux_session_exists(transport, tmux_session_name, tmux_bin=None):

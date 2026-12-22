@@ -2851,6 +2851,7 @@
             const line = had.slice(0, common).join('') + tail;
             if (bytes !== '' && window.emitTerminalInput(session, bytes, (result) => {
                 if (result?.ok) st.confirmed = line;
+                else if (result?.ok === false) giveBackUnsent(session);
             })) {
                 st.mirror = line;
             }
@@ -3049,14 +3050,16 @@
                 lineReads.clear();
                 composerStates.forEach((_st, key) => giveBackUnsent(key));
             });
-            window.socket.on('ssh_reconnected', (data) => {
+            // A new shell under the id of the old one, reconnected with its key
+            // or through the form. Without tmux its line starts empty.
+            ['ssh_reconnected', 'ssh_connected'].forEach(event => window.socket.on(event, (data) => {
                 const key = data && data.session_id;
-                // Without tmux the new shell's line starts empty.
                 if (key && !SessionManager.getSession(key)?.useTmux) {
                     const st = stateFor(key);
                     st.mirror = st.confirmed = '';
+                    st.takesPaste = undefined;
                 }
-            });
+            }));
         }
 
         // A key of this device that edits the line on the remote side (Tab,
@@ -3122,14 +3125,18 @@
                     ? `\x1b[200~${normalized.replace(/\n/g, '\r')}\x1b[201~`
                     : normalized;
                 let acked = () => {};
-                const count = window.BroadcastInput.sendAll(text, () => acked());
+                const key = boundKey;
+                const count = window.BroadcastInput.sendAll(text, (result) => {
+                    if (result?.ok === false && key !== null) giveBackUnsent(key);
+                    else acked();
+                });
                 if (!count) {
                     showNotification(window.i18n
                         ? i18n.t('broadcast.noTargets')
                         : 'No sessions to broadcast to', 'warning');
                     return false;
                 }
-                if (boundKey !== null) acked = trackSend(boundKey, normalized, count);
+                if (key !== null) acked = trackSend(key, normalized, count);
                 clear();
                 return true;
             }

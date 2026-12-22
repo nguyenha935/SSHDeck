@@ -22,6 +22,7 @@ import pytest
 
 from app import socketio, ssh_manager
 from app.auth import register_user
+from tests.test_ssh_manager import has_session_question
 
 
 @pytest.fixture(scope='module')
@@ -602,7 +603,7 @@ def test_the_same_claim_succeeds_and_attaches_when_the_session_is_alive(
         # The existence check ran, against the exact name, and nothing else:
         # no create verb (which would manufacture a replacement identity) and
         # no session-level attach either.
-        assert "tmux has-session -t '=sshdeck_b5_runtime_alive' 2>&1" in (
+        assert has_session_question('sshdeck_b5_runtime_alive') in (
             hosts[0].commands)
         assert not any('new-session' in c or 'attach-session' in c
                        for c in hosts[0].commands), hosts[0].commands

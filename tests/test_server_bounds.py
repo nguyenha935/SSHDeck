@@ -443,6 +443,8 @@ WAITS = [
      {'session_id': SESSION, 'name': 'sshdeck_orphan'}),
     ('handle_get_terminal_line', 'app.ssh_manager.read_tmux_pending_line',
      {'session_id': SESSION}),
+    ('handle_get_paste_mode', 'app.ssh_manager.read_tmux_bracketed_paste',
+     {'session_id': SESSION}),
     ('handle_screen_diagnostic', 'app.ssh_manager.capture_screen_for_diagnostic',
      {'session_id': SESSION}),
     ('handle_session_latency', 'app.ssh_manager.measure_session_latency',

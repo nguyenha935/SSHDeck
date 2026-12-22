@@ -86,7 +86,7 @@ def test_the_page_is_told_which_bound_a_command_broke(app, user_id, monkeypatch)
         for handler in (socket_events.handle_add_command,
                         socket_events.handle_update_command):
             assert handler(payload) == {'success': False, 'error': expected}
-    assert emitted == [('error', {'error': expected})] * 2
+    assert emitted == [], 'the answer is the only word about it'
 
 
 @pytest.mark.parametrize('save, module, limit, load', [

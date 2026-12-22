@@ -1813,7 +1813,7 @@ class SFTPFileManager {
     /*
      * Room for one more quick connection. The server allows a user three and
      * ends one only after five idle minutes, so the oldest that neither a pane
-     * nor a running copy or upload uses makes way.
+     * nor a running copy, upload or download uses makes way.
      */
     async makeRoomForQuickConnection() {
         const MAX_QUICK_CONNECTIONS = 3;    // app/connection_pool.py
@@ -3726,7 +3726,8 @@ class SFTPFileManager {
      * type or name: several run at once, and any of them can be refused.
      */
     async trackDownload(sessionId, remotePath, filename, save) {
-        const row = { type: 'download', filename, sourcePath: remotePath, size: 0 };
+        const row = { type: 'download', filename, sourcePath: remotePath, size: 0,
+            sessions: [sessionId] };
         this.queueTransfer(row);
         const show = (change) => {
             if (this.isTerminalStatus(row.status)) return;

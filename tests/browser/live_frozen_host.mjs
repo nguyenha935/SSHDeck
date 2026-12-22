@@ -98,7 +98,7 @@ try {
 
     const cookies = await ctx.cookies();
     await ctx.clearCookies();
-    await ctx.addCookies(cookies.filter(c => c.name !== 'session'));
+    await ctx.addCookies(cookies.filter(c => c.name !== 'sshdeck_session'));
     await page.evaluate(() => { window.socket.disconnect(); window.socket.connect(); });
     ok('§1 with the remember cookie alone it is a WebSocket again',
         await transport(page), 'websocket');
