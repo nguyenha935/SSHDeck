@@ -706,6 +706,7 @@ window.__i18n.en = {
         'commands.workspace': 'Commands',
         'commands.library': 'Command Library',
         'commands.railSubtitle': 'Insert to edit before running',
+        'commands.multilineRefused': 'Not inserted: this prompt would run the lines at once.',
         'commands.noResults': 'No commands found',
         'commands.addCommand': 'Add Command',
         'commands.editCommand': 'Edit Command',

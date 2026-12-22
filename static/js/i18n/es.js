@@ -687,6 +687,7 @@ window.__i18n.es = {
         'commands.workspace': 'Comandos',
         'commands.library': 'Biblioteca de comandos',
         'commands.railSubtitle': 'Insertar para editar antes de ejecutar',
+        'commands.multilineRefused': 'No insertado: este prompt ejecutaría las líneas al instante.',
         'commands.noResults': 'No se encontraron comandos',
         'commands.addCommand': 'Agregar comando',
         'commands.editCommand': 'Editar comando',

@@ -684,6 +684,7 @@ window.__i18n.zh = {
         'commands.workspace': '命令',
         'commands.library': '命令库',
         'commands.railSubtitle': '插入后可先修改再运行',
+        'commands.multilineRefused': '未插入：此提示符会立即执行这些行。',
         'commands.noResults': '未找到命令',
         'commands.addCommand': '添加命令',
         'commands.editCommand': '编辑命令',

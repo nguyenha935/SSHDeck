@@ -686,6 +686,7 @@ window.__i18n.vi = {
         'commands.workspace': 'Lệnh',
         'commands.library': 'Thư viện lệnh',
         'commands.railSubtitle': 'Chèn để sửa trước khi chạy',
+        'commands.multilineRefused': 'Chưa chèn: dấu nhắc này sẽ chạy ngay từng dòng.',
         'commands.noResults': 'Không tìm thấy lệnh',
         'commands.addCommand': 'Thêm lệnh',
         'commands.editCommand': 'Chỉnh sửa lệnh',

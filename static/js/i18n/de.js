@@ -684,6 +684,7 @@ window.__i18n.de = {
         'commands.workspace': 'Befehle',
         'commands.library': 'Befehlsbibliothek',
         'commands.railSubtitle': 'Einfügen und vor dem Ausführen bearbeiten',
+        'commands.multilineRefused': 'Nicht eingefügt: Diese Eingabeaufforderung würde die Zeilen sofort ausführen.',
         'commands.noResults': 'Keine Befehle gefunden',
         'commands.addCommand': 'Befehl hinzufügen',
         'commands.editCommand': 'Befehl bearbeiten',

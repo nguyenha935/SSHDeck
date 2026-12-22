@@ -687,6 +687,7 @@ window.__i18n.fr = {
         'commands.workspace': 'Commandes',
         'commands.library': 'Bibliothèque de commandes',
         'commands.railSubtitle': 'Insérer pour modifier avant exécution',
+        'commands.multilineRefused': 'Non inséré : cette invite exécuterait les lignes immédiatement.',
         'commands.noResults': 'Aucune commande trouvée',
         'commands.addCommand': 'Ajouter une commande',
         'commands.editCommand': 'Modifier la commande',

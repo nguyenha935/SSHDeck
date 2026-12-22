@@ -456,12 +456,13 @@ const CommandLibrary = {
      *     sshdeck:active-session-changed, so text staged for one session can never
      *     be committed into another.
      *   - desktop normal: emitted as raw ssh_input with NO trailing '\r', so it
-     *     sits on the shell's editable command line awaiting the user's Enter.
+     *     sits on the shell's editable command line awaiting the user's Enter;
+     *     a command of several lines goes as a paste, for the same reason.
      *
      * Either way the rail deliberately stays open, so several commands can be
      * composed in sequence.
      */
-    insertCommand(commandId) {
+    async insertCommand(commandId) {
         const cmd = this.commands.find(c => c.id === commandId);
         if (!cmd) return;
 
@@ -495,16 +496,34 @@ const CommandLibrary = {
 
         if (!useSharedComposer) {
             if (!window.socket) return;
+            // A line break typed at a prompt runs the line before it. In a paste
+            // it is text, for a program that takes pastes (bash 5.1, zsh, Claude
+            // Code); any other would run the lines, so there nothing is inserted.
+            const multiline = text.includes('\n');
+            const terminal = TerminalManager.terminals[activeSessionId];
+            if (multiline && !(terminal
+                    && await TerminalManager.takesPastes(activeSessionId, terminal))) {
+                window.showNotification(window.i18n
+                    ? window.i18n.t('commands.multilineRefused')
+                    : 'Not inserted: this prompt would run the lines at once',
+                    'warning', 6000);
+                return;
+            }
             // The completion: one funnel for every byte-writing client
             // path, so an insert-at-prompt into a scrolled tmux pane is not
-            // silently discarded by copy mode. Guarded rather than reordered:
-            // this file loads at index.html:1698, app.js at :1704.
-            if (typeof window.emitTerminalInput === 'function') {
+            // silently discarded by copy mode (a paste reaches it by onData).
+            // Guarded rather than reordered: this file loads at
+            // index.html:1698, app.js at :1704.
+            if (multiline) {
+                terminal.paste(text);
+            } else if (typeof window.emitTerminalInput === 'function') {
                 window.emitTerminalInput(activeSessionId, text);
             } else {
                 window.socket.emit('ssh_input',
                                    { session_id: activeSessionId, data: text });
             }
+            // The next Enter is for the prompt, not for this button again.
+            SessionManager.focusActivePane();
             window.showNotification(`Inserted at prompt, not sent: ${cmd.name}`, 'success');
             return;
         }
