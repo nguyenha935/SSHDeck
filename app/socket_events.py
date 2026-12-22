@@ -18,7 +18,7 @@ from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
-from .storage_utils import storage_lock
+from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
 from . import binary_transfer, connection_pool
 import base64
@@ -2173,15 +2173,6 @@ def handle_upload_key(data, current_user=None):
             emit('error', {'error': 'Name and key content required'})
             return
 
-        # SSH private keys are a few KB at most; reject oversized input outright
-        # so a client cannot force large writes to disk.
-        if len(name) > 128:
-            emit('error', {'error': 'Key name too long (max 128 characters)'})
-            return
-        if len(key_content) > 64 * 1024:
-            emit('error', {'error': 'Key content too large (max 64KB)'})
-            return
-
         key_meta, error = key_manager.save_key(current_user.id, name, key_content)
         if error:
             log_key_upload(current_user.username, name, False, request.remote_addr)
@@ -2428,8 +2419,7 @@ def handle_save_notepad(data, current_user=None):
     """
     try:
         text = data.get('text', '')
-        if len(text) > 100000:
-            return {'error': 'Notepad content too large (max 100KB)'}
+        check_text('Notepad content', text, 100000)
 
         base_revision = data.get('base_revision')
         mode = data.get('mode', 'global')
@@ -2452,6 +2442,8 @@ def handle_save_notepad(data, current_user=None):
                  skip_sid=request.sid)
         # The saver gets the result -- applied or stale -- through the ack.
         return payload
+    except LimitExceeded as e:
+        return {'error': str(e)}
     except Exception as e:
         log_error("Failed to save notepad", error=str(e))
         return {'error': 'Failed to save notepad'}
@@ -2750,6 +2742,9 @@ def handle_add_command(data, current_user=None):
         handle_list_commands({}, current_user=current_user)
         return {'success': True, 'command': new_cmd}
 
+    except LimitExceeded as e:
+        emit('error', {'error': str(e)})
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to add command", error=str(e))
         emit('error', {'error': 'Failed to add command'})
@@ -2784,6 +2779,9 @@ def handle_update_command(data, current_user=None):
         else:
             emit('error', {'error': 'Failed to update command'})
 
+    except LimitExceeded as e:
+        emit('error', {'error': str(e)})
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to update command", error=str(e))
         emit('error', {'error': 'Failed to update command'})

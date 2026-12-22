@@ -8,7 +8,13 @@ import config
 from .audit_logger import log_info, log_warning, log_error, log_debug
 from . import key_encryption
 from .ssh_key_loader import identify_private_key, UnsupportedPrivateKeyError
-from .storage_utils import storage_lock, atomic_write_json
+from .storage_utils import storage_lock, atomic_write_json, check_room, check_text
+
+MAX_KEYS = 100
+# Room for an RSA key of 8192 bits in either format (about 6,500 characters).
+# Parsing one stops the whole server while its numbers are checked, 0.2 s at
+# 4096 bits and 3 s at 8192, so a larger one is refused before that.
+MAX_KEY_LENGTH = 8 * 1024
 
 def get_user_keys_dir(user_id):
     """Get the keys directory for a specific user."""
@@ -61,6 +67,9 @@ def save_keys(user_id, keys):
 def save_key(user_id, name, key_content):
     """Store a new SSH private key for a specific user (encrypted at rest)."""
     try:
+        check_text('Key name', name, 128)
+        check_text('Key content', key_content, MAX_KEY_LENGTH)
+        check_room(load_keys(user_id), 'keys', MAX_KEYS)
         keys_dir = get_user_keys_dir(user_id)
         if not keys_dir:
             return None, "User not found"
