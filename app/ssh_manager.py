@@ -1006,14 +1006,15 @@ def build_tmux_attach_command(tmux_session_name, tmux_version=None):
     has gone exits non-zero and the view reports the failure rather than
     silently creating an empty replacement.
 
-    `-T hyperlinks` declares that THIS client draws OSC 8 hyperlinks, which is
-    true of the browser's terminal; without it tmux drops the link target and
-    forwards only the visible text. It is a client flag: nothing on the host
+    `-T` declares what the browser's terminal draws and xterm-256color does not
+    say: OSC 8 hyperlinks (without it tmux drops the link target and forwards
+    only the visible text) and 24-bit colour (without it tmux rounds every
+    colour to the nearest of 256). It is a client flag: nothing on the host
     is configured and no other client of the session is affected. `-T` exists
     from tmux 3.2 and an older tmux exits on it, so the flag is sent only when
     the session's tmux version is known to accept it.
     """
-    features = '-T hyperlinks ' if _tmux_accepts_client_features(tmux_version) else ''
+    features = '-T hyperlinks,RGB ' if _tmux_accepts_client_features(tmux_version) else ''
     return f'tmux -u {features}attach-session -t ' + _quote_arg(f'={tmux_session_name}')
 
 

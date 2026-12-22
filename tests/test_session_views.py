@@ -1308,7 +1308,7 @@ def test_attach_and_detach_redraw_at_once_while_a_drag_coalesces(
 
 
 @pytest.mark.parametrize('version,flag', [
-    ((3, 8), '-T hyperlinks '), ((3, 2), '-T hyperlinks '), ((3, 1), ''), (None, '')])
+    ((3, 8), '-T hyperlinks,RGB '), ((3, 2), '-T hyperlinks,RGB '), ((3, 1), ''), (None, '')])
 def test_a_view_declares_hyperlinks_only_to_a_tmux_that_accepts_client_features(
         quiet_threads, no_tmux_commands, version, flag):
     transport = install_session()

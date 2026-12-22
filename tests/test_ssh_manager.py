@@ -531,7 +531,7 @@ def test_tailscale_tmux_uses_the_shared_utf8_session_env(monkeypatch):
 
 @pytest.mark.parametrize('version,flag', [
     (None, ''), ((2, 9), ''), ((3, 1), ''),
-    ((3, 2), '-T hyperlinks '), ((3, 8), '-T hyperlinks '), ((4, 0), '-T hyperlinks ')])
+    ((3, 2), '-T hyperlinks,RGB '), ((3, 8), '-T hyperlinks,RGB '), ((4, 0), '-T hyperlinks,RGB ')])
 def test_the_attach_declares_hyperlinks_only_from_tmux_3_2(version, flag):
     """`-T` is a usage error before tmux 3.2, and an unknown version is not
     evidence the flag is accepted."""
