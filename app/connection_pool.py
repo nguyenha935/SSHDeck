@@ -19,7 +19,7 @@ import threading
 import paramiko
 from datetime import datetime, timedelta
 import config
-from .ssh_manager import PersistentHostKeyPolicy
+from .ssh_manager import PersistentHostKeyPolicy, tune_transport
 from .ssh_key_loader import load_private_key as _load_private_key
 from .audit_logger import log_info, log_warning, log_error, log_debug
 
@@ -94,10 +94,7 @@ class TemporaryConnectionPool:
                 return None, "Either password or SSH key is required"
 
             client.connect(**connect_kwargs)
-
-            transport = client.get_transport()
-            if transport:
-                transport.set_keepalive(30)
+            tune_transport(client)
 
             # Do NOT request SFTP during connection setup. The dual-pane S2S
             # File Transfer route uses this authenticated SSH connection's exec

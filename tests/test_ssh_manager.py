@@ -1,4 +1,5 @@
 import shlex
+import socket
 
 import paramiko
 import pytest
@@ -10,10 +11,19 @@ class FakeForwardChannel:
     pass
 
 
+class FakeSock:
+    def __init__(self):
+        self.options = []
+
+    def setsockopt(self, *option):
+        self.options.append(option)
+
+
 class FakeTransport:
     def __init__(self, owner=None):
         self.owner = owner
         self.keepalive = None
+        self.sock = FakeSock()
         self.opened_channel = None
         self.forward_channel = FakeForwardChannel()
         self.session_channels = []
@@ -1714,6 +1724,18 @@ def test_proxy_jump_password_opens_direct_tcpip_channel(monkeypatch):
     )
     assert target.connect_kwargs['sock'] is bastion.transport.forward_channel
     assert ssh_manager.sessions[session_id]['bastion_client'] is bastion
+    # files-20: neither hop may hold back the tail of an SFTP request.
+    for client in clients:
+        assert client.transport.sock.options == [
+            (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)]
+
+
+def test_a_transport_that_runs_over_a_channel_is_tuned_without_a_socket():
+    transport = FakeTransport()
+    transport.sock = FakeForwardChannel()  # what the target sees behind a bastion
+    client = type('Client', (), {'get_transport': lambda self: transport})()
+    assert ssh_manager.tune_transport(client) is transport
+    assert transport.keepalive == 30
 
 
 def test_proxy_jump_key_uses_supported_pkey(
