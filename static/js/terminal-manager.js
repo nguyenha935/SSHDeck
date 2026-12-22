@@ -1715,6 +1715,7 @@ const TerminalManager = {
         this.setupComposerInputOwnership(terminal);
         this.setupTerminalLinks(container, terminal);
         this.setupLocalPointer(container, terminal);
+        this.setupScrolledPaste(container, terminal, sessionId);
 
         // Safari + a Vietnamese IME: deliver the composed text ourselves when
         // the engine's own composition path delivers nothing. See
@@ -4394,6 +4395,36 @@ const TerminalManager = {
          * caught on either transport.
          */
         return this.isSessionScrolled(sessionId) && !this.appOwnsMouse(sessionId);
+    },
+
+    /*
+     * Whether the program takes a paste as a paste, asked before one of several
+     * lines: sent bare, each line but the last would run. While the pane is
+     * scrolled back an old tmux says no for every program (measured: 3.3a, not
+     * 3.7c or 3.8), so the pane leaves its scroll mode first and tmux has two
+     * seconds to put the program's own answer back.
+     */
+    async takesPastes(sessionId, terminal) {
+        if (!terminal.modes.bracketedPasteMode && this.writeNeedsScrollExit(sessionId)) {
+            window.emitTerminalInput?.(sessionId, '');
+            for (let i = 0; i < 40 && !terminal.modes.bracketedPasteMode; i += 1) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        }
+        return terminal.modes.bracketedPasteMode;
+    },
+
+    setupScrolledPaste(container, terminal, sessionId) {
+        container.addEventListener('paste', (event) => {
+            const text = event.clipboardData?.getData('text/plain');
+            if (!text?.includes('\n') || terminal.modes.bracketedPasteMode
+                    || !this.writeNeedsScrollExit(sessionId)) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            this.takesPastes(sessionId, terminal).then(() => terminal.paste(text));
+        }, true);
     },
 
     /*
