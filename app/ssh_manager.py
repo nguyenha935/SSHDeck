@@ -1,6 +1,7 @@
 import codecs
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
+from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
 import re
 import shlex
 import time
@@ -1329,6 +1330,38 @@ class TailscaleSSHAuthStrategy(AuthStrategy):
         yield NoneAuth(self.username)
 
 
+class SSHTransport(paramiko.Transport):
+    """The transport of every SSH connection this server opens.
+
+    An open the host has not confirmed within the connect budget is given up
+    (paramiko's own default is an hour), and one it confirms AFTER that is
+    closed again. paramiko forgets the channel at the timeout and only logs the
+    late confirmation, so the host goes on counting it: one that froze for half
+    a minute answered every open it had been sent, reached its limit
+    (MaxSessions, 10 by default) and refused every later view, Files request
+    and tmux command until the connection was rebuilt.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.channel_timeout = config.SSH_CONNECT_TIMEOUT
+
+    def _parse_channel_open_success(self, m):
+        chanid, server_chanid = m.get_int(), m.get_int()
+        if self._channels.get(chanid) is None:
+            close = paramiko.Message()
+            close.add_byte(cMSG_CHANNEL_CLOSE)
+            close.add_int(server_chanid)
+            self._send_message(close)
+        m.rewind()
+        super()._parse_channel_open_success(m)
+
+    def open_channels(self):
+        """The channels open on this connection now."""
+        return [channel for channel in self._channels.values()
+                if not channel.closed]
+
+
 class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
     """Secure host key policy with logging and audit trail."""
     def __init__(self, known_hosts_path):
@@ -1497,6 +1530,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 'timeout': config.SSH_CONNECT_TIMEOUT,
                 'banner_timeout': config.SSH_CONNECT_TIMEOUT,
                 'auth_timeout': config.SSH_CONNECT_TIMEOUT,
+                'transport_factory': SSHTransport,
                 'look_for_keys': False,
                 'allow_agent': False,
             }
@@ -1511,10 +1545,21 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             bastion_transport = bastion_client.get_transport()
             if bastion_transport:
                 bastion_transport.set_keepalive(30)
-            sock = bastion_transport.open_channel(
-                'direct-tcpip', (host, port), ('127.0.0.1', 0)
-            )
             log_info("Jump host connection established", bastion=proxy_jump_host)
+            # The target is what fails here, so it fails in the words a direct
+            # connection uses; a jump host that went away itself is not that.
+            try:
+                sock = bastion_transport.open_channel(
+                    'direct-tcpip', (host, port), ('127.0.0.1', 0)
+                )
+            except paramiko.ChannelException as e:
+                if e.code != OPEN_FAILED_CONNECT_FAILED:
+                    raise
+                raise socket.error(str(e)) from e
+            except paramiko.SSHException as e:
+                if not bastion_transport.is_active():
+                    raise
+                raise socket.timeout(str(e)) from e
 
         client = paramiko.SSHClient()
         if config.KNOWN_HOSTS_FILE.exists():
@@ -1529,7 +1574,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             'username': username,
             'timeout': config.SSH_CONNECT_TIMEOUT,
             'banner_timeout': config.SSH_CONNECT_TIMEOUT,
-            'auth_timeout': config.SSH_CONNECT_TIMEOUT
+            'auth_timeout': config.SSH_CONNECT_TIMEOUT,
+            'transport_factory': SSHTransport
         }
         if sock:
             auth_kwargs['sock'] = sock

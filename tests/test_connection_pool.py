@@ -106,7 +106,12 @@ def test_pool_password_connection_defers_sftp_until_files_requests_it(monkeypatc
         'hostname': 'target.example',
         'port': 22,
         'username': 'alice',
-        'timeout': 10,
+        # Restated: this pinned the TCP clock alone, which left a host that
+        # stalls in the banner or the login silent for about 30 s.
+        'timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        'transport_factory': ssh_manager.SSHTransport,
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'secret',

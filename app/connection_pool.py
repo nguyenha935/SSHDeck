@@ -19,7 +19,7 @@ import threading
 import paramiko
 from datetime import datetime, timedelta
 import config
-from .ssh_manager import PersistentHostKeyPolicy
+from .ssh_manager import PersistentHostKeyPolicy, SSHTransport
 from .ssh_key_loader import load_private_key as _load_private_key
 from .audit_logger import log_info, log_warning, log_error, log_debug
 
@@ -77,7 +77,12 @@ class TemporaryConnectionPool:
                 'hostname': host,
                 'port': port,
                 'username': username,
-                'timeout': 10,
+                # paramiko's three clocks: the TCP connect, the banner, the
+                # login (see the measurement in ssh_manager._build_transport).
+                'timeout': config.SSH_CONNECT_TIMEOUT,
+                'banner_timeout': config.SSH_CONNECT_TIMEOUT,
+                'auth_timeout': config.SSH_CONNECT_TIMEOUT,
+                'transport_factory': SSHTransport,
                 'look_for_keys': False,
                 'allow_agent': False
             }
