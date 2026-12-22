@@ -59,9 +59,14 @@ def tailscale_host(host_key):
         def check_channel_request(self, kind, chanid):
             return paramiko.OPEN_SUCCEEDED
 
-        check_channel_exec_request = check_channel_shell_request = \
-            lambda self, *_args: True
-        check_channel_pty_request = lambda self, *_args: True
+        def check_channel_exec_request(self, channel, _command):
+            # Nothing is installed here, and it says so at once.
+            threading.Thread(target=lambda: (
+                channel.send_exit_status(127), channel.close())).start()
+            return True
+
+        check_channel_shell_request = check_channel_pty_request = \
+            check_channel_env_request = lambda self, *_args: True
 
     listener = socket.socket()
     listener.bind(('127.0.0.1', 0))

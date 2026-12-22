@@ -517,6 +517,9 @@ def _install_runtime_host(monkeypatch, has_session_status):
         return host
 
     monkeypatch.setattr(ssh_manager.paramiko, 'SSHClient', factory)
+    # These accounts may reach public addresses only, so the name would be
+    # looked up first; the host here exists in this process alone.
+    monkeypatch.setattr(ssh_manager, 'open_checked_socket', lambda *_a, **_k: None)
     monkeypatch.setattr(ssh_manager.time, 'sleep', lambda _s: None)
     return hosts
 
@@ -672,6 +675,9 @@ def test_the_live_swap_route_refuses_rather_than_downgrading_to_a_shell(
         return host
 
     monkeypatch.setattr(ssh_manager.paramiko, 'SSHClient', factory)
+    # These accounts may reach public addresses only, so the name would be
+    # looked up first; the host here exists in this process alone.
+    monkeypatch.setattr(ssh_manager, 'open_checked_socket', lambda *_a, **_k: None)
     monkeypatch.setattr(ssh_manager.time, 'sleep', lambda _s: None)
     monkeypatch.setattr(key_manager, 'read_key_content',
                         lambda *_a, **_k: ('-----FAKE KEY-----', None))
