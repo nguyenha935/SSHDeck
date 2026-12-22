@@ -494,7 +494,7 @@ def test_tailscale_tmux_uses_the_shared_utf8_session_env(monkeypatch):
     # Read-only, exact-match: has-session inspects and returns a status. It
     # cannot create, and `=name` cannot match anything but this session.
     assert exists_channel.command == (
-        'tmux has-session -t =existing_session 2>/dev/null')
+        'tmux has-session -t =existing_session 2>&1')
     # Read-only: show-environment prints one variable. It does not attach,
     # resize, send input, respawn a pane or kill anything. `=name` is tmux's
     # EXACT-match form, so the name can never act as a pattern; it goes through
@@ -1370,12 +1370,24 @@ def test_reattach_target_is_shell_quoted_so_a_name_cannot_break_out():
 #     closed again -- the source's UI, transport and DB row are untouched
 #     because nothing was swapped or retired.
 
-def test_tmux_session_exists_reads_the_exit_status_and_never_creates():
+def test_tmux_session_exists_reads_the_answer_and_never_creates():
     """The existence check is read-only BY CONSTRUCTION."""
     transport = RecordingTransport()
     assert ssh_manager.tmux_session_exists(transport, 'sshdeck_live') is True
-    assert ssh_manager.tmux_session_exists(
-        RecordingTransportWithStatus(1), 'sshdeck_live') is False
+    # Restated: False now ends a session and deletes its row, so it takes
+    # tmux's own words. An exit status alone is no answer.
+    for answer in (b"can't find session: sshdeck_live\n",
+                   b'no server running on /tmp/tmux-1000/default\n',
+                   b'error connecting to /tmp/tmux-1000/default '
+                   b'(No such file or directory)\n'):
+        assert ssh_manager.tmux_session_exists(
+            RecordingTransportWithStatus(1, answer), 'sshdeck_live') is False
+    for status, answer in ((1, b'server exited unexpectedly\n'),
+                           (1, b'error connecting to /tmp/tmux-1000/default '
+                               b'(Permission denied)\n'),
+                           (127, b'sh: 1: tmux: not found\n'), (-1, b'')):
+        assert ssh_manager.tmux_session_exists(
+            RecordingTransportWithStatus(status, answer), 'sshdeck_live') is None
     # An unanswered check (a channel that throws) is None -- never False and
     # never True, because the caller must treat it like failure, not success.
     assert ssh_manager.tmux_session_exists(RaisingTransport(), 's') is None
@@ -1384,7 +1396,7 @@ def test_tmux_session_exists_reads_the_exit_status_and_never_creates():
     assert ssh_manager.tmux_session_exists(RecordingTransport(), '') is None
     # Every command issued was the read-only exact-match question.
     for channel in transport.channels:
-        assert channel.command == 'tmux has-session -t =sshdeck_live 2>/dev/null'
+        assert channel.command == 'tmux has-session -t =sshdeck_live 2>&1'
         assert 'new-session' not in channel.command
         assert '-A' not in channel.command
 
@@ -1402,12 +1414,14 @@ class RecordingTransport:
 class RecordingTransportWithStatus:
     """A transport whose has-session answers a specific non-zero status."""
 
-    def __init__(self, exit_status):
+    def __init__(self, exit_status, answer=b''):
         self.exit_status = exit_status
+        self.answer = answer
         self.channels = []
 
     def open_session(self):
         channel = FakeChannel()
+        channel.recv = lambda _size: self.answer
         channel.has_session_exit_status = self.exit_status
         # Make EVERY exec on this channel answer the has-session status, not
         # the probe default: this host only ever gets asked one question.
@@ -1442,7 +1456,7 @@ def test_a_reattach_with_the_session_present_is_attach_only(monkeypatch):
     commands = [c.command for c in clients[0].transport.session_channels]
     assert commands == [
         ssh_manager.TMUX_PROBE_COMMAND,
-        'tmux has-session -t =sshdeck_retained 2>/dev/null',
+        'tmux has-session -t =sshdeck_retained 2>&1',
         'tmux show-environment -t =sshdeck_retained LC_CTYPE 2>&1',
     ]
     # The session registered is the RETAINED one -- no fresh name was minted.
@@ -1486,7 +1500,7 @@ def test_a_reattach_fails_closed_when_the_session_is_gone_at_execution(
     # never asked what locale it has.
     assert commands == [
         ssh_manager.TMUX_PROBE_COMMAND,
-        'tmux has-session -t =sshdeck_vanished 2>/dev/null',
+        'tmux has-session -t =sshdeck_vanished 2>&1',
     ]
 
 
@@ -1533,7 +1547,7 @@ def test_the_existence_check_runs_before_anything_could_have_created(
 
     assert error is None
     assert seen_at_check['command'] == (
-        'tmux has-session -t =sshdeck_ordered 2>/dev/null')
+        'tmux has-session -t =sshdeck_ordered 2>&1')
     assert seen_at_check['launches'] == [], (
         'a tmux launch had already run when existence was checked, so the '
         'check can no longer prevent a replacement pane')

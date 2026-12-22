@@ -1720,7 +1720,11 @@
     };
 
     socket.on('ssh_disconnected', (data) => {
-        showNotification(`Session disconnected: ${data.reason}`, 'warning');
+        const session = SessionManager.sessions[data.session_id];
+        showNotification(data.code && session && window.i18n
+            ? i18n.t(`session.closedBy.${data.code}`).replace('{label}',
+                SessionManager.getDisplayLabel(session.id, session.username, session.host))
+            : `Session disconnected: ${data.reason}`, 'warning');
         SessionManager.updateSessionStatus(data.session_id, 'disconnected');
         FileTransferManager.updateSessionSelects();
 
