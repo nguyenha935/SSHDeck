@@ -78,6 +78,7 @@ def revoke_user_access(user_id, socketio_instance=None):
                 )
 
     with ssh_manager.sessions_lock:
+        ssh_manager.note_revocation(user_id)
         # S2 step 4 (expected_session forwarding): capture the session OBJECT
         # inside the same lock as the id, so a concurrent re-registration under
         # a reused id cannot be closed by this revoke (R3-A window).

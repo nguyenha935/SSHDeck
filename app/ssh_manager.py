@@ -19,6 +19,22 @@ sessions = {}
 sessions_lock = Lock()
 _pending_connections = 0
 
+# How many times each account's access was revoked (locked or deleted). A
+# connection can take many seconds to open, and closing what is registered
+# does not reach one still on its way: it reads the count when it starts and
+# is dropped if the count moved before it is ready. Guarded by sessions_lock.
+_revocations = {}
+
+
+def revocation_count(user_id):
+    return _revocations.get(str(user_id), 0)
+
+
+def note_revocation(user_id):
+    """Drop this account's connections that are still being opened. The caller
+    holds sessions_lock."""
+    _revocations[str(user_id)] = revocation_count(user_id) + 1
+
 # ============================================================================
 # ONE TMUX CLIENT PER BROWSER SOCKET ("views"). redesign.
 # ============================================================================
@@ -1861,6 +1877,7 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
     # Distinct error string so the client can tell per-user from global.
     # _build_transport has no user_id (shared with prepare-and-swap), so the
     # per-user check lives here, where user_id is known.
+    revocations = revocation_count(user_id)
     if user_id is not None:
         with sessions_lock:
             user_live = sum(
@@ -1909,6 +1926,9 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
         if session_id in sessions:
             capacity_reached = True
             capacity_error = "Session is already connected"
+        elif revocation_count(user_id) != revocations:
+            capacity_reached = True
+            capacity_error = "Connection failed"
         elif len(sessions) >= config.MAX_SESSIONS:
             capacity_reached = True
             capacity_error = "Maximum number of sessions reached"
