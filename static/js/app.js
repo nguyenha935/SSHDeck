@@ -1332,15 +1332,6 @@
         const reconnectIntent = SessionManager.getReconnectIntent(data.client_request_id);
         const automatic = !!(reconnectIntent && reconnectIntent.automatic);
         if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
             setConnectLoading(false);
             currentConnectRequestId = null;
         }
@@ -1520,15 +1511,6 @@
         }
 
         if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
             setConnectLoading(false);
         }
         /*
@@ -1973,7 +1955,6 @@
      */
     const pendingProfileSaveMap = new Map();
     let connectTimer = null;
-    let connectSeconds = 0;
     // What the connect is doing, when the server says (ssh_connect_progress).
     let connectStageText = null;
 
@@ -2158,15 +2139,41 @@
     }
 
     window.openConnectionModalForPane = openConnectionModalForPane;
+    window.queuePaneConnection = queuePaneConnection;
 
+    // The Connect button's three states in one place: while a connect runs it
+    // counts the seconds (and says what the server is doing), otherwise it is
+    // the plain, translated button.
     function setConnectLoading(isLoading) {
         const connectBtn = document.getElementById('connectBtn');
-        const spinner = document.getElementById('connectSpinner');
-        if (!connectBtn || !spinner) {
+        const label = connectBtn.querySelector('.btn-label');
+        connectBtn.disabled = isLoading;
+        document.getElementById('connectSpinner').classList.toggle('hidden', !isLoading);
+        clearInterval(connectTimer);
+        if (!isLoading) {
+            label.textContent = i18n.t('connection.connect');
             return;
         }
-        connectBtn.disabled = isLoading;
-        spinner.classList.toggle('hidden', !isLoading);
+        let seconds = 0;
+        connectStageText = null;
+        const paint = () => {
+            label.textContent = `${connectStageText || i18n.t('connect.connecting')} ${seconds}s`;
+        };
+        paint();
+        connectTimer = setInterval(() => { seconds += 1; paint(); }, 1000);
+    }
+
+    // The one way the connection form is dismissed: X, Cancel, the backdrop
+    // and Escape. Nothing is destroyed: a session or candidate chip behind a
+    // Reset or a Reconnect was deliberately left intact while it was open.
+    function dismissConnectionForm() {
+        window.ModalManager.close(document.getElementById('connectionModal'));
+        setConnectLoading(false);
+        currentConnectRequestId = null;
+        clearPaneQueue();
+        // Clears Reset's meta, cancels the exact reconnect claim that owns
+        // this modal, and hides the intent banner.
+        SessionManager.resetConnectionModalIntent();
     }
 
     function setFieldState(input, hintEl, message, isValid) {
@@ -4866,28 +4873,10 @@
         // click straight to #newConnectionBtn -- two buttons, two labels, one
         // action. It is gone; the labelled Connect button is the one that stays.
 
-        document.getElementById('closeConnectionModal').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            // ONE owner for all four dismissal routes (X, Cancel, outside click,
-            // failed connect): clears Reset's meta, cancels the exact reconnect
-            // claim that owns this modal, and hides the intent banner. Nothing is
-            // destroyed — the session or candidate chip was deliberately left
-            // intact while the form was open.
-            SessionManager.resetConnectionModalIntent();
-        });
-
-        document.getElementById('cancelConnectionBtn').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            SessionManager.resetConnectionModalIntent();
-        });
+        document.getElementById('closeConnectionModal')
+            .addEventListener('click', dismissConnectionForm);
+        document.getElementById('cancelConnectionBtn')
+            .addEventListener('click', dismissConnectionForm);
 
         document.getElementById('connectionForm').addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5115,16 +5104,6 @@
                 }
             }
 
-            const connectBtn = document.getElementById('connectBtn');
-            const originalText = connectBtn.textContent;
-            connectSeconds = 0;
-            connectStageText = null;
-            connectBtn.textContent = 'Connecting... 0s';
-            connectTimer = setInterval(() => {
-                connectSeconds++;
-                connectBtn.textContent = `${connectStageText || 'Connecting...'} ${connectSeconds}s`;
-            }, 1000);
-
             /*
              * NO endpoint-wide candidate sweep here.
              *
@@ -5202,9 +5181,9 @@
         });
 
         document.getElementById('deleteProfileBtn').addEventListener('click', (e) => {
-            const profileId = e.target.dataset.profileId;
-            if (profileId) {
-                ProfileManager.deleteProfile(profileId);
+            // The press lands on the button's word or icon, not on the button.
+            const profileId = e.currentTarget.dataset.profileId;
+            if (profileId && ProfileManager.deleteProfile(profileId)) {
                 window.clearConnectionProfileState();
             }
         });
@@ -5432,14 +5411,10 @@
         });
 
         window.addEventListener('click', (e) => {
-            if (e.target.classList.contains('modal')) {
+            if (e.target.id === 'connectionModal') {
+                dismissConnectionForm();
+            } else if (e.target.classList.contains('modal')) {
                 window.ModalManager.close(e.target);
-                if (e.target.id === 'connectionModal') {
-                    clearPaneQueue();
-                    if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-                    // Same single owner as the X / Cancel buttons.
-                    SessionManager.resetConnectionModalIntent();
-                }
             }
         });
 
@@ -5518,7 +5493,11 @@
                     TerminalSearch.close();
                 } else {
                     document.querySelectorAll('.modal.show').forEach(modal => {
-                        window.ModalManager.close(modal);
+                        if (modal.id === 'connectionModal') {
+                            dismissConnectionForm();
+                        } else {
+                            window.ModalManager.close(modal);
+                        }
                     });
                 }
             }

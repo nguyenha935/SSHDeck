@@ -144,7 +144,8 @@ const requestId = await page.evaluate(() =>
     window.__emits.filter(e => e.name === 'ssh_connect').pop()?.payload.client_request_id);
 const progress = (id) => page.evaluate((id) => (window.__socketHandlers.ssh_connect_progress || [])
     .forEach(handler => handler({ client_request_id: id, stage: 'installing_tmux' })), id);
-const counter = () => page.evaluate(() => document.getElementById('connectBtn').textContent);
+// The button keeps its label and its spinner; the counter is the label.
+const counter = () => page.evaluate(() => document.querySelector('#connectBtn .btn-label').textContent);
 await progress('someone-else');
 await page.waitForTimeout(1100);
 check('§6 another request\'s progress leaves the counter alone',

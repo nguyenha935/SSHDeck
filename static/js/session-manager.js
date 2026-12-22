@@ -5779,11 +5779,8 @@ const SessionManager = {
                 chosen.push(value === '__empty__' || value === '__new__' ? null : value);
             }
             this.applyPaneAssignments(targetLayout, chosen, targetVariant);
-            newPanes.forEach(i => {
-                if (window.openConnectionModalForPane) {
-                    setTimeout(() => window.openConnectionModalForPane(i), 100);
-                }
-            });
+            // One form at a time: each opens when the one before has connected.
+            setTimeout(() => newPanes.forEach(i => window.queuePaneConnection(i)), 100);
             closeHandler();
         };
         closeBtn.onclick = closeHandler;

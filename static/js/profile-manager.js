@@ -844,11 +844,9 @@ const ProfileManager = {
     },
 
     deleteProfile(profileId) {
-        if (confirm('Are you sure you want to delete this profile?')) {
-            if (window.socket) {
-                window.socket.emit('delete_profile', { profile_id: profileId });
-            }
-        }
+        if (!confirm(i18n.t('profiles.confirmDelete'))) return false;
+        window.socket.emit('delete_profile', { profile_id: profileId });
+        return true;
     },
 
     uploadKey(name, keyContent) {
