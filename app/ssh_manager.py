@@ -5071,6 +5071,9 @@ def build_replay_chunks(session_id, max_bytes=None, max_lines=None,
     # Only the gap buffer can contain one -- the history stream is stripped of
     # every escape by _normalise_history_text.
     output = _re.sub(r'\x1b\[[?>]?[0-9;]*c', '', output)
+    # An OSC 52 in the buffer is a copy the page already made when it was live;
+    # replayed, it would overwrite what the user has copied since.
+    output = _re.sub(r'\x1b\]52;[^\x07\x1b]*(?:\x07|\x1b\\)', '', output)
     # Age order, oldest first: scrollback, then the gap buffer (non-tmux only).
     output = history + output
     original_len = len(output)
@@ -5132,26 +5135,6 @@ def build_replay_chunks(session_id, max_bytes=None, max_lines=None,
     }
     return chunks, meta
 
-
-def get_output_buffer(session_id):
-    """Get buffered output for a session (gap-filler replay on reconnect).
-
-    The byte join and the Device-Attributes filter run OUTSIDE sessions_lock:
-    the lock guards the record map, and holding it across a ~512KB regex
-    serializes every other session operation while one restore replays. The
-    list copy taken under the lock is what gets processed.
-    """
-    import re as _re
-    with sessions_lock:
-        if session_id not in sessions:
-            return ''
-        buf = list(sessions[session_id].get('output_buffer') or [])
-    if not buf:
-        return ''
-    output = ''.join(buf)
-    # Filter Device Attributes responses (ESC[c sequences only)
-    output = _re.sub(r'\x1b\[[?>]?[0-9;]*c', '', output)
-    return output
 
 def cleanup_idle_sessions():
     """Clean up sessions that have been idle too long."""
