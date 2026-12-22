@@ -371,10 +371,11 @@ class TestSSHClientLookupNeverOpensSFTP:
 class TestPathAndCapabilityPrimitives:
 
     def test_temp_path_is_sibling_and_unique(self):
+        # RESTATED: the name used to start with the file's own, which put a
+        # long one past the 255 bytes a filesystem allows.
         first = exec_fs._temp_sibling('/tmp/name with spaces')
         second = exec_fs._temp_sibling('/tmp/name with spaces')
-        assert first.startswith(
-            '/tmp/name with spaces.sshdeck-transfer-')
+        assert first.startswith('/tmp/.sshdeck-transfer-')
         assert first.endswith('.tmp')
         assert first != second
 
