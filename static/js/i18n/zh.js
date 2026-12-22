@@ -109,6 +109,8 @@ window.__i18n.zh = {
         'tmux.provisioned': '此主机没有 tmux：SSHDeck 已将 tmux {version} 放入 ~/.local/share/sshdeck/bin，关闭页面后会话仍会保留。',
         'tmux.unsupported': '此会话不会保留：主机（{platform}）没有 tmux，且 SSHDeck 没有适用于它的版本。',
         'tmux.installFailed': '此会话不会保留：主机（{platform}）没有 tmux，且 SSHDeck 无法将自带的 tmux 放到该主机上。',
+        'tmux.noAnswer': '此会话不会保留：主机未回应 tmux 检查，因此这是普通 shell。',
+        'tmux.createFailed': '此会话不会保留：tmux 无法在主机上启动（{reason}），因此这是普通 shell。',
         'tmux.installed': '此主机没有 tmux：SSHDeck 已用 {manager} 安装 tmux {version}，关闭页面后会话仍会保留。',
         'connect.installingTmux': '正在安装 tmux...',
 
@@ -139,7 +141,7 @@ window.__i18n.zh = {
         'settings.appearanceScope': '主题保存在你的账户中：你的其他设备在下次加载时应用。语言只对此浏览器生效。',
         'settings.account': '账户',
         'settings.username': '用户名',
-        'settings.scrollbackHint': '50 到 10000 行。',
+        'settings.scrollbackHint': '50 到 10000 行。tmux 会话的历史保存在主机上，由主机上的 tmux 决定上限。',
         'settings.diagnosticsScope': '仅此设备。服务器只接受管理员的这些报告。',
         'settings.diagnosticsOn': '已开启 {n} 项',
         'settings.off': '关闭',
@@ -722,5 +724,6 @@ window.__i18n.zh = {
         'terminal.searchNext': '下一个匹配',
         'terminal.searchClose': '关闭搜索',
         'terminal.searchPlaceholder': '在终端中搜索…',
-        'terminal.searchNoMatches': '无匹配结果'
+        'terminal.searchNoMatches': '无匹配结果',
+        'terminal.searchNotOnScreen': '屏幕上没有'
     };

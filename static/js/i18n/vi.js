@@ -583,6 +583,8 @@ window.__i18n.vi = {
         'tmux.provisioned': 'Máy này chưa có tmux: SSHDeck đã đặt tmux {version} vào ~/.local/share/sshdeck/bin, nên phiên được giữ lại khi đóng trang.',
         'tmux.unsupported': 'Phiên này không được giữ lại: máy ({platform}) không có tmux, và SSHDeck không có bản cho hệ này.',
         'tmux.installFailed': 'Phiên này không được giữ lại: máy ({platform}) không có tmux, và SSHDeck không đặt được bản của mình lên đó.',
+        'tmux.noAnswer': 'Phiên này không được giữ lại: máy không trả lời bước kiểm tra tmux, nên đây là shell thường.',
+        'tmux.createFailed': 'Phiên này không được giữ lại: tmux không khởi động được trên máy ({reason}), nên đây là shell thường.',
         'tmux.installed': 'Máy này chưa có tmux: SSHDeck đã cài tmux {version} bằng {manager}, nên phiên được giữ lại khi đóng trang.',
         'connect.installingTmux': 'Đang cài tmux...',
 
@@ -613,7 +615,7 @@ window.__i18n.vi = {
         'settings.appearanceScope': 'Theme lưu theo tài khoản: các máy khác nhận ở lần tải trang sau. Ngôn ngữ chỉ cho trình duyệt này.',
         'settings.account': 'Tài khoản',
         'settings.username': 'Tên đăng nhập',
-        'settings.scrollbackHint': 'Từ 50 đến 10000 dòng.',
+        'settings.scrollbackHint': 'Từ 50 đến 10000 dòng. Với phiên tmux, lịch sử nằm trên máy đích, và tmux ở đó quyết định giới hạn.',
         'settings.diagnosticsScope': 'Chỉ thiết bị này. Server chỉ nhận các báo cáo này từ quản trị viên.',
         'settings.diagnosticsOn': '{n} đang bật',
         'settings.off': 'Tắt',
@@ -724,5 +726,6 @@ window.__i18n.vi = {
         'terminal.searchNext': 'Kết quả tiếp theo',
         'terminal.searchClose': 'Đóng tìm kiếm',
         'terminal.searchPlaceholder': 'Tìm trong terminal…',
-        'terminal.searchNoMatches': 'Không có kết quả'
+        'terminal.searchNoMatches': 'Không có kết quả',
+        'terminal.searchNotOnScreen': 'Màn hình không có'
     };

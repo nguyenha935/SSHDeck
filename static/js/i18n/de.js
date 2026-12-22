@@ -109,6 +109,8 @@ window.__i18n.de = {
         'tmux.provisioned': 'Auf diesem Host fehlte tmux: SSHDeck hat tmux {version} in ~/.local/share/sshdeck/bin abgelegt, damit diese Sitzung beim Schließen der Seite erhalten bleibt.',
         'tmux.unsupported': 'Diese Sitzung bleibt nicht erhalten: Der Host ({platform}) hat kein tmux, und SSHDeck hat keines dafür.',
         'tmux.installFailed': 'Diese Sitzung bleibt nicht erhalten: Der Host ({platform}) hat kein tmux, und SSHDeck konnte sein eigenes dort nicht ablegen.',
+        'tmux.noAnswer': 'Diese Sitzung bleibt nicht erhalten: Der Host hat die Prüfung auf tmux nicht beantwortet, daher ist dies eine einfache Shell.',
+        'tmux.createFailed': 'Diese Sitzung bleibt nicht erhalten: tmux konnte auf dem Host nicht starten ({reason}), daher ist dies eine einfache Shell.',
         'tmux.installed': 'Auf diesem Host fehlte tmux: SSHDeck hat tmux {version} mit {manager} installiert, damit diese Sitzung beim Schließen der Seite erhalten bleibt.',
         'connect.installingTmux': 'tmux wird installiert...',
 
@@ -139,7 +141,7 @@ window.__i18n.de = {
         'settings.appearanceScope': 'Das Design wird in deinem Konto gespeichert: deine anderen Geräte übernehmen es beim nächsten Laden. Die Sprache gilt nur für diesen Browser.',
         'settings.account': 'Konto',
         'settings.username': 'Benutzername',
-        'settings.scrollbackHint': 'Von 50 bis 10000 Zeilen.',
+        'settings.scrollbackHint': 'Von 50 bis 10000 Zeilen. In einer tmux-Sitzung bewahrt der Host den Verlauf auf, und tmux dort bestimmt die Grenze.',
         'settings.diagnosticsScope': 'Nur dieses Gerät. Der Server nimmt diese Berichte nur von Administratoren an.',
         'settings.diagnosticsOn': '{n} an',
         'settings.off': 'Aus',
@@ -722,5 +724,6 @@ window.__i18n.de = {
         'terminal.searchNext': 'Nächster Treffer',
         'terminal.searchClose': 'Suche schließen',
         'terminal.searchPlaceholder': 'Im Terminal suchen…',
-        'terminal.searchNoMatches': 'Keine Treffer'
+        'terminal.searchNoMatches': 'Keine Treffer',
+        'terminal.searchNotOnScreen': 'Nicht im Bild'
     };

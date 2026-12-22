@@ -5,6 +5,8 @@
  *   §1 tmux_provisioned -> one notice naming the version and where it went;
  *   §2 tmux_unavailable unsupported -> one warning naming the host's system;
  *   §3 tmux_unavailable failed -> one warning saying the copy did not work;
+ *   §3b the host never answered the check -> one warning saying so;
+ *   §3c tmux is there but could not start -> one warning with tmux's reason;
  *   §4 a host that had tmux -> no tmux notice at all;
  *   §5 installed with the host's package manager -> the notice names it;
  *   §6 while it installs, the connect counter says so -- for its own
@@ -123,6 +125,20 @@ notices = await connect('tn-3', { use_tmux: false,
     tmux_unavailable: { code: 'failed', platform: 'Linux x86_64' } });
 check('§3 one warning', notices.map(n => n.type), ['warning']);
 check('§3 it says the copy did not work', /could not put its own there/.test(notices[0]?.message), true);
+
+notices = await connect('tn-3b', { use_tmux: false,
+    tmux_unavailable: { code: 'no_answer', platform: '' } });
+check('§3b one warning', notices.map(n => n.type), ['warning']);
+check('§3b it does not claim the host has no tmux',
+    /did not answer the check for tmux/.test(notices[0]?.message)
+    && !/has no tmux/.test(notices[0]?.message), true);
+
+notices = await connect('tn-3c', { use_tmux: false, tmux_unavailable: { code: 'create_failed',
+    platform: '', reason: "couldn't create directory /tmp/tmux-1000 (No space left on device)" } });
+check('§3c one warning', notices.map(n => n.type), ['warning']);
+check('§3c it gives tmux\'s own reason',
+    /could not start on the host \(couldn't create directory .*No space left/
+        .test(notices[0]?.message), true);
 
 notices = await connect('tn-4', {});
 check('§4 a host that had tmux says nothing about it', notices.length, 0);

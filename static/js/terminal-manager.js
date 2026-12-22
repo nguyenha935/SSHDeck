@@ -225,7 +225,7 @@ const TerminalManager = {
      *
      * The two numbers were set independently and disagreed by a factor of 33.
      * `build_replay_chunks` sends up to REPLAY_MAX_LINES = 5000 lines of history
-     * on restore (tmux itself holds 50000), and the client then built its
+     * on restore (the host's tmux held 50000), and the client then built its
      * terminal with `scrollback: 150` -- so 4850 lines the server had already
      * serialised, sent over the socket and written into the engine were
      * immediately evicted from the buffer. Measured: of 400

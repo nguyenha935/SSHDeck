@@ -1,4 +1,5 @@
 import codecs
+from contextlib import contextmanager
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
 from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
@@ -508,9 +509,11 @@ TMUX_UTF8_ENV_NAMES = ('LANG', 'LC_CTYPE')
 # already runs, against this candidate list in order. The value sent is the
 # host's own spelling, taken verbatim from its `locale -a`, because that is the
 # string its setlocale will resolve.
-TMUX_UTF8_LOCALE_CANDIDATES = ('C.UTF-8', 'C.utf8', 'en_US.UTF-8')
+TMUX_UTF8_LOCALE_CANDIDATES = ('C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'en_US.utf8')
+# Any other UTF-8 name a host lists, as one token safe to put in a command.
+_UTF8_LOCALE_NAME_RE = re.compile(r'[A-Za-z0-9_@-]+\.(?:UTF-8|utf8)')
 
-# What to send when the listing is unreadable, empty, or holds no candidate:
+# What to send when the listing is unreadable, empty, or names no UTF-8 locale:
 # exactly the value that shipped before host-adaptive resolution existed. A
 # probe that tells us nothing must leave behaviour unchanged, never worse.
 TMUX_UTF8_FALLBACK_LOCALE = 'C.UTF-8'
@@ -524,10 +527,9 @@ TMUX_UTF8_ENV = tuple((name, TMUX_UTF8_FALLBACK_LOCALE)
 # One exec round trip answers four questions. `locale -a` runs FIRST and
 # `tmux -V` LAST so the channel's exit status is still tmux's own -- the
 # availability signal is unchanged, not re-derived from parsed text. The
-# sentinels separate the payloads; if they are absent (a shell that could not
-# run the sequence) the whole blob is treated as the tmux banner and the
-# locale/shell answers fall back, so a probe that half-works degrades instead
-# of misfiring.
+# sentinels separate the payloads, and they prove the script ran: an exit status
+# without them (a forced command, a start file that ends in another shell) says
+# nothing about tmux.
 TMUX_PROBE_SENTINEL = '__SSHDECK_PROBE_BOUNDARY__'
 # Discovery: the second sentinel separates the account's passwd entry
 # from the tmux banner. The entry is DISCOVERED, never trusted: it is parsed
@@ -553,16 +555,25 @@ TMUX_PROBE_SHELL_SENTINEL = '__SSHDECK_PROBE_BOUNDARY_SHELL__'
 SSHDECK_TMUX_PATH = '"$HOME/.local/share/sshdeck/bin/tmux"'
 SSHDECK_TMUX = SSHDECK_TMUX_PATH + ' -L sshdeck'
 TMUX_PROBE_SSHDECK_MARK = '__SSHDECK_OWN_TMUX__'
-TMUX_PROBE_COMMAND = (
+TMUX_PROBE_SCRIPT = (
     f'locale -a 2>/dev/null; echo {TMUX_PROBE_SENTINEL}; '
     f'getent passwd "$(id -u)" 2>/dev/null; echo {TMUX_PROBE_SHELL_SENTINEL}; '
     f'if [ -x {SSHDECK_TMUX_PATH} ] && {SSHDECK_TMUX_PATH} -V; then '
     f'echo {TMUX_PROBE_SSHDECK_MARK}; exit 0; fi; '
     f'tmux -V')
+# Through `sh`, because an exec request is run by the account's login shell and
+# fish and tcsh cannot parse the script.
+TMUX_PROBE_COMMAND = 'sh -c ' + shlex.quote(TMUX_PROBE_SCRIPT)
 
 # `locale -a` is a few KB on a full glibc host (152 UTF-8 entries here), so the
 # read cap cannot stay at the 256 bytes `tmux -V` alone needed.
 TMUX_PROBE_MAX_BYTES = 65536
+
+# How long a host that accepted the login may take over one start-up question
+# (the probe, has-session). A loaded host or a slow shell start file answers
+# well inside it; past it the answer counts as unknown, never as "no tmux" or
+# "the session is gone".
+HOST_ANSWER_TIMEOUT_S = 15.0
 
 # `-e` on new-session arrived in tmux 3.2. Below that the option is a usage
 # error that kills the channel, so older servers keep the client-side prefix:
@@ -572,7 +583,7 @@ TMUX_PROBE_MAX_BYTES = 65536
 TMUX_MIN_VERSION_FOR_SESSION_ENV = (3, 2)
 TMUX_MIN_VERSION_FOR_CLIENT_FEATURES = (3, 2)
 
-# The two ways a retained reattach can fail CLOSED. Both are returned
+# The ways a retained reattach can fail CLOSED. Both are returned
 # as ordinary (None, error) build failures, so every caller already handles
 # them the way it handles a refused connection -- the source session's UI,
 # transport, terminal and DB row are untouched and nothing was created on the
@@ -583,6 +594,28 @@ TMUX_REATTACH_UNAVAILABLE_ERROR = (
     'session cannot be reattached')
 TMUX_REATTACH_GONE_ERROR = (
     'Cannot reconnect: the saved tmux session no longer exists on the host')
+TMUX_REATTACH_UNANSWERED_ERROR = (
+    'Cannot reconnect: the host did not answer in time. The saved tmux session '
+    'may still be running there, so try again in a moment')
+HOST_SILENT_ERROR = 'The host accepted the login but did not open a shell in time'
+
+# ── A server of SSHDeck's own ─────────────────────────────────────────────────
+#
+# What is set on SSHDeck's own tmux server (`-L sshdeck`), never on a host's own
+# tmux, before a session is created there; both apply only to panes created
+# afterwards.
+#   * history-limit: tmux keeps 2000 lines unless told otherwise, and the page
+#     offers up to 10000 (terminal-manager.js SCROLLBACK_MAX). A limit the
+#     user's ~/.tmux.conf sets stands.
+#   * default-terminal: the programs in a pane look TERM up on the HOST. One old
+#     enough to have no tmux is often too old to know tmux-256color, and there
+#     clear, top and every full-screen program fail.
+SSHDECK_SERVER_SETUP = (
+    "start-server \\; "
+    "if-shell -F '#{==:#{history-limit},2000}' 'set-option -g history-limit 10000' \\; "
+    "if-shell 'if command -v infocmp >/dev/null; then "
+    "infocmp \"#{default-terminal}\" >/dev/null 2>&1; fi' "
+    "'' 'set-option -g default-terminal screen-256color' \\; ")
 
 # ── A tmux for hosts whose PATH has none ─────────────────────────────────────
 #
@@ -664,6 +697,16 @@ STATIC_TMUX_ARCHES = ('x86_64', 'aarch64')
 TMUX_PROVISION_TIMEOUT_S = 60.0
 
 
+def _quote_arg(arg):
+    """shlex.quote for a login shell that may be zsh.
+
+    shlex leaves `=name` bare, and zsh replaces a bare leading `=name` with the
+    path of a command called `name`: every exact-match tmux target failed there.
+    """
+    quoted = shlex.quote(arg)
+    return f"'{quoted}'" if quoted.startswith('=') else quoted
+
+
 def _tmux(command, tmux_bin):
     """`command`, which starts with `tmux`, run by `tmux_bin` when there is one.
 
@@ -684,7 +727,10 @@ def locate_tmux(transport):
         transport, 'sh -c ' + shlex.quote(TMUX_LOCATE_COMMAND), timeout=10.0)
     text = output.decode('utf-8', 'replace')
     platform, found, rest = text.partition(TMUX_LOCATE_SENTINEL)
-    platform = ' '.join(_PLATFORM_TEXT_RE.sub('', platform).split())[:40] if found else ''
+    # The last line before the sentinel: bash runs ~/.bashrc for an exec request
+    # too, and whatever that prints comes first.
+    platform = platform.strip().rpartition('\n')[2] if found else ''
+    platform = ' '.join(_PLATFORM_TEXT_RE.sub('', platform).split())[:40]
     index, _, banner = rest.strip().partition('\n')
     version = _parse_tmux_version(banner)
     if status == 0 and index.isdigit() and int(index) < len(TMUX_CANDIDATES) and version:
@@ -703,7 +749,7 @@ def install_tmux_package(transport):
     status, output = _exec_capture(
         transport, 'sh -c ' + shlex.quote(TMUX_PACKAGE_SCRIPT),
         timeout=TMUX_PACKAGE_WAIT_S + 15)
-    manager, _, banner = output.decode('utf-8', 'replace').strip().partition('\n')
+    manager, banner = (['', ''] + output.decode('utf-8', 'replace').strip().split('\n'))[-2:]
     version = re.search(r'(\d+\.\d+[a-z]?)', banner)
     if status == 0 and manager in TMUX_PACKAGE_MANAGERS and version:
         log_info("Installed tmux with the host's package manager", manager=manager,
@@ -872,16 +918,17 @@ def resolve_tmux_utf8_locale(locale_listing):
     spelling resolves there: `C.utf8` and `C.UTF-8` are different names, and a
     host that lists one does not necessarily accept the other.
 
-    An unreadable or candidate-free listing returns the historical fallback, so
-    a host whose probe says nothing behaves exactly as it did before this
-    resolution existed.
+    A host with none of the candidates gets the first UTF-8 locale it lists: any
+    locale it has works, and one it lacks is no better than none. An unreadable
+    listing returns the historical fallback, so a host whose probe says nothing
+    behaves exactly as it did before this resolution existed.
     """
-    available = {line.strip() for line in (locale_listing or '').splitlines()
-                 if line.strip()}
+    listed = [line.strip() for line in (locale_listing or '').splitlines()]
     for candidate in TMUX_UTF8_LOCALE_CANDIDATES:
-        if candidate in available:
+        if candidate in listed:
             return candidate
-    return TMUX_UTF8_FALLBACK_LOCALE
+    return next((name for name in listed if _UTF8_LOCALE_NAME_RE.fullmatch(name)),
+                TMUX_UTF8_FALLBACK_LOCALE)
 
 
 def build_tmux_command(tmux_session_name, tmux_version, utf8_locale=None,
@@ -950,8 +997,16 @@ def build_tmux_command(tmux_session_name, tmux_version, utf8_locale=None,
     # would be counted by `window-size smallest` forever (at its 80x24 default,
     # since nothing ever resizes it) and would pin every real device to that
     # size. Each browser socket attaches for itself instead.
-    return prefix + _tmux(f'tmux -u new-session -d{env_args} '
-                          f'-s {tmux_session_name}', tmux_bin)
+    #
+    # A ~/.tmux.conf with `destroy-unattached on` ends a session the moment no
+    # client is attached, i.e. this one as it is created. The option is turned
+    # off for this session alone, in the same command so tmux has no chance to
+    # act in between.
+    setup = SSHDECK_SERVER_SETUP if tmux_bin == SSHDECK_TMUX else ''
+    return prefix + _tmux(
+        f'tmux -u {setup}new-session -d{env_args} -s {tmux_session_name} \\; '
+        f"set-option -t {_quote_arg(f'={tmux_session_name}:')} "
+        'destroy-unattached off', tmux_bin)
 
 
 def build_tmux_attach_command(tmux_session_name, tmux_version=None):
@@ -962,15 +1017,16 @@ def build_tmux_attach_command(tmux_session_name, tmux_version=None):
     has gone exits non-zero and the view reports the failure rather than
     silently creating an empty replacement.
 
-    `-T hyperlinks` declares that THIS client draws OSC 8 hyperlinks, which is
-    true of the browser's terminal; without it tmux drops the link target and
-    forwards only the visible text. It is a client flag: nothing on the host
+    `-T` declares what the browser's terminal draws and xterm-256color does not
+    say: OSC 8 hyperlinks (without it tmux drops the link target and forwards
+    only the visible text) and 24-bit colour (without it tmux rounds every
+    colour to the nearest of 256). It is a client flag: nothing on the host
     is configured and no other client of the session is affected. `-T` exists
     from tmux 3.2 and an older tmux exits on it, so the flag is sent only when
     the session's tmux version is known to accept it.
     """
-    features = '-T hyperlinks ' if _tmux_accepts_client_features(tmux_version) else ''
-    return f'tmux -u {features}attach-session -t ' + shlex.quote(f'={tmux_session_name}')
+    features = '-T hyperlinks,RGB ' if _tmux_accepts_client_features(tmux_version) else ''
+    return f'tmux -u {features}attach-session -t ' + _quote_arg(f'={tmux_session_name}')
 
 
 def build_shell_env(utf8_locale=None):
@@ -1050,6 +1106,49 @@ def build_login_shell_command(utf8_locale, login_shell):
     return f"exec env {env_args} '{login_shell}' -l"
 
 
+def _pty_size(cols, rows):
+    """The size arguments of a PTY request or resize, pixels included.
+
+    tmux 3.8 asks the terminal for its cell size when the PTY reports no pixels,
+    and holds every Esc back for 500 ms until an answer comes; the browser gives
+    none. 16x32 a cell is what tmux assumes by itself, so the programs in a pane
+    see the cell size they always saw.
+    """
+    return {'width': cols, 'height': rows,
+            'width_pixels': cols * 16, 'height_pixels': rows * 32}
+
+
+class HostSilent(socket.timeout):
+    """The host accepted a request and never answered it."""
+
+
+@contextmanager
+def _answer_within(closable, seconds):
+    """An end for the channel requests made inside: HostSilent after `seconds`.
+
+    paramiko waits for the host's reply to an exec, PTY or shell request on a
+    bare event, with no timeout of its own. Closing the channel (or its client)
+    is what releases that wait.
+    """
+    expired = []
+
+    def give_up():
+        expired.append(True)
+        closable.close()
+
+    guard = Timer(seconds, give_up)
+    guard.daemon = True
+    guard.start()
+    try:
+        yield
+    except Exception as exc:
+        if expired:
+            raise HostSilent('the host did not answer in time') from exc
+        raise
+    finally:
+        guard.cancel()
+
+
 def open_shell_channel(client, transport, utf8_locale=None,
                        term='xterm-256color', width=80, height=24,
                        login_shell=None):
@@ -1081,7 +1180,8 @@ def open_shell_channel(client, transport, utf8_locale=None,
     FALLBACK IN LAYERS, because a server is free to refuse: a raise on the env
     request is caught and the shell still starts; a failed channel open falls back
     to client.invoke_shell; no usable transport does the same. Connecting NEVER
-    depends on the locale request succeeding.
+    depends on the locale request succeeding. A host that answers none of it
+    within SSH_CONNECT_TIMEOUT raises HostSilent.
 
     When `login_shell` names a proven POSIX shell, the launch is instead
     get_pty -> exec_command(build_login_shell_command(...)): the locale travels
@@ -1090,33 +1190,34 @@ def open_shell_channel(client, transport, utf8_locale=None,
     the shipped launch exactly: env request + invoke_shell.
     """
     login_command = build_login_shell_command(utf8_locale, login_shell)
-    if transport is not None:
-        channel = None
-        try:
-            channel = transport.open_session()
-            if login_command is not None:
-                channel.get_pty(term, width, height)
-                channel.exec_command(login_command)
-                return channel
+    with _answer_within(client, config.SSH_CONNECT_TIMEOUT):
+        if transport is not None:
+            channel = None
             try:
-                channel.update_environment(build_shell_env(utf8_locale))
-            except Exception as env_error:
-                # Refused, not fatal: the shell is still worth having, and this
-                # is the documented behaviour of a restrictive AcceptEnv.
-                log_debug("Shell locale env rejected by server",
-                          error=str(env_error))
-            channel.get_pty(term, width, height)
-            channel.invoke_shell()
-            return channel
-        except Exception as shell_error:
-            log_debug("Falling back to client.invoke_shell",
-                      error=str(shell_error))
-            if channel is not None:
+                channel = transport.open_session()
+                if login_command is not None:
+                    channel.get_pty(term, **_pty_size(width, height))
+                    channel.exec_command(login_command)
+                    return channel
                 try:
-                    channel.close()
-                except Exception:
-                    pass
-    return client.invoke_shell(term=term, width=width, height=height)
+                    channel.update_environment(build_shell_env(utf8_locale))
+                except Exception as env_error:
+                    # Refused, not fatal: the shell is still worth having, and this
+                    # is the documented behaviour of a restrictive AcceptEnv.
+                    log_debug("Shell locale env rejected by server",
+                              error=str(env_error))
+                channel.get_pty(term, **_pty_size(width, height))
+                channel.invoke_shell()
+                return channel
+            except Exception as shell_error:
+                log_debug("Falling back to client.invoke_shell",
+                          error=str(shell_error))
+                if channel is not None:
+                    try:
+                        channel.close()
+                    except Exception:
+                        pass
+        return client.invoke_shell(term=term, **_pty_size(width, height))
 
 
 def probe_target_capabilities(transport):
@@ -1138,35 +1239,17 @@ def probe_target_capabilities(transport):
     validation (or has no getent) simply contributes None -- the shipped
     invoke_shell fallback, never worse.
 
-    Any failure degrades to ``(False, None, TMUX_UTF8_FALLBACK_LOCALE, None, None)``:
-    a host that answers nothing behaves exactly as it did before host-adaptive
-    resolution existed, and never worse.
+    ``(None, None, TMUX_UTF8_FALLBACK_LOCALE, None, None)`` when the host gave no
+    answer: nothing within HOST_ANSWER_TIMEOUT_S, or an exit status without the
+    sentinels that prove the script ran. That is "unknown", never "no tmux".
     """
-    probe_output = b''
-    exit_status = 1
-    probe_channel = None
-    try:
-        probe_channel = transport.open_session()
-        probe_channel.exec_command(TMUX_PROBE_COMMAND)
-        probe_channel.settimeout(3.0)
-        try:
-            while len(probe_output) < TMUX_PROBE_MAX_BYTES:
-                chunk = probe_channel.recv(4096)
-                if not chunk:
-                    break
-                probe_output += chunk
-        except Exception:
-            pass
-        exit_status = probe_channel.recv_exit_status()
-    except Exception as probe_error:
-        log_debug("Target capability probe failed", error=str(probe_error))
-        return False, None, TMUX_UTF8_FALLBACK_LOCALE, None, None
-    finally:
-        if probe_channel is not None:
-            try:
-                probe_channel.close()
-            except Exception:
-                pass
+    exit_status, probe_output = _exec_capture(
+        transport, TMUX_PROBE_COMMAND, HOST_ANSWER_TIMEOUT_S,
+        max_output=TMUX_PROBE_MAX_BYTES)
+    if exit_status is None or TMUX_PROBE_SHELL_SENTINEL.encode() not in probe_output:
+        log_warning("The host did not answer the start-up check",
+                    status=exit_status)
+        return None, None, TMUX_UTF8_FALLBACK_LOCALE, None, None
 
     locale_listing, passwd_entry, tmux_banner = split_tmux_probe_output(
         probe_output)
@@ -1177,7 +1260,8 @@ def probe_target_capabilities(transport):
 
 
 # Read-only interrogation of ONE existing tmux session's environment. `-t '=name'`
-# is tmux's exact-match form, so the name can never act as a pattern.
+# is tmux's exact-match form, so the name can never act as a pattern. Run through
+# `sh`: tcsh reads `2>&1` as "write to a file called 1".
 TMUX_SESSION_LOCALE_PROBE = "tmux show-environment -t {target} LC_CTYPE 2>&1"
 
 
@@ -1236,32 +1320,10 @@ def probe_tmux_session_locale(transport, tmux_session_name, tmux_bin=None):
     """
     if transport is None or not tmux_session_name:
         return None
-    channel = None
-    try:
-        channel = transport.open_session()
-        channel.settimeout(3.0)
-        channel.exec_command(_tmux(TMUX_SESSION_LOCALE_PROBE.format(
-            target=shlex.quote(f'={tmux_session_name}')), tmux_bin))
-        out = b''
-        try:
-            while len(out) < 4096:
-                chunk = channel.recv(1024)
-                if not chunk:
-                    break
-                out += chunk
-        except Exception:
-            pass
-        return parse_tmux_session_locale(out.decode('utf-8', 'replace'))
-    except Exception as probe_error:
-        log_debug("tmux session locale probe failed",
-                  tmux_session=tmux_session_name, error=str(probe_error))
-        return None
-    finally:
-        if channel is not None:
-            try:
-                channel.close()
-            except Exception:
-                pass
+    command = _tmux(TMUX_SESSION_LOCALE_PROBE.format(
+        target=_quote_arg(f'={tmux_session_name}')), tmux_bin)
+    _status, out = _exec_capture(transport, 'sh -c ' + shlex.quote(command), 3.0)
+    return parse_tmux_session_locale(out.decode('utf-8', 'replace'))
 
 
 def probe_tmux_session_locale_with_retry(transport, tmux_session_name,
@@ -1298,29 +1360,17 @@ def tmux_session_exists(transport, tmux_session_name, tmux_bin=None):
     session can vanish in between -- and then the -A command the user asked to
     REATTACH silently creates an empty replacement under the retained
     session's identity. The caller must verify existence after the exec and
-    fail closed when it is not provably True: None (unanswered) is treated
-    exactly like False, never like success.
+    fail closed when it is not provably True: None (unanswered) is never treated
+    like success. Only tmux's own "no" (exit status 1) is False; a tmux that did
+    not run (127) or a host that did not answer says nothing about the session.
     """
     if transport is None or not tmux_session_name:
         return None
-    channel = None
-    try:
-        channel = transport.open_session()
-        channel.settimeout(3.0)
-        channel.exec_command(_tmux(
-            'tmux has-session -t '
-            + shlex.quote(f'={tmux_session_name}') + ' 2>/dev/null', tmux_bin))
-        return channel.recv_exit_status() == 0
-    except Exception as probe_error:
-        log_debug("tmux existence check failed",
-                  tmux_session=tmux_session_name, error=str(probe_error))
-        return None
-    finally:
-        if channel is not None:
-            try:
-                channel.close()
-            except Exception:
-                pass
+    status, _out = _exec_capture(
+        transport,
+        _tmux('tmux has-session -t ' + _quote_arg(f'={tmux_session_name}'), tmux_bin),
+        HOST_ANSWER_TIMEOUT_S)
+    return {0: True, 1: False}.get(status)
 
 
 class TailscaleSSHAuthStrategy(AuthStrategy):
@@ -1408,7 +1458,8 @@ def _exec_on_transport(transport, command, timeout=10.0):
     try:
         channel = transport.open_session(timeout=timeout)
         channel.settimeout(timeout)
-        channel.exec_command(command)
+        with _answer_within(channel, timeout):
+            channel.exec_command(command)
         deadline = time.time() + timeout
         while not channel.exit_status_ready() and time.time() < deadline:
             time.sleep(0.05)
@@ -1433,11 +1484,12 @@ def _exec_on_transport(transport, command, timeout=10.0):
                 pass
 
 
-def _exec_capture(transport, command, timeout, data=None, max_output=4096):
+def _exec_capture(transport, command, timeout, data=b'', max_output=4096):
     """Run one command on its own exec channel: ``(exit status, stdout)``.
 
-    `data`, when given, is the command's whole stdin. Every wait ends by
-    `timeout`; the status is None when it ran out or the channel failed.
+    `data` is the command's whole stdin: it ends there, so a host that runs a
+    shell in place of the command does not sit waiting for input. Every wait
+    ends by `timeout`; the status is None when it ran out or the channel failed.
     """
     channel = None
     deadline = time.monotonic() + timeout
@@ -1445,20 +1497,29 @@ def _exec_capture(transport, command, timeout, data=None, max_output=4096):
     try:
         channel = transport.open_session(timeout=timeout)
         channel.settimeout(timeout)
-        channel.exec_command(command)
-        if data is not None:
-            channel.sendall(data)
-            channel.shutdown_write()
-        while time.monotonic() < deadline:
-            if channel.recv_ready():
-                out = (out + channel.recv(4096))[:max_output]
-            elif channel.exit_status_ready():
-                while channel.recv_ready():
-                    out = (out + channel.recv(4096))[:max_output]
-                return channel.recv_exit_status(), out
-            else:
-                time.sleep(0.05)
-        return None, out
+        with _answer_within(channel, timeout):
+            channel.exec_command(command)
+        channel.sendall(data)
+        channel.shutdown_write()
+        # To the end of the output, not to the exit status: a server may send the
+        # status first. But something the account's start files left running can
+        # hold the output open for good, so with the status in, silence ends it.
+        channel.settimeout(0.5)
+        while len(out) < max_output and time.monotonic() < deadline:
+            try:
+                chunk = channel.recv(4096)
+            except socket.timeout:
+                if channel.exit_status_ready():
+                    break
+                continue
+            if not chunk:
+                break
+            out += chunk
+        while not channel.exit_status_ready():
+            if time.monotonic() >= deadline:
+                return None, out
+            time.sleep(0.05)
+        return channel.recv_exit_status(), out
     except Exception as exc:
         log_debug("exec on the transport failed", error=str(exc))
         return None, out
@@ -1636,7 +1697,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         tmux_provisioned = None
         tmux_installed_with = None
         tmux_unavailable = None
-        if use_tmux and not tmux_available:
+        if use_tmux and tmux_available is None:
+            tmux_unavailable = {'code': 'no_answer', 'platform': ''}
+        elif use_tmux and not tmux_available:
             platform, tmux_bin, located_version = locate_tmux(transport)
             if tmux_bin is None and not reconnect_tmux_name:
                 if on_progress is not None:
@@ -1671,6 +1734,29 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
             log_info(f"Using tmux persistent session", tmux_session=tmux_session_name, host=f"{host}:{port}")
 
+            if tmux_available and not reconnect_tmux_name:
+                created_ok, created_error = _exec_on_transport(
+                    transport,
+                    build_tmux_command(tmux_session_name, tmux_version,
+                                       utf8_locale=utf8_locale,
+                                       tmux_bin=tmux_bin))
+                if not created_ok:
+                    log_warning("Could not create the tmux session",
+                                tmux_session=tmux_session_name,
+                                error=created_error)
+                    # A create that ran out of time may still have made the
+                    # session, so tmux is asked. Where it is not there -- a full
+                    # disk, a /tmp tmux may not write -- the user still gets
+                    # into the host, in a plain shell.
+                    exists = tmux_session_exists(transport, tmux_session_name,
+                                                 tmux_bin=tmux_bin)
+                    if exists is None:
+                        return None, "Failed to create the tmux session"
+                    if exists is False:
+                        tmux_available = False
+                        tmux_unavailable = {'code': 'create_failed', 'platform': '',
+                                            'reason': created_error[:200]}
+
             if not tmux_available:
                 if reconnect_tmux_name:
                     # FAIL CLOSED. A retained reattach whose host has no tmux
@@ -1686,7 +1772,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                         "Refusing a tmux reattach on a host without tmux",
                         host=f"{host}:{port}",
                         tmux_session=reconnect_tmux_name)
-                    return None, TMUX_REATTACH_UNAVAILABLE_ERROR
+                    return None, (TMUX_REATTACH_UNANSWERED_ERROR
+                                  if tmux_available is None
+                                  else TMUX_REATTACH_UNAVAILABLE_ERROR)
                 log_warning(f"tmux not found on target host, falling back to regular shell",
                            host=f"{host}:{port}", reason=tmux_unavailable)
                 tmux_session_name = None
@@ -1706,15 +1794,17 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 # (unanswered probe) both fail closed, and nothing has been
                 # created, swapped or retired at this point.
                 if reconnect_tmux_name:
-                    if tmux_session_exists(
-                            transport, reconnect_tmux_name,
-                            tmux_bin=tmux_bin) is not True:
+                    exists = tmux_session_exists(
+                        transport, reconnect_tmux_name, tmux_bin=tmux_bin)
+                    if exists is not True:
                         log_warning(
                             "Refusing a tmux reattach: the retained session "
-                            "does not exist on the host",
-                            host=f"{host}:{port}",
+                            "could not be shown to exist on the host",
+                            host=f"{host}:{port}", exists=exists,
                             tmux_session=reconnect_tmux_name)
-                        return None, TMUX_REATTACH_GONE_ERROR
+                        return None, (TMUX_REATTACH_UNANSWERED_ERROR
+                                      if exists is None
+                                      else TMUX_REATTACH_GONE_ERROR)
 
                 # A REATTACH inherits the pane's own environment, and `-e`
                 # cannot change it (measured: no-op against an existing
@@ -1748,7 +1838,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
                 # NO session-level client is launched here.
                 #
-                # A brand-new connection CREATES the session detached; a
+                # A brand-new connection CREATED the session detached above; a
                 # reattach was just proven to exist and needs no command at
                 # all. Either way this transport ends up holding a tmux
                 # SESSION and no attached client, and every browser socket
@@ -1757,17 +1847,6 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 # An attached client launched here would be permanent and
                 # invisible: nothing resizes it, so `window-size smallest`
                 # would pin every real device to its 80x24 default forever.
-                if not reconnect_tmux_name:
-                    created_ok, created_error = _exec_on_transport(
-                        transport,
-                        build_tmux_command(tmux_session_name, tmux_version,
-                                           utf8_locale=utf8_locale,
-                                           tmux_bin=tmux_bin))
-                    if not created_ok:
-                        log_warning("Could not create the tmux session",
-                                    tmux_session=tmux_session_name,
-                                    error=created_error)
-                        return None, "Failed to create the tmux session"
                 channel = None
 
                 # A FRESH session is MEASURED too, not assumed good.
@@ -1852,6 +1931,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         # low-level errors cannot be used to probe remote hosts/ports.
         log_warning("SSH connection failed", host=f"{host}:{port}", error=str(e))
         return None, "SSH connection failed"
+    except HostSilent as e:
+        log_warning("SSH host silent after login", host=f"{host}:{port}", error=str(e))
+        return None, HOST_SILENT_ERROR
     except socket.timeout as e:
         log_warning("SSH connection timed out", host=f"{host}:{port}", error=str(e))
         return None, "Connection timeout - host unreachable"
@@ -2954,7 +3036,7 @@ def _apply_session_geometry(session_id, socketio_instance, target=None,
         if view.get('pty') == (cols, rows):
             continue
         try:
-            view['channel'].resize_pty(width=cols, height=rows)
+            view['channel'].resize_pty(**_pty_size(cols, rows))
             view['pty'] = (cols, rows)
             if view.get('tty'):
                 redrawn.append(view['tty'])
@@ -3201,9 +3283,10 @@ def open_session_view(session_id, socket_sid, cols, rows,
             if transport is None or not transport.is_active():
                 return False, "SSH transport is not active"
             channel = transport.open_session(timeout=10.0)
-            channel.get_pty('xterm-256color', target[0], target[1])
-            channel.exec_command(
-                _tmux(build_tmux_attach_command(tmux_session_name, tmux_version), tmux_bin))
+            with _answer_within(channel, 10.0):
+                channel.get_pty('xterm-256color', **_pty_size(*target))
+                channel.exec_command(
+                    _tmux(build_tmux_attach_command(tmux_session_name, tmux_version), tmux_bin))
             channel.settimeout(0.1)
         except Exception as exc:
             return False, str(exc)
@@ -3723,7 +3806,7 @@ def resize_terminal(session_id, rows, cols):
             session = sessions[session_id]
             channel = session['channel']
 
-        channel.resize_pty(width=cols, height=rows)
+        channel.resize_pty(**_pty_size(cols, rows))
         return True, None
     except Exception as e:
         return False, str(e)
@@ -3732,6 +3815,12 @@ def resize_terminal(session_id, rows, cols):
 # like "#{pane_in_mode}", i.e. a byte or two. Cap the read so a misbehaving or
 # hijacked remote cannot stream unbounded data into this worker.
 _TMUX_CONTROL_MAX_OUTPUT = 64
+
+# Printed just before a captured command's own output. bash runs ~/.bashrc for an
+# exec request too, and a line that prints (a welcome message) would otherwise be
+# read as part of tmux's answer. What comes before it may add this much.
+_TMUX_ANSWER_MARK = '__SSHDECK_ANSWER__'
+_TMUX_PREAMBLE_MAX = 4096
 
 def _get_tmux_control_lock(session_id):
     """Per-session lock for multi-step control sequences (query -> act), so two
@@ -3882,8 +3971,12 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         parts = ['tmux', subcommand] if no_target else ['tmux', subcommand, '-t', target]
         if extra_args:
             parts.extend(str(arg) for arg in extra_args)
-        command = _tmux(' '.join(shlex.quote(part) for part in parts),
+        command = _tmux(' '.join(_quote_arg(part) for part in parts),
                         tmux_bin)
+        if capture_output:
+            command = f'echo {_TMUX_ANSWER_MARK}; {command}'
+            answer_max = max_output or _TMUX_CONTROL_MAX_OUTPUT
+            max_output = answer_max + _TMUX_PREAMBLE_MAX
 
         # Bound the channel open too: on a half-open TCP, open_session with no
         # timeout blocks this eventlet SocketIO worker forever — the same bug
@@ -3891,7 +3984,8 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         # after the channel exists, so it cannot bound the open itself.
         control_channel = transport.open_session(timeout=3.0)
         control_channel.settimeout(3.0)
-        control_channel.exec_command(command)
+        with _answer_within(control_channel, 3.0):
+            control_channel.exec_command(command)
         # Recv_exit_status waits on an internal event and ignores the channel
         # timeout, so on a half-open TCP or a hung tmux it would block this
         # SocketIO handler forever. Poll exit_status_ready against a deadline
@@ -3916,7 +4010,9 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         if capture_output:
             stdout = _drain_tmux_output(control_channel, stdout, final=True,
                                         max_output=max_output)
-            if stdout is None:
+            if stdout is not None:
+                stdout = stdout.split(_TMUX_ANSWER_MARK.encode() + b'\n', 1)[-1]
+            if stdout is None or len(stdout) > answer_max:
                 return False, "tmux command produced too much output", ''
             return True, None, stdout.decode('utf-8', 'replace')
         return True, None, ''

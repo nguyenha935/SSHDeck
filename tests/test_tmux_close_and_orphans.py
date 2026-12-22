@@ -133,7 +133,7 @@ def test_kill_targets_the_exact_session_name():
     transport = _install_live('s-kill', 1, 'sshdeck_u_h_22_aaaa1111', [FakeExecChannel(0)])
     ok, err = ssh_manager.kill_tmux_session('s-kill')
     assert (ok, err) == (True, None)
-    assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_aaaa1111']
+    assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_aaaa1111'"]
 
 
 def test_kill_by_name_refuses_a_name_that_is_not_an_identifier():
@@ -161,6 +161,7 @@ def test_list_sessions_sends_no_target_and_parses_rows():
     ok, err, rows = ssh_manager.list_tmux_sessions('s-list')
     assert (ok, err) == (True, None)
     assert _commands(transport) == [
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
         "tmux list-sessions -F '#{session_name} #{session_created} #{session_attached}'"]
     assert rows == [
         {'name': 'sshdeck_u_h_22_aaaa1111', 'created': 1700000000, 'attached': 1},
@@ -221,7 +222,7 @@ def test_closing_a_live_session_kills_its_tmux_then_deletes_the_row(app):
                                   [FakeExecChannel(0)])
         client.emit('ssh_disconnect', {'session_id': 'live-ok'})
         events = _collect(client)
-        assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_cccc3333']
+        assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_cccc3333'"]
         assert _row(app, 'live-ok') is None
         assert ssh_manager.get_session('live-ok') is None
         names = [e['name'] for e in events]
@@ -313,7 +314,7 @@ def test_orphan_kill_runs_the_exact_kill_and_acks(app):
         client.emit('tmux_orphan_kill', {'session_id': 'k2-live',
                                          'name': 'sshdeck_u_h_22_dead0000'})
         events = {e['name']: e for e in _collect(client)}
-        assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_dead0000']
+        assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_dead0000'"]
         assert events['tmux_orphan_killed']['args'][0]['name'] == 'sshdeck_u_h_22_dead0000'
     finally:
         client.disconnect()

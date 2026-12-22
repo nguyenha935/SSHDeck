@@ -589,6 +589,8 @@ window.__i18n.en = {
         'tmux.provisioned': 'This host had no tmux: SSHDeck put tmux {version} in ~/.local/share/sshdeck/bin, so this session is kept when you close the page.',
         'tmux.unsupported': 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck has none for it.',
         'tmux.installFailed': 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck could not put its own there.',
+        'tmux.noAnswer': 'This session is not kept: the host did not answer the check for tmux, so this is a plain shell.',
+        'tmux.createFailed': 'This session is not kept: tmux could not start on the host ({reason}), so this is a plain shell.',
         'tmux.installed': 'This host had no tmux: SSHDeck installed tmux {version} with {manager}, so this session is kept when you close the page.',
         'connect.installingTmux': 'Installing tmux...',
 
@@ -619,7 +621,7 @@ window.__i18n.en = {
         'settings.appearanceScope': "The theme is saved to your account: your other devices take it the next time they load. The language is this browser's.",
         'settings.account': 'Account',
         'settings.username': 'Username',
-        'settings.scrollbackHint': 'From 50 to 10000 lines.',
+        'settings.scrollbackHint': 'From 50 to 10000 lines. In a tmux session the host keeps the history, and tmux there sets the limit.',
         'settings.diagnosticsScope': 'This device only. The server takes these reports from an administrator only.',
         'settings.diagnosticsOn': '{n} on',
         'settings.off': 'Off',
@@ -744,5 +746,6 @@ window.__i18n.en = {
         'terminal.searchNext': 'Next match',
         'terminal.searchClose': 'Close search',
         'terminal.searchPlaceholder': 'Search in terminal…',
-        'terminal.searchNoMatches': 'No matches'
+        'terminal.searchNoMatches': 'No matches',
+        'terminal.searchNotOnScreen': 'Not on screen'
     };

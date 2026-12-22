@@ -326,7 +326,7 @@ def test_resize_is_not_interaction(registry, monkeypatch):
         def __init__(self):
             self.sizes = []
 
-        def resize_pty(self, width, height):
+        def resize_pty(self, width, height, width_pixels=0, height_pixels=0):
             self.sizes.append((width, height))
 
     channel = _RecordingViewChannel()

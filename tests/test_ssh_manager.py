@@ -27,7 +27,7 @@ class FakeTransport:
     def set_keepalive(self, seconds):
         self.keepalive = seconds
 
-    def open_channel(self, kind, destination, source):
+    def open_channel(self, kind, destination, source, timeout=None):
         self.opened_channel = (kind, destination, source)
         return self.forward_channel
 
@@ -125,6 +125,12 @@ class FakeChannel:
         if self.on_has_session is not None and 'has-session' in command:
             self.on_has_session(command)
 
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
     def update_environment(self, environment):
         self.calls.append('update_environment')
         if self.env_error is not None:
@@ -188,7 +194,7 @@ class FakeChannel:
             return self.has_session_exit_status
         return self.probe_exit_status
 
-    def get_pty(self, term, width, height):
+    def get_pty(self, term, width, height, width_pixels=0, height_pixels=0):
         self.pty = (term, width, height)
         self.calls.append('get_pty')
 
@@ -410,12 +416,26 @@ def test_direct_supported_key_passes_pkey_not_password(
 
 EXPECTED_UTF8_ENV = '-e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8'
 
+
+def locale_question(name):
+    """The read-only `show-environment` command, as the host receives it."""
+    return 'sh -c ' + shlex.quote(
+        f"tmux show-environment -t '={name}' LC_CTYPE 2>&1")
+
+
 # The session-level launch is CREATE only.: a reattach runs no
 # launch command on the transport at all -- it proves the session with a
 # read-only has-session and each browser socket attaches its own client -- so
 # `attach-session` is no longer one of the verbs a transport-level launch can
 # wear, and a test that finds one has found a defect.
 TMUX_LAUNCH_VERBS = ('new-session', 'attach-session')
+
+
+def created_with(command, name):
+    """A whole create command: `command`, the new session's name, and the one
+    session option that keeps a detached session alive (see build_tmux_command)."""
+    return (f"{command} -s {name} \\; "
+            f"set-option -t '={name}:' destroy-unattached off")
 
 
 def tmux_channel_of(client):
@@ -494,34 +514,33 @@ def test_tailscale_tmux_uses_the_shared_utf8_session_env(monkeypatch):
     # `tmux -V` comes LAST so the channel's exit status is still tmux's own
     # availability signal.
     assert probe_channel.command == ssh_manager.TMUX_PROBE_COMMAND
-    assert probe_channel.command.endswith('tmux -V')
+    assert ssh_manager.TMUX_PROBE_SCRIPT.endswith('tmux -V')
     # Read-only, exact-match: has-session inspects and returns a status. It
     # cannot create, and `=name` cannot match anything but this session.
     assert exists_channel.command == (
-        'tmux has-session -t =existing_session 2>/dev/null')
+        "tmux has-session -t '=existing_session'")
     # Read-only: show-environment prints one variable. It does not attach,
     # resize, send input, respawn a pane or kill anything. `=name` is tmux's
-    # EXACT-match form, so the name can never act as a pattern; it goes through
-    # shlex.quote, which adds no quotes for a name made only of the characters
-    # the server whitelist allows and would add them for anything else.
+    # EXACT-match form, so the name can never act as a pattern; it is always in
+    # quotes, because zsh expands a bare `=name`.
     assert locale_channel.command == (
-        'tmux show-environment -t =existing_session LC_CTYPE 2>&1')
+        locale_question('existing_session'))
     # No create verb anywhere (W13-B5: a session that vanished cannot be
     # silently recreated under its identity) and no attach either: the command
     # each view will run is built separately, and it is attach-only.
     assert launch_channels_of(clients[0]) == []
     assert ssh_manager.build_tmux_attach_command('existing_session') == (
-        'tmux -u attach-session -t =existing_session')
+        "tmux -u attach-session -t '=existing_session'")
 
 
 @pytest.mark.parametrize('version,flag', [
     (None, ''), ((2, 9), ''), ((3, 1), ''),
-    ((3, 2), '-T hyperlinks '), ((3, 8), '-T hyperlinks '), ((4, 0), '-T hyperlinks ')])
+    ((3, 2), '-T hyperlinks,RGB '), ((3, 8), '-T hyperlinks,RGB '), ((4, 0), '-T hyperlinks,RGB ')])
 def test_the_attach_declares_hyperlinks_only_from_tmux_3_2(version, flag):
     """`-T` is a usage error before tmux 3.2, and an unknown version is not
     evidence the flag is accepted."""
     assert ssh_manager.build_tmux_attach_command('existing_session', version) == (
-        f'tmux -u {flag}attach-session -t =existing_session')
+        f"tmux -u {flag}attach-session -t '=existing_session'")
 
 
 def test_password_tmux_gets_the_same_command_as_tailscale(monkeypatch):
@@ -642,23 +661,24 @@ def test_probe_asks_for_the_locale_listing_and_still_ends_with_tmux_v():
     non-zero status and takes the raw-shell fallback. If the order were flipped,
     `locale -a` would decide the status and a tmux-less host would look fine.
     """
-    assert ssh_manager.TMUX_PROBE_COMMAND.startswith('locale -a')
-    assert ssh_manager.TMUX_PROBE_COMMAND.endswith('tmux -V')
-    assert ssh_manager.TMUX_PROBE_SENTINEL in ssh_manager.TMUX_PROBE_COMMAND
-    assert ssh_manager.TMUX_PROBE_SHELL_SENTINEL \
-        in ssh_manager.TMUX_PROBE_COMMAND
+    script = ssh_manager.TMUX_PROBE_SCRIPT
+    assert script.startswith('locale -a')
+    assert script.endswith('tmux -V')
+    assert ssh_manager.TMUX_PROBE_SENTINEL in script
+    assert ssh_manager.TMUX_PROBE_SHELL_SENTINEL in script
     # `locale -a` on a host without it, and `getent` on a host without it,
     # must not write to the channel.
-    assert '2>/dev/null' in ssh_manager.TMUX_PROBE_COMMAND
+    assert '2>/dev/null' in script
     # W13-A1 discovery rides the SAME one round trip: uid from `id -u`
     # (kernel-trusted), never $USER, and the shell sentinel sits between the
     # getent segment and `tmux -V` so the exit status stays tmux's.
-    assert 'getent passwd "$(id -u)"' in ssh_manager.TMUX_PROBE_COMMAND
-    assert '$USER' not in ssh_manager.TMUX_PROBE_COMMAND
-    assert ssh_manager.TMUX_PROBE_COMMAND.index(
-        ssh_manager.TMUX_PROBE_SENTINEL) < ssh_manager.TMUX_PROBE_COMMAND.index(
-        ssh_manager.TMUX_PROBE_SHELL_SENTINEL) < \
-        ssh_manager.TMUX_PROBE_COMMAND.rindex('tmux -V')
+    assert 'getent passwd "$(id -u)"' in script
+    assert '$USER' not in script
+    assert script.index(ssh_manager.TMUX_PROBE_SENTINEL) < script.index(
+        ssh_manager.TMUX_PROBE_SHELL_SENTINEL) < script.rindex('tmux -V')
+    # And `sh` runs it: the account's own shell may be fish or tcsh, which
+    # cannot parse it (fish then answers exit status 0 and nothing else).
+    assert shlex.split(ssh_manager.TMUX_PROBE_COMMAND) == ['sh', '-c', script]
 
 
 @pytest.mark.parametrize(
@@ -675,7 +695,11 @@ def test_probe_asks_for_the_locale_listing_and_still_ends_with_tmux_v():
         ('', 'C.UTF-8'),
         (None, 'C.UTF-8'),
         ('POSIX\nC\n', 'C.UTF-8'),
-        ('vi_VN.UTF-8\nde_DE.UTF-8\n', 'C.UTF-8'),
+        # None of the candidates (RHEL 7 spells it en_US.utf8 and has no C.*):
+        # a UTF-8 locale the host lists, never one it lacks.
+        ('en_US\nen_US.iso88591\nen_US.utf8\nvi_VN.utf8\n', 'en_US.utf8'),
+        ('POSIX\nvi_VN.UTF-8\nde_DE.UTF-8\n', 'vi_VN.UTF-8'),
+        ('x; reboot.UTF-8\nPOSIX\n', 'C.UTF-8'),
     ],
 )
 def test_locale_resolution_picks_the_hosts_own_spelling(listing, expected):
@@ -773,10 +797,9 @@ def test_a_host_with_no_locale_listing_keeps_the_historical_command(monkeypatch)
 
     assert error is None
     tmux_channel = tmux_channel_of(clients[0])
-    assert tmux_channel.command == (
-        f'tmux -u new-session -d {EXPECTED_UTF8_ENV} '
-        f'-s {ssh_manager.sessions[session_id]["tmux_session_name"]}'
-    )
+    assert tmux_channel.command == created_with(
+        f'tmux -u new-session -d {EXPECTED_UTF8_ENV}',
+        ssh_manager.sessions[session_id]['tmux_session_name'])
     ssh_manager.close_session(session_id)
 
 
@@ -860,7 +883,7 @@ def test_attach_cannot_retrofit_an_existing_pane_and_the_code_says_so():
                                            utf8_locale='C.utf8')
     # Preservation: the exact session name is what brings the pane back, and
     # attach-session is the whole verb -- nothing here can create or modify.
-    assert reattach == 'tmux -u attach-session -t =sess_abc'
+    assert reattach == "tmux -u attach-session -t '=sess_abc'"
     # No environment is offered on the attach at all, so it cannot even look
     # like a repair; the locale belongs to the fresh launch only.
     assert ' -e ' not in reattach
@@ -1063,7 +1086,8 @@ def test_a_server_that_refuses_a_bare_session_falls_back_to_invoke_shell(
     assert error is None
     assert session_id in ssh_manager.sessions
     assert clients[0].shell_kwargs == {
-        'term': 'xterm-256color', 'width': 80, 'height': 24}
+        'term': 'xterm-256color', 'width': 80, 'height': 24,
+        'width_pixels': 1280, 'height_pixels': 768}
     assert clients[0].channel.timeout == 0.1
     # No env was recorded anywhere: the fallback cannot make the request, and
     # that is a degradation, not a failure.
@@ -1287,14 +1311,14 @@ def test_pre_3_2_tmux_keeps_the_client_side_prefix():
     a tmux server's environment is fixed by whichever client started it.
     """
     fresh = ssh_manager.build_tmux_command('s1', (2, 9))
-    assert fresh == (
-        'env LANG=C.UTF-8 LC_CTYPE=C.UTF-8 tmux -u new-session -d -s s1')
+    assert fresh == created_with(
+        'env LANG=C.UTF-8 LC_CTYPE=C.UTF-8 tmux -u new-session -d', 's1')
 
     # The attach is built by its own function, which takes no version at all:
     # there is nothing version-gated left in it, so an old server and a new one
     # get the identical command.
     reattach = ssh_manager.build_tmux_attach_command('s1')
-    assert reattach == 'tmux -u attach-session -t =s1'
+    assert reattach == "tmux -u attach-session -t '=s1'"
     assert ' -e ' not in reattach
 
 
@@ -1310,7 +1334,7 @@ def test_unreadable_tmux_version_takes_the_conservative_path():
     assert ' -e ' not in fresh
 
     reattach = ssh_manager.build_tmux_attach_command('s1')
-    assert reattach == 'tmux -u attach-session -t =s1'
+    assert reattach == "tmux -u attach-session -t '=s1'"
 
 
 def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
@@ -1323,7 +1347,7 @@ def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
     failure, never a replacement pane wearing the retained identity.
     """
     reattach = ssh_manager.build_tmux_attach_command('tmux_alice_host_22_abc')
-    assert reattach == 'tmux -u attach-session -t =tmux_alice_host_22_abc'
+    assert reattach == "tmux -u attach-session -t '=tmux_alice_host_22_abc'"
     # The create verb and its attach-or-create flag must be absent ENTIRELY:
     # `new-session -A` is what silently manufactured a replacement identity.
     assert 'new-session' not in reattach
@@ -1335,20 +1359,20 @@ def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
     assert 'new-session' in fresh
     assert '-A' not in fresh
     assert 'attach-session' not in fresh
-    assert fresh.endswith(' -s tmux_alice_host_22_abc')
+    assert ' -s tmux_alice_host_22_abc ' in fresh
 
 
 def test_reattach_target_is_shell_quoted_so_a_name_cannot_break_out():
     """Defence in depth behind the server-side whitelist.
 
     A reconnect name is already refused unless it matches
-    ^[A-Za-z0-9_]{1,190}$, and such a name needs no quoting -- so the quoting
-    must be proven with a name the whitelist would reject, or the assertion is
-    vacuous. shlex.quote is what guarantees a name can never become a second
-    command or a second argument even if it reached here another way.
+    ^[A-Za-z0-9_]{1,190}$ -- so the escaping must be proven with a name the
+    whitelist would reject, or the assertion is vacuous. shlex.quote is what
+    guarantees a name can never become a second command or a second argument
+    even if it reached here another way.
     """
     plain = ssh_manager.build_tmux_attach_command('s1')
-    assert plain == 'tmux -u attach-session -t =s1'
+    assert plain == "tmux -u attach-session -t '=s1'"
 
     hostile = ssh_manager.build_tmux_attach_command('a; reboot')
     assert hostile == "tmux -u attach-session -t '=a; reboot'"
@@ -1388,7 +1412,7 @@ def test_tmux_session_exists_reads_the_exit_status_and_never_creates():
     assert ssh_manager.tmux_session_exists(RecordingTransport(), '') is None
     # Every command issued was the read-only exact-match question.
     for channel in transport.channels:
-        assert channel.command == 'tmux has-session -t =sshdeck_live 2>/dev/null'
+        assert channel.command == "tmux has-session -t '=sshdeck_live'"
         assert 'new-session' not in channel.command
         assert '-A' not in channel.command
 
@@ -1397,7 +1421,7 @@ class RecordingTransport:
     def __init__(self):
         self.channels = []
 
-    def open_session(self):
+    def open_session(self, timeout=None):
         channel = FakeChannel()
         self.channels.append(channel)
         return channel
@@ -1410,7 +1434,7 @@ class RecordingTransportWithStatus:
         self.exit_status = exit_status
         self.channels = []
 
-    def open_session(self):
+    def open_session(self, timeout=None):
         channel = FakeChannel()
         channel.has_session_exit_status = self.exit_status
         # Make EVERY exec on this channel answer the has-session status, not
@@ -1421,7 +1445,7 @@ class RecordingTransportWithStatus:
 
 
 class RaisingTransport:
-    def open_session(self):
+    def open_session(self, timeout=None):
         raise OSError('channel unavailable')
 
 
@@ -1446,8 +1470,8 @@ def test_a_reattach_with_the_session_present_is_attach_only(monkeypatch):
     commands = [c.command for c in clients[0].transport.session_channels]
     assert commands == [
         ssh_manager.TMUX_PROBE_COMMAND,
-        'tmux has-session -t =sshdeck_retained 2>/dev/null',
-        'tmux show-environment -t =sshdeck_retained LC_CTYPE 2>&1',
+        "tmux has-session -t '=sshdeck_retained'",
+        locale_question('sshdeck_retained'),
     ]
     # The session registered is the RETAINED one -- no fresh name was minted.
     assert ssh_manager.sessions[session_id]['tmux_session_name'] == (
@@ -1490,7 +1514,7 @@ def test_a_reattach_fails_closed_when_the_session_is_gone_at_execution(
     # never asked what locale it has.
     assert commands == [
         ssh_manager.TMUX_PROBE_COMMAND,
-        'tmux has-session -t =sshdeck_vanished 2>/dev/null',
+        "tmux has-session -t '=sshdeck_vanished'",
     ]
 
 
@@ -1537,7 +1561,7 @@ def test_the_existence_check_runs_before_anything_could_have_created(
 
     assert error is None
     assert seen_at_check['command'] == (
-        'tmux has-session -t =sshdeck_ordered 2>/dev/null')
+        "tmux has-session -t '=sshdeck_ordered'")
     assert seen_at_check['launches'] == [], (
         'a tmux launch had already run when existence was checked, so the '
         'check can no longer prevent a replacement pane')
@@ -1548,10 +1572,12 @@ def test_a_reattach_fails_closed_when_existence_cannot_be_confirmed(
         monkeypatch):
     """An UNANSWERED existence check is failure, not optimism.
 
-    None must be treated exactly like False: if the host will not confirm the
-    session exists, the attach is refused. Rounding None to "probably there"
-    would hand the user an attach that exits immediately -- or, worse, the
-    very replacement pane this check exists to prevent.
+    None is refused like False: if the host will not confirm the session
+    exists, there is no attach. Rounding None to "probably there" would hand
+    the user an attach that exits immediately -- or, worse, the very
+    replacement pane this check exists to prevent. But the message differs: a
+    user told the session "no longer exists" drops the offer, and the work
+    still running there with it.
     """
 
     class RaisingAfterProbeTransport:
@@ -1566,10 +1592,10 @@ def test_a_reattach_fails_closed_when_existence_cannot_be_confirmed(
         def set_keepalive(self, seconds):
             self.keepalive = seconds
 
-        def open_channel(self, kind, destination, source):
+        def open_channel(self, kind, destination, source, timeout=None):
             return self.forward_channel
 
-        def open_session(self):
+        def open_session(self, timeout=None):
             channel = FakeChannel()
             if self.owner is not None and self.owner.probe_locale_listing:
                 channel.locale_listing = self.owner.probe_locale_listing
@@ -1597,7 +1623,7 @@ def test_a_reattach_fails_closed_when_existence_cannot_be_confirmed(
         reconnect_tmux_name='sshdeck_unconfirmed')
 
     assert session_id is None
-    assert error == ssh_manager.TMUX_REATTACH_GONE_ERROR
+    assert error == ssh_manager.TMUX_REATTACH_UNANSWERED_ERROR
     assert len(ssh_manager.sessions) == 0
     for command in [c.command for c in clients[0].transport.session_channels]:
         # A channel whose exec_command never ran has command=None; neither
@@ -1676,7 +1702,7 @@ def test_a_fresh_session_never_checks_existence_and_creates_its_own_name(
     assert created.startswith(ssh_manager.config.TMUX_SESSION_PREFIX + '_')
     assert created != 'sshdeck_retained'
     assert any(c.startswith('tmux -u new-session')
-               and c.endswith(f' -s {created}') for c in commands)
+               and f' -s {created} ' in c for c in commands)
     ssh_manager.close_session(session_id)
 
 

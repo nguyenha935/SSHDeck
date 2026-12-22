@@ -121,6 +121,8 @@ window.__i18n.es = {
         'tmux.provisioned': 'Este host no tenía tmux: SSHDeck colocó tmux {version} en ~/.local/share/sshdeck/bin, así que esta sesión se conserva al cerrar la página.',
         'tmux.unsupported': 'Esta sesión no se conserva: el host ({platform}) no tiene tmux y SSHDeck no tiene uno para él.',
         'tmux.installFailed': 'Esta sesión no se conserva: el host ({platform}) no tiene tmux y SSHDeck no pudo colocar el suyo.',
+        'tmux.noAnswer': 'Esta sesión no se conserva: el host no respondió a la comprobación de tmux, así que es un shell normal.',
+        'tmux.createFailed': 'Esta sesión no se conserva: tmux no pudo iniciarse en el host ({reason}), así que es un shell normal.',
         'tmux.installed': 'Este host no tenía tmux: SSHDeck instaló tmux {version} con {manager}, así que esta sesión se conserva al cerrar la página.',
         'connect.installingTmux': 'Instalando tmux...',
 
@@ -151,7 +153,7 @@ window.__i18n.es = {
         'settings.appearanceScope': 'El tema se guarda en tu cuenta: tus otros dispositivos lo toman la próxima vez que carguen. El idioma es solo de este navegador.',
         'settings.account': 'Cuenta',
         'settings.username': 'Nombre de usuario',
-        'settings.scrollbackHint': 'De 50 a 10000 líneas.',
+        'settings.scrollbackHint': 'De 50 a 10000 líneas. En una sesión de tmux el host guarda el historial, y su tmux fija el límite.',
         'settings.diagnosticsScope': 'Solo este dispositivo. El servidor acepta estos informes solo de un administrador.',
         'settings.diagnosticsOn': '{n} activado(s)',
         'settings.off': 'Desactivado',
@@ -725,5 +727,6 @@ window.__i18n.es = {
         'terminal.searchNext': 'Resultado siguiente',
         'terminal.searchClose': 'Cerrar búsqueda',
         'terminal.searchPlaceholder': 'Buscar en la terminal…',
-        'terminal.searchNoMatches': 'Sin resultados'
+        'terminal.searchNoMatches': 'Sin resultados',
+        'terminal.searchNotOnScreen': 'No en pantalla'
     };
