@@ -372,9 +372,9 @@ def test_create_ssh_connection_kills_new_tmux_when_startup_delivery_fails(monkey
     # contract.
     assert tmux_channel.command == ssh_manager.build_tmux_command(
         tmux_session_name, (3, 4))
-    assert tmux_channel.command == (
+    assert tmux_channel.command.startswith(
         f'tmux -u new-session -d -e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8 '
-        f'-s {tmux_session_name}'
+        f'-s {tmux_session_name} '
     )
     assert kill_channel.command == f'tmux kill-session -t {tmux_session_name}'
     assert probe_channel.close_calls == 1

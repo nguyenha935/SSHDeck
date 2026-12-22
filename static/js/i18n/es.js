@@ -152,7 +152,7 @@ window.__i18n.es = {
         'settings.appearanceScope': 'El tema se guarda en tu cuenta: tus otros dispositivos lo toman la próxima vez que carguen. El idioma es solo de este navegador.',
         'settings.account': 'Cuenta',
         'settings.username': 'Nombre de usuario',
-        'settings.scrollbackHint': 'De 50 a 10000 líneas.',
+        'settings.scrollbackHint': 'De 50 a 10000 líneas. En una sesión de tmux el host guarda el historial, y su tmux fija el límite.',
         'settings.diagnosticsScope': 'Solo este dispositivo. El servidor acepta estos informes solo de un administrador.',
         'settings.diagnosticsOn': '{n} activado(s)',
         'settings.off': 'Desactivado',

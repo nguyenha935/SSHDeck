@@ -592,6 +592,24 @@ TMUX_REATTACH_UNANSWERED_ERROR = (
     'may still be running there, so try again in a moment')
 HOST_SILENT_ERROR = 'The host accepted the login but did not open a shell in time'
 
+# ── A server of SSHDeck's own ─────────────────────────────────────────────────
+#
+# What is set on SSHDeck's own tmux server (`-L sshdeck`), never on a host's own
+# tmux, before a session is created there; both apply only to panes created
+# afterwards.
+#   * history-limit: tmux keeps 2000 lines unless told otherwise, and the page
+#     offers up to 10000 (terminal-manager.js SCROLLBACK_MAX). A limit the
+#     user's ~/.tmux.conf sets stands.
+#   * default-terminal: the programs in a pane look TERM up on the HOST. One old
+#     enough to have no tmux is often too old to know tmux-256color, and there
+#     clear, top and every full-screen program fail.
+SSHDECK_SERVER_SETUP = (
+    "start-server \\; "
+    "if-shell -F '#{==:#{history-limit},2000}' 'set-option -g history-limit 10000' \\; "
+    "if-shell 'if command -v infocmp >/dev/null; then "
+    "infocmp \"#{default-terminal}\" >/dev/null 2>&1; fi' "
+    "'' 'set-option -g default-terminal screen-256color' \\; ")
+
 # ── A tmux for hosts whose PATH has none ─────────────────────────────────────
 #
 # OWNER RULING 2026-10-08: a host without tmux gets one, without asking. The
@@ -968,8 +986,16 @@ def build_tmux_command(tmux_session_name, tmux_version, utf8_locale=None,
     # would be counted by `window-size smallest` forever (at its 80x24 default,
     # since nothing ever resizes it) and would pin every real device to that
     # size. Each browser socket attaches for itself instead.
-    return prefix + _tmux(f'tmux -u new-session -d{env_args} '
-                          f'-s {tmux_session_name}', tmux_bin)
+    #
+    # A ~/.tmux.conf with `destroy-unattached on` ends a session the moment no
+    # client is attached, i.e. this one as it is created. The option is turned
+    # off for this session alone, in the same command so tmux has no chance to
+    # act in between.
+    setup = SSHDECK_SERVER_SETUP if tmux_bin == SSHDECK_TMUX else ''
+    return prefix + _tmux(
+        f'tmux -u {setup}new-session -d{env_args} -s {tmux_session_name} \\; '
+        f"set-option -t {_quote_arg(f'={tmux_session_name}:')} "
+        'destroy-unattached off', tmux_bin)
 
 
 def build_tmux_attach_command(tmux_session_name, tmux_version=None):

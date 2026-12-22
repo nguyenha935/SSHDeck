@@ -140,7 +140,7 @@ window.__i18n.de = {
         'settings.appearanceScope': 'Das Design wird in deinem Konto gespeichert: deine anderen Geräte übernehmen es beim nächsten Laden. Die Sprache gilt nur für diesen Browser.',
         'settings.account': 'Konto',
         'settings.username': 'Benutzername',
-        'settings.scrollbackHint': 'Von 50 bis 10000 Zeilen.',
+        'settings.scrollbackHint': 'Von 50 bis 10000 Zeilen. In einer tmux-Sitzung bewahrt der Host den Verlauf auf, und tmux dort bestimmt die Grenze.',
         'settings.diagnosticsScope': 'Nur dieses Gerät. Der Server nimmt diese Berichte nur von Administratoren an.',
         'settings.diagnosticsOn': '{n} an',
         'settings.off': 'Aus',

@@ -11,7 +11,10 @@ a tmux off PATH, the copy, the tmux commands -- and every connection goes
 through the real create_ssh_connection.
 """
 import hashlib
+import platform
 import re
+import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -269,7 +272,8 @@ def test_a_linux_host_without_any_tmux_gets_sshdecks(monkeypatch):
     assert session['tmux_bin'] == ssh_manager.SSHDECK_TMUX
     assert ssh_manager.get_session(session_id)['tmux_provisioned'] == ssh_manager.STATIC_TMUX_VERSION
     create = [c for c in host.commands if 'new-session' in c]
-    assert create[0].startswith(ssh_manager.SSHDECK_TMUX + ' -u new-session')
+    assert create[0].startswith(
+        f'{ssh_manager.SSHDECK_TMUX} -u {ssh_manager.SSHDECK_SERVER_SETUP}new-session')
 
 
 def test_each_copy_lands_under_its_own_name_and_is_renamed_into_place(monkeypatch):
@@ -505,7 +509,8 @@ def test_sshdecks_copy_wins_over_a_tmux_the_host_gains_later(monkeypatch):
     assert _registered(session_id)['tmux_bin'] == ssh_manager.SSHDECK_TMUX
     assert not any(ssh_manager.TMUX_LOCATE_SENTINEL in c for c in host.commands)
     create = [c for c in host.commands if 'new-session' in c]
-    assert create[0].startswith(ssh_manager.SSHDECK_TMUX + ' -u new-session')
+    assert create[0].startswith(
+        f'{ssh_manager.SSHDECK_TMUX} -u {ssh_manager.SSHDECK_SERVER_SETUP}new-session')
 
 
 def test_sshdecks_copy_runs_its_own_server():
@@ -513,3 +518,83 @@ def test_sshdecks_copy_runs_its_own_server():
     assert ssh_manager.SSHDECK_TMUX == ssh_manager.SSHDECK_TMUX_PATH + ' -L sshdeck'
     command = ssh_manager._tmux('tmux kill-session -t =s', ssh_manager.SSHDECK_TMUX)
     assert command == '"$HOME/.local/share/sshdeck/bin/tmux" -L sshdeck kill-session -t =s'
+
+
+# ---- what a session on SSHDeck's own server is given, in the shipped tmux -----
+
+@pytest.fixture
+def own_server(tmp_path):
+    """Run commands as a login shell on a host with SSHDeck's copy would, on a
+    socket of this test's own."""
+    arch = platform.machine()
+    if platform.system() != 'Linux' or arch not in ssh_manager.STATIC_TMUX_ARCHES:
+        pytest.skip('the shipped tmux runs on Linux x86_64 and aarch64')
+    copy = tmp_path / '.local/share/sshdeck/bin/tmux'
+    copy.parent.mkdir(parents=True)
+    copy.write_bytes((VENDOR / f'tmux-{ssh_manager.STATIC_TMUX_VERSION}-linux-{arch}').read_bytes())
+    copy.chmod(0o755)
+    bin_dir = tmp_path / 'bin'
+    bin_dir.mkdir()
+    env = {'HOME': str(tmp_path), 'TMUX_TMPDIR': str(tmp_path), 'SHELL': '/bin/sh',
+           'PATH': f'{bin_dir}:/usr/bin:/bin'}
+
+    def host_knows(known):
+        infocmp = bin_dir / 'infocmp'
+        infocmp.write_text(f'#!/bin/sh\nexit {0 if known else 1}\n')
+        infocmp.chmod(0o755)
+
+    def run(command):
+        done = subprocess.run(['sh', '-c', command], env=env, timeout=20,
+                              capture_output=True, text=True)
+        assert done.returncode == 0, (command, done.stderr)
+        return done.stdout.strip()
+
+    def create(name='s1'):
+        run(ssh_manager.build_tmux_command(name, (3, 8), tmux_bin=ssh_manager.SSHDECK_TMUX))
+
+    def ask(fmt):
+        return run(ssh_manager._tmux(
+            f"tmux display-message -p -t '=s1:' '{fmt}'", ssh_manager.SSHDECK_TMUX))
+
+    host_knows(True)
+    yield type('OwnServer', (), {
+        'home': tmp_path, 'run': staticmethod(run), 'create': staticmethod(create),
+        'ask': staticmethod(ask), 'host_knows': staticmethod(host_knows)})
+    subprocess.run([str(copy), '-L', 'sshdeck', 'kill-server'], env=env, timeout=20,
+                   capture_output=True)
+
+
+def test_its_panes_keep_as_many_lines_as_the_scrollback_setting_offers(own_server):
+    own_server.create()
+    page = (ROOT / 'static/js/terminal-manager.js').read_text()
+    offered = re.search(r'SCROLLBACK_MAX: (\d+),', page).group(1)
+    assert own_server.ask('#{history_limit} #{default-terminal}') == f'{offered} tmux-256color'
+
+
+def test_a_history_limit_the_user_set_stands(own_server):
+    (own_server.home / '.tmux.conf').write_text('set -g history-limit 50000\n')
+    own_server.create()
+    assert own_server.ask('#{history_limit}') == '50000'
+
+
+def test_a_host_that_does_not_know_tmux_256color_gets_a_terminal_it_knows(own_server):
+    """The programs in a pane look TERM up on the host, not in the tmux binary."""
+    own_server.host_knows(False)
+    own_server.create()
+    assert own_server.ask('#{default-terminal}') == 'screen-256color'
+
+
+def test_a_config_that_ends_unattached_sessions_does_not_end_this_one(own_server):
+    (own_server.home / '.tmux.conf').write_text('set -g destroy-unattached on\n')
+    own_server.create()
+    time.sleep(0.3)
+    assert own_server.ask('#{session_name}') == 's1'
+
+
+def test_nothing_is_set_on_a_tmux_of_the_hosts_own():
+    for tmux_bin in (None, ssh_manager.TMUX_CANDIDATES[0]):
+        command = ssh_manager.build_tmux_command('s1', (3, 4), tmux_bin=tmux_bin)
+        assert ' -g ' not in command and 'start-server' not in command
+        # One option, on the new session alone.
+        assert command.count('set-option') == 1
+        assert "set-option -t '=s1:' destroy-unattached off" in command

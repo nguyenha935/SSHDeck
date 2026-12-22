@@ -152,7 +152,7 @@ window.__i18n.fr = {
         'settings.appearanceScope': 'Le thème est enregistré dans votre compte : vos autres appareils le prennent au prochain chargement. La langue ne concerne que ce navigateur.',
         'settings.account': 'Compte',
         'settings.username': "Nom d'utilisateur",
-        'settings.scrollbackHint': 'De 50 à 10000 lignes.',
+        'settings.scrollbackHint': 'De 50 à 10000 lignes. Dans une session tmux, l\'hôte garde l\'historique, et son tmux fixe la limite.',
         'settings.diagnosticsScope': "Cet appareil uniquement. Le serveur n'accepte ces rapports que d'un administrateur.",
         'settings.diagnosticsOn': '{n} activé(s)',
         'settings.off': 'Désactivé',

@@ -140,7 +140,7 @@ window.__i18n.zh = {
         'settings.appearanceScope': '主题保存在你的账户中：你的其他设备在下次加载时应用。语言只对此浏览器生效。',
         'settings.account': '账户',
         'settings.username': '用户名',
-        'settings.scrollbackHint': '50 到 10000 行。',
+        'settings.scrollbackHint': '50 到 10000 行。tmux 会话的历史保存在主机上，由主机上的 tmux 决定上限。',
         'settings.diagnosticsScope': '仅此设备。服务器只接受管理员的这些报告。',
         'settings.diagnosticsOn': '已开启 {n} 项',
         'settings.off': '关闭',

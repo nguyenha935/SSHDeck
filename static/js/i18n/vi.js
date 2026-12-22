@@ -614,7 +614,7 @@ window.__i18n.vi = {
         'settings.appearanceScope': 'Theme lưu theo tài khoản: các máy khác nhận ở lần tải trang sau. Ngôn ngữ chỉ cho trình duyệt này.',
         'settings.account': 'Tài khoản',
         'settings.username': 'Tên đăng nhập',
-        'settings.scrollbackHint': 'Từ 50 đến 10000 dòng.',
+        'settings.scrollbackHint': 'Từ 50 đến 10000 dòng. Với phiên tmux, lịch sử nằm trên máy đích, và tmux ở đó quyết định giới hạn.',
         'settings.diagnosticsScope': 'Chỉ thiết bị này. Server chỉ nhận các báo cáo này từ quản trị viên.',
         'settings.diagnosticsOn': '{n} đang bật',
         'settings.off': 'Tắt',

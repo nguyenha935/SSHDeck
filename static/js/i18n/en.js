@@ -620,7 +620,7 @@ window.__i18n.en = {
         'settings.appearanceScope': "The theme is saved to your account: your other devices take it the next time they load. The language is this browser's.",
         'settings.account': 'Account',
         'settings.username': 'Username',
-        'settings.scrollbackHint': 'From 50 to 10000 lines.',
+        'settings.scrollbackHint': 'From 50 to 10000 lines. In a tmux session the host keeps the history, and tmux there sets the limit.',
         'settings.diagnosticsScope': 'This device only. The server takes these reports from an administrator only.',
         'settings.diagnosticsOn': '{n} on',
         'settings.off': 'Off',

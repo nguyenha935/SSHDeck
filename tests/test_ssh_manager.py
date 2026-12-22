@@ -429,6 +429,13 @@ def locale_question(name):
 TMUX_LAUNCH_VERBS = ('new-session', 'attach-session')
 
 
+def created_with(command, name):
+    """A whole create command: `command`, the new session's name, and the one
+    session option that keeps a detached session alive (see build_tmux_command)."""
+    return (f"{command} -s {name} \\; "
+            f"set-option -t '={name}:' destroy-unattached off")
+
+
 def tmux_channel_of(client):
     """The channel tmux actually ran on, found by its COMMAND.
 
@@ -782,10 +789,9 @@ def test_a_host_with_no_locale_listing_keeps_the_historical_command(monkeypatch)
 
     assert error is None
     tmux_channel = tmux_channel_of(clients[0])
-    assert tmux_channel.command == (
-        f'tmux -u new-session -d {EXPECTED_UTF8_ENV} '
-        f'-s {ssh_manager.sessions[session_id]["tmux_session_name"]}'
-    )
+    assert tmux_channel.command == created_with(
+        f'tmux -u new-session -d {EXPECTED_UTF8_ENV}',
+        ssh_manager.sessions[session_id]['tmux_session_name'])
     ssh_manager.close_session(session_id)
 
 
@@ -1297,8 +1303,8 @@ def test_pre_3_2_tmux_keeps_the_client_side_prefix():
     a tmux server's environment is fixed by whichever client started it.
     """
     fresh = ssh_manager.build_tmux_command('s1', (2, 9))
-    assert fresh == (
-        'env LANG=C.UTF-8 LC_CTYPE=C.UTF-8 tmux -u new-session -d -s s1')
+    assert fresh == created_with(
+        'env LANG=C.UTF-8 LC_CTYPE=C.UTF-8 tmux -u new-session -d', 's1')
 
     # The attach is built by its own function, which takes no version at all:
     # there is nothing version-gated left in it, so an old server and a new one
@@ -1345,7 +1351,7 @@ def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
     assert 'new-session' in fresh
     assert '-A' not in fresh
     assert 'attach-session' not in fresh
-    assert fresh.endswith(' -s tmux_alice_host_22_abc')
+    assert ' -s tmux_alice_host_22_abc ' in fresh
 
 
 def test_reattach_target_is_shell_quoted_so_a_name_cannot_break_out():
@@ -1688,7 +1694,7 @@ def test_a_fresh_session_never_checks_existence_and_creates_its_own_name(
     assert created.startswith(ssh_manager.config.TMUX_SESSION_PREFIX + '_')
     assert created != 'sshdeck_retained'
     assert any(c.startswith('tmux -u new-session')
-               and c.endswith(f' -s {created}') for c in commands)
+               and f' -s {created} ' in c for c in commands)
     ssh_manager.close_session(session_id)
 
 
