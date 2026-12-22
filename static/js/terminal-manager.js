@@ -1475,6 +1475,15 @@ const TerminalManager = {
             }
             return focus.apply(textarea, args);
         };
+        // xterm answers a context menu with textarea.select(), which focuses
+        // past that guard, and Android raises one on a long press. Only where a
+        // finger is the pointer: a mouse keeps its right click.
+        terminal.element.addEventListener('contextmenu', (event) => {
+            if (window.matchMedia('(pointer: coarse) and (hover: none)').matches) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }, true);
     },
 
     // A touch shell with the composer on screen: the composer is the only
