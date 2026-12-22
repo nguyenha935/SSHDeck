@@ -393,6 +393,25 @@ def test_connects_in_progress_count_towards_the_users_limit(monkeypatch):
     assert not ssh_manager._pending_by_user
 
 
+# ---- a failed connect leaves a trace ----------------------------------------
+
+@pytest.mark.parametrize('raised, message', [
+    (paramiko.AuthenticationException('refused'), 'SSH authentication failed'),
+    (socket.timeout('timed out'), 'SSH connection timed out'),
+])
+def test_a_failed_connect_says_so_in_the_log(monkeypatch, raised, message):
+    def connect(self, **kwargs):
+        raise raised
+
+    logged = []
+    monkeypatch.setattr(paramiko.SSHClient, 'connect', connect)
+    monkeypatch.setattr(ssh_manager, 'log_warning',
+                        lambda text, **values: logged.append((text, values)))
+    transport, error = ssh_manager._build_transport('box', 22, 'u', password='pw')
+    assert transport is None and error
+    assert [(text, values['host']) for text, values in logged] == [(message, 'box:22')]
+
+
 # ---- no handler keeps a database connection while it waits for a host -------
 
 SESSION = 'waiting'

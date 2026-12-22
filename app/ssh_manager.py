@@ -1843,14 +1843,17 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         bastion_client = None
         return result, None
 
-    except paramiko.AuthenticationException:
+    except paramiko.AuthenticationException as e:
+        log_warning("SSH authentication failed", host=f"{host}:{port}",
+                    username=username, error=str(e))
         return None, "Authentication failed - invalid credentials"
     except paramiko.SSHException as e:
         # Detail to the server log only; the client gets a generic message so
         # low-level errors cannot be used to probe remote hosts/ports.
         log_warning("SSH connection failed", host=f"{host}:{port}", error=str(e))
         return None, "SSH connection failed"
-    except socket.timeout:
+    except socket.timeout as e:
+        log_warning("SSH connection timed out", host=f"{host}:{port}", error=str(e))
         return None, "Connection timeout - host unreachable"
     except socket.error as e:
         log_warning("SSH network error", host=f"{host}:{port}", error=str(e))
