@@ -504,9 +504,11 @@ TMUX_UTF8_ENV_NAMES = ('LANG', 'LC_CTYPE')
 # already runs, against this candidate list in order. The value sent is the
 # host's own spelling, taken verbatim from its `locale -a`, because that is the
 # string its setlocale will resolve.
-TMUX_UTF8_LOCALE_CANDIDATES = ('C.UTF-8', 'C.utf8', 'en_US.UTF-8')
+TMUX_UTF8_LOCALE_CANDIDATES = ('C.UTF-8', 'C.utf8', 'en_US.UTF-8', 'en_US.utf8')
+# Any other UTF-8 name a host lists, as one token safe to put in a command.
+_UTF8_LOCALE_NAME_RE = re.compile(r'[A-Za-z0-9_@-]+\.(?:UTF-8|utf8)')
 
-# What to send when the listing is unreadable, empty, or holds no candidate:
+# What to send when the listing is unreadable, empty, or names no UTF-8 locale:
 # exactly the value that shipped before host-adaptive resolution existed. A
 # probe that tells us nothing must leave behaviour unchanged, never worse.
 TMUX_UTF8_FALLBACK_LOCALE = 'C.UTF-8'
@@ -908,16 +910,17 @@ def resolve_tmux_utf8_locale(locale_listing):
     spelling resolves there: `C.utf8` and `C.UTF-8` are different names, and a
     host that lists one does not necessarily accept the other.
 
-    An unreadable or candidate-free listing returns the historical fallback, so
-    a host whose probe says nothing behaves exactly as it did before this
-    resolution existed.
+    A host with none of the candidates gets the first UTF-8 locale it lists: any
+    locale it has works, and one it lacks is no better than none. An unreadable
+    listing returns the historical fallback, so a host whose probe says nothing
+    behaves exactly as it did before this resolution existed.
     """
-    available = {line.strip() for line in (locale_listing or '').splitlines()
-                 if line.strip()}
+    listed = [line.strip() for line in (locale_listing or '').splitlines()]
     for candidate in TMUX_UTF8_LOCALE_CANDIDATES:
-        if candidate in available:
+        if candidate in listed:
             return candidate
-    return TMUX_UTF8_FALLBACK_LOCALE
+    return next((name for name in listed if _UTF8_LOCALE_NAME_RE.fullmatch(name)),
+                TMUX_UTF8_FALLBACK_LOCALE)
 
 
 def build_tmux_command(tmux_session_name, tmux_version, utf8_locale=None,

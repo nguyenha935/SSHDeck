@@ -691,7 +691,11 @@ def test_probe_asks_for_the_locale_listing_and_still_ends_with_tmux_v():
         ('', 'C.UTF-8'),
         (None, 'C.UTF-8'),
         ('POSIX\nC\n', 'C.UTF-8'),
-        ('vi_VN.UTF-8\nde_DE.UTF-8\n', 'C.UTF-8'),
+        # None of the candidates (RHEL 7 spells it en_US.utf8 and has no C.*):
+        # a UTF-8 locale the host lists, never one it lacks.
+        ('en_US\nen_US.iso88591\nen_US.utf8\nvi_VN.utf8\n', 'en_US.utf8'),
+        ('POSIX\nvi_VN.UTF-8\nde_DE.UTF-8\n', 'vi_VN.UTF-8'),
+        ('x; reboot.UTF-8\nPOSIX\n', 'C.UTF-8'),
     ],
 )
 def test_locale_resolution_picks_the_hosts_own_spelling(listing, expected):
