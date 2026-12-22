@@ -69,6 +69,10 @@ const SessionManager = {
                 this.tabOrder = Array.isArray(data && data.order) ? data.order.slice() : [];
                 this.applyTabOrder();
             });
+            // Another page of this account renamed a session.
+            window.socket.on('session_renamed', (data) => {
+                if (data) this.applySessionName(data.session_id, data.display_name);
+            });
             // Another page of this account moved a session between panes.
             window.socket.on('session_pane_index', (data) => {
                 if (data && typeof data.session_id === 'string') {
@@ -196,6 +200,10 @@ const SessionManager = {
         // same id, so this is that offer back, promoted in place by
         // createSession below.
         const known = this.sessions[sessionId];
+        if (known) {
+            // It may have been renamed while this page had no connection.
+            this.applySessionName(sessionId, data.display_name);
+        }
         if (known && (known.connected || data.connected !== true)) {
             return;
         }
@@ -472,6 +480,7 @@ const SessionManager = {
         this.paneMemory[session_id] = Number.isInteger(data.pane_index) ? data.pane_index : null;
         const existing = this.sessions[session_id];
         if (existing) {
+            this.applySessionName(session_id, display_name);
             if (existing.connected || !existing.isPersistentCandidate) {
                 existing.connected = false;
                 existing.isPersistentCandidate = true;
@@ -545,16 +554,6 @@ const SessionManager = {
         // Whether it SHOULD be is maybeAutoRestore's decision, not this one.
         this.maybeAutoRestore(session_id, auth_type);
 
-        // Save display name to localStorage by host:port:user key
-        if (display_name) {
-            try {
-                const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-                const hostKey = `${host}:${port}:${username}`;
-                stored[hostKey] = display_name;
-                localStorage.setItem('sessionDisplayNames', JSON.stringify(stored));
-            } catch (e) {}
-        }
-
         this.createSessionTab(session_id, host, username);
         this.updateSessionStatus(session_id, 'disconnected');
 
@@ -627,11 +626,9 @@ const SessionManager = {
          * consult (`pendingDisplayName`, `pendingDisplayNames`) were shared
          * mutable state: with two connections in flight the second consumed the
          * first's name, and a cancelled reconnect left a name behind that the
-         * next unrelated connect adopted. The per-host localStorage fallback
-         * stays -- it is keyed by endpoint, not by whoever connected last.
+         * next unrelated connect adopted.
          */
-        const storedName = display_name || (pending && pending.displayName)
-            || this.getStoredDisplayName(session_id);
+        const storedName = display_name || (pending && pending.displayName);
         this.sessions[session_id] = {
             id: session_id,
             host,
@@ -3688,7 +3685,6 @@ const SessionManager = {
 
     renderTabLabelContent(labelEl, sessionId) {
         const session = this.sessions[sessionId];
-        labelEl.innerHTML = '';
         if (!session) return;
         // <strong> + <small>, exactly the mockup's two-line chip body. The
         // display name wins over host when the user has set one; otherwise the
@@ -3698,12 +3694,15 @@ const SessionManager = {
         nameEl.className = session.displayName
             ? 'tab-display-name' : 'tab-host-name';
         nameEl.textContent = session.displayName || session.host;
-        labelEl.appendChild(nameEl);
 
         const smallEl = document.createElement('small');
         smallEl.className = 'tab-user-name';
         smallEl.textContent = this.chipSecondaryText(session);
-        labelEl.appendChild(smallEl);
+
+        // A latency reply every 15 s usually brings the figure already shown.
+        if (labelEl.innerHTML !== nameEl.outerHTML + smallEl.outerHTML) {
+            labelEl.replaceChildren(nameEl, smallEl);
+        }
     },
 
     /*
@@ -3799,9 +3798,33 @@ const SessionManager = {
             return;
         }
         const label = tab.querySelector('.tab-label');
-        if (label) {
+        // An open rename box belongs to the person typing in it: repainting
+        // the label would remove it mid-word. finishRename repaints after.
+        if (label && !label.querySelector('.tab-rename-input')) {
             this.renderTabLabelContent(label, sessionId);
         }
+    },
+
+    /*
+     * A session has a new name, given here or on another device: the record and
+     * every surface that shows it.
+     */
+    applySessionName(sessionId, displayName) {
+        const session = this.sessions[sessionId];
+        if (!session) return;
+        session.displayName = displayName || null;
+        this.updateSessionLabel(sessionId);
+        const paneName = document.querySelector(
+            `.terminal-pane[data-pane-index="${this.paneAssignments.indexOf(sessionId)}"] .pane-name`);
+        if (paneName) {
+            paneName.textContent = this.getDisplayLabel(sessionId, session.username, session.host);
+        }
+        if (this.activeSessionId === sessionId) {
+            this.updateSessionMeta(sessionId);
+        }
+        document.dispatchEvent(new CustomEvent('sshdeck:session-renamed', {
+            detail: { sessionId },
+        }));
     },
 
     startRenameSession(sessionId, labelElement) {
@@ -3832,15 +3855,10 @@ const SessionManager = {
             const newName = input.value.trim();
             input.remove();
 
-            if (save && newName && newName !== `${session.username}@${session.host}`) {
-                session.displayName = newName;
-                this.saveSessionDisplayName(sessionId, newName);
-            } else if (save && !newName) {
-                session.displayName = null;
-                this.saveSessionDisplayName(sessionId, null);
+            if (save && newName !== `${session.username}@${session.host}`) {
+                this.saveSessionDisplayName(sessionId, newName || null);
             }
-            this.renderTabLabelContent(labelElement, sessionId);
-            this.updateSessionMeta(sessionId);
+            this.updateSessionLabel(sessionId);
         };
 
         input.addEventListener('keydown', (e) => {
@@ -3888,51 +3906,16 @@ const SessionManager = {
     },
 
     saveSessionDisplayName(sessionId, displayName) {
-        const session = this.sessions[sessionId];
-        // Save to localStorage by session ID
-        try {
-            const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-            if (displayName) {
-                stored[sessionId] = displayName;
-            } else {
-                delete stored[sessionId];
-            }
-            /*
-             * NOT under `host:port:username`. That key was here so a name would
-             * survive a session id change, but every pane on the same server
-             * shares it: renaming one chip renamed every NEW connection to that
-             * server, which is the owner's report. The server already keeps
-             * display_name on the session row and a reattach keeps that row, so
-             * the endpoint key bought nothing. Old ones are swept as they are
-             * met, so a browser that has them stops answering with them.
-             */
-            if (session) {
-                delete stored[`${session.host}:${session.port}:${session.username}`];
-            }
-            localStorage.setItem('sessionDisplayNames', JSON.stringify(stored));
-        } catch (e) {
-            console.error('Failed to save session display name:', e);
-        }
-        // Save to server DB
-        if (window.socket) {
-            window.socket.emit('save_session_name', {
-                session_id: sessionId,
-                display_name: displayName
-            });
-        }
-    },
-
-    getStoredDisplayName(sessionId) {
-        try {
-            const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-            // By session id, and by nothing else. The `host:port:username`
-            // fallback that used to live here handed a new connection the name
-            // of whichever chip on that server was renamed last; see
-            // saveSessionDisplayName.
-            return stored[sessionId] || null;
-        } catch (e) {
-            return null;
-        }
+        const previous = this.sessions[sessionId]?.displayName || null;
+        this.applySessionName(sessionId, displayName);
+        window.socket?.emit('save_session_name', {
+            session_id: sessionId,
+            display_name: displayName,
+        }, (response) => {
+            if (response?.success === true) return;
+            this.applySessionName(sessionId, previous);
+            window.showNotification(i18n.t('session.renameFailed'), 'error');
+        });
     },
 
     updateSessionMeta(sessionId) {

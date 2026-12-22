@@ -19,7 +19,17 @@
  *   §B  focus taken by the app (terminal, its hidden textarea, the composer)
  *       does not commit and does not close the input
  *   §C  focus going to something the person clicked still commits
- *   §D  Enter commits, Escape cancels (the existing contract, unchanged)
+ *   §D  Enter commits, Escape cancels (the existing contract, unchanged), and
+ *       the terminal has the keyboard back after either
+ *   §E  the chip is repainted while the box is open -- a latency reply, the
+ *       session dropping, a language change: the box stays, with every key
+ *       typed so far, and nothing is saved. The first version of this gate set
+ *       input.value and moved focus, but no repaint ever reached the chip, so
+ *       the first report came back through the 15 s latency poll
+ *   §F  a repaint that changes nothing does not touch the DOM
+ *   §G  the name goes everywhere it is shown: the pane label, this page when
+ *       ANOTHER device renames (or the page was offline while it did), and it
+ *       is taken back, with the reason said, when the server refuses it
  *   §Z  no page errors
  *
  * Run: node tests/browser/tab_rename.mjs   (from source/)
@@ -85,7 +95,7 @@ const INIT = `
     };
     window.io = () => ({
         connected: true, on: record, off: noop, once: record,
-        emit: (ev, payload) => { window.__emits.push({ ev, payload }); },
+        emit: (ev, payload, ack) => { window.__emits.push({ ev, payload, ack }); },
         io: { on: noop },
     });
     window.socket = window.io();
@@ -226,6 +236,101 @@ check('§A and nothing is stored under host:port:user',
     Object.keys(s2.stored).filter(k => k.includes('h1:22:root')), []);
 check('§A while the renamed session keeps its own name',
     (await state(S1)).displayName, 'BETA');
+
+/*
+ * §E THE CHIP IS REPAINTED UNDER THE BOX. Real keys, because what is lost is
+ * the keys typed after the repaint.
+ */
+const openEdit = async () => {
+    await openRename(S1);
+    await page.keyboard.press('Control+A');
+};
+const boxState = () => page.evaluate(() => ({
+    value: document.querySelector('.tab-rename-input')?.value ?? null,
+    focused: !!document.activeElement?.classList.contains('tab-rename-input'),
+    saved: window.__emits.filter(e => e.ev === 'save_session_name').map(e => e.payload.display_name),
+}));
+const repaints = [
+    ['a latency reply', () => fire('session_latency', { session_id: S1, latency_ms: 34 })],
+    ['the session dropping', () => fire('ssh_disconnected', { session_id: S1, reason: 'x' })],
+    ['a language change', () => page.evaluate(() => i18n.setLanguage('en'))],
+];
+for (const [what, repaint] of repaints) {
+    await openEdit();
+    await page.evaluate(() => { window.__emits.length = 0; });
+    await page.keyboard.type('prod-da');
+    await repaint();
+    await page.waitForTimeout(80);
+    await page.keyboard.type('tabase');
+    check(`§E ${what} leaves the box, the keys and the name alone`, await boxState(),
+        { value: 'prod-database', focused: true, saved: [] });
+    await page.keyboard.press('Escape');
+}
+await openEdit();
+await page.keyboard.type('prod-database');
+await page.keyboard.press('Enter');
+check('§E Enter then saves the whole name', (await boxState()).saved.slice(-1), ['prod-database']);
+check('§E and the chip shows it', await page.evaluate(s =>
+    document.querySelector(`#tab-${s} strong`).textContent, S1), 'prod-database');
+await fire('ssh_session_restored', snapshot(S1));
+const inTerminal = () => page.evaluate(() =>
+    !!document.activeElement?.classList.contains('xterm-helper-textarea'));
+await openEdit();
+await page.keyboard.press('Enter');
+check('§D after Enter the keyboard is the terminal\'s again', await inTerminal(), true);
+await openEdit();
+await page.keyboard.press('Escape');
+check('§D and after Escape', await inTerminal(), true);
+
+// ── §F idle repaints ────────────────────────────────────────────────────────
+const writes = await page.evaluate(async (s) => {
+    SessionManager.updateSessionStatus(s, 'connected');
+    SessionManager.applySessionLatency(s, 34);
+    let count = 0;
+    const watcher = new MutationObserver(list => { count += list.length; });
+    watcher.observe(document.querySelector(`#tab-${s} .tab-label`),
+        { childList: true, subtree: true, characterData: true });
+    for (let i = 0; i < 5; i++) SessionManager.applySessionLatency(s, 34);
+    await new Promise(r => setTimeout(r, 0));
+    const same = count;
+    SessionManager.applySessionLatency(s, 35);
+    await new Promise(r => setTimeout(r, 0));
+    watcher.disconnect();
+    return { same, changed: count > same,
+             text: document.querySelector(`#tab-${s} small`).textContent };
+}, S1);
+check('§F the same figure again writes nothing; a new one is shown', writes,
+    { same: 0, changed: true, text: 'root · 35 ms' });
+
+// ── §G everywhere the name is shown ─────────────────────────────────────────
+const shown = (id) => page.evaluate((s) => ({
+    chip: document.querySelector(`#tab-${s} strong`).textContent,
+    pane: document.querySelector(`.terminal-pane[data-pane-index="${
+        SessionManager.paneAssignments.indexOf(s)}"] .pane-name`)?.textContent ?? null,
+}), id);
+await page.evaluate(([a, b]) => SessionManager.applyPaneAssignments(2, [a, b], 'default'), [S1, S2]);
+await openEdit();
+await page.keyboard.type('gamma');
+await page.keyboard.press('Enter');
+check('§G the pane label follows the chip', await shown(S1), { chip: 'gamma', pane: 'gamma' });
+await fire('session_renamed', { session_id: S2, display_name: 'from-the-phone' });
+check('§G another device\'s rename is shown here', await shown(S2),
+    { chip: 'from-the-phone', pane: 'from-the-phone' });
+await fire('session_renamed', { session_id: S2, display_name: null });
+check('§G and so is a name taken away', await shown(S2), { chip: 'h1', pane: 'root@h1' });
+await fire('ssh_session_restored', { ...snapshot(S2), display_name: 'renamed-while-offline' });
+check('§G a snapshot after a dropped connection brings the current name', await shown(S2),
+    { chip: 'renamed-while-offline', pane: 'renamed-while-offline' });
+const refused = await page.evaluate((s) => {
+    SessionManager.saveSessionDisplayName(s, 'refused');
+    const before = SessionManager.sessions[s].displayName;
+    window.__emits.filter(e => e.ev === 'save_session_name').pop()
+        .ack({ success: false, error: 'no' });
+    return { before, after: SessionManager.sessions[s].displayName,
+             said: [...document.querySelectorAll('.notification')].length > 0 };
+}, S1);
+check('§G a refused name is taken back, and said', refused,
+    { before: 'refused', after: 'gamma', said: true });
 
 check('§Z no page errors', pageErrors, []);
 

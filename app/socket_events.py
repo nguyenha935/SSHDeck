@@ -910,6 +910,10 @@ def handle_ssh_connect(data, current_user=None):
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
+        if reattach_session_id:
+            # The saved row's name, not the page's copy of it: another device
+            # may have renamed the session since this page read it.
+            display_name = existing.display_name
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
@@ -985,8 +989,6 @@ def handle_ssh_connect(data, current_user=None):
                     ssh_session.tmux_session_name = created_tmux_name
                     ssh_session.via_jump = bastion_host
                     ssh_session.jump_host_id = resolved_jump_host_id
-                    if display_name:
-                        ssh_session.display_name = display_name
                     ssh_session.snapshot_version = 1
                     log_info("Reattached a saved session under its own id",
                              user=current_user.username, host=host,
@@ -2942,23 +2944,35 @@ def handle_detect_os(data, current_user=None):
 @socketio.on('save_session_name')
 @socket_login_required
 def handle_save_session_name(data, current_user=None):
-    """Save session display name to database."""
+    """Give a session its display name, for every page of the account.
+
+    The live record carries a copy of the row's name (the snapshot and the
+    admin list read it), so both change together.
+    """
     try:
         session_id = data.get('session_id')
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
-        if not session_id:
-            return
         ssh_session = SSHSession.query.filter_by(
             session_id=session_id, user_id=current_user.id
         ).first()
-        if ssh_session:
-            ssh_session.display_name = display_name if display_name else None
-            db.session.commit()
+        if not ssh_session:
+            return {'success': False, 'error': 'Session not found'}
+        ssh_session.display_name = display_name or None
+        db.session.commit()
+        with ssh_manager.sessions_lock:
+            live = ssh_manager.sessions.get(session_id)
+            if live is not None:
+                live['display_name'] = display_name or None
+        emit('session_renamed',
+             {'session_id': session_id, 'display_name': display_name or None},
+             room=f'user_{current_user.id}', include_self=False)
+        return {'success': True}
     except Exception as e:
         db.session.rollback()
         log_error("Failed to save session name", error=str(e))
+        return {'success': False, 'error': 'Failed to save session name'}
 
 @socketio.on('session_latency')
 @socket_login_required
