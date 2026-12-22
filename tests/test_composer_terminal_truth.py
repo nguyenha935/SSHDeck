@@ -48,7 +48,7 @@ from tests.test_tmux_control import (FakeCaptureChannel, FakeControlClient,
                                      FakePTYChannel, SequenceTransport)
 
 TMUX_NAME = 'sshdeck_alice_host_22_abcd1234'
-EXACT_TARGET = f'={TMUX_NAME}:'
+EXACT_TARGET = f"'={TMUX_NAME}:'"
 
 
 @pytest.fixture(scope='module')

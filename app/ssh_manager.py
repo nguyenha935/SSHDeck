@@ -659,6 +659,16 @@ STATIC_TMUX_ARCHES = ('x86_64', 'aarch64')
 TMUX_PROVISION_TIMEOUT_S = 60.0
 
 
+def _quote_arg(arg):
+    """shlex.quote for a login shell that may be zsh.
+
+    shlex leaves `=name` bare, and zsh replaces a bare leading `=name` with the
+    path of a command called `name`: every exact-match tmux target failed there.
+    """
+    quoted = shlex.quote(arg)
+    return f"'{quoted}'" if quoted.startswith('=') else quoted
+
+
 def _tmux(command, tmux_bin):
     """`command`, which starts with `tmux`, run by `tmux_bin` when there is one.
 
@@ -965,7 +975,7 @@ def build_tmux_attach_command(tmux_session_name, tmux_version=None):
     the session's tmux version is known to accept it.
     """
     features = '-T hyperlinks ' if _tmux_accepts_client_features(tmux_version) else ''
-    return f'tmux -u {features}attach-session -t ' + shlex.quote(f'={tmux_session_name}')
+    return f'tmux -u {features}attach-session -t ' + _quote_arg(f'={tmux_session_name}')
 
 
 def build_shell_env(utf8_locale=None):
@@ -3817,7 +3827,7 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         parts = ['tmux', subcommand] if no_target else ['tmux', subcommand, '-t', target]
         if extra_args:
             parts.extend(str(arg) for arg in extra_args)
-        command = _tmux(' '.join(shlex.quote(part) for part in parts),
+        command = _tmux(' '.join(_quote_arg(part) for part in parts),
                         tmux_bin)
 
         # Bound the channel open too: on a half-open TCP, open_session with no

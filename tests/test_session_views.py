@@ -250,9 +250,8 @@ def test_a_view_is_its_own_tmux_client_at_its_own_size(
     # A real terminal: tmux sends it the mouse DECSETs and draws it clipped to
     # this size, which is the entire mechanism.
     assert channel.pty == ('xterm-256color', 100, 30)
-    # shlex.quote adds no quotes for a name made only of the characters the
-    # server whitelist allows, and would add them for anything else.
-    assert channel.command == 'tmux -u attach-session -t =sshdeck_views'
+    # Quoted always: zsh expands a bare `=name`.
+    assert channel.command == "tmux -u attach-session -t '=sshdeck_views'"
     # The open is bounded: an unbounded open_session on a half-open TCP would
     # block the eventlet worker forever.
     assert transport.open_timeouts == [10.0]
@@ -1297,4 +1296,4 @@ def test_a_view_declares_hyperlinks_only_to_a_tmux_that_accepts_client_features(
     transport = install_session()
     ssh_manager.sessions['sess-views']['tmux_version'] = version
     ssh_manager.open_session_view('sess-views', 'sid-A', 100, 30, FakeSocketIO(), object())
-    assert transport.channels[0].command == f'tmux -u {flag}attach-session -t =sshdeck_views'
+    assert transport.channels[0].command == f"tmux -u {flag}attach-session -t '=sshdeck_views'"

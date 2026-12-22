@@ -507,7 +507,7 @@ def test_tailscale_tmux_uses_the_shared_utf8_session_env(monkeypatch):
     # each view will run is built separately, and it is attach-only.
     assert launch_channels_of(clients[0]) == []
     assert ssh_manager.build_tmux_attach_command('existing_session') == (
-        'tmux -u attach-session -t =existing_session')
+        "tmux -u attach-session -t '=existing_session'")
 
 
 @pytest.mark.parametrize('version,flag', [
@@ -517,7 +517,7 @@ def test_the_attach_declares_hyperlinks_only_from_tmux_3_2(version, flag):
     """`-T` is a usage error before tmux 3.2, and an unknown version is not
     evidence the flag is accepted."""
     assert ssh_manager.build_tmux_attach_command('existing_session', version) == (
-        f'tmux -u {flag}attach-session -t =existing_session')
+        f"tmux -u {flag}attach-session -t '=existing_session'")
 
 
 def test_password_tmux_gets_the_same_command_as_tailscale(monkeypatch):
@@ -856,7 +856,7 @@ def test_attach_cannot_retrofit_an_existing_pane_and_the_code_says_so():
                                            utf8_locale='C.utf8')
     # Preservation: the exact session name is what brings the pane back, and
     # attach-session is the whole verb -- nothing here can create or modify.
-    assert reattach == 'tmux -u attach-session -t =sess_abc'
+    assert reattach == "tmux -u attach-session -t '=sess_abc'"
     # No environment is offered on the attach at all, so it cannot even look
     # like a repair; the locale belongs to the fresh launch only.
     assert ' -e ' not in reattach
@@ -1290,7 +1290,7 @@ def test_pre_3_2_tmux_keeps_the_client_side_prefix():
     # there is nothing version-gated left in it, so an old server and a new one
     # get the identical command.
     reattach = ssh_manager.build_tmux_attach_command('s1')
-    assert reattach == 'tmux -u attach-session -t =s1'
+    assert reattach == "tmux -u attach-session -t '=s1'"
     assert ' -e ' not in reattach
 
 
@@ -1306,7 +1306,7 @@ def test_unreadable_tmux_version_takes_the_conservative_path():
     assert ' -e ' not in fresh
 
     reattach = ssh_manager.build_tmux_attach_command('s1')
-    assert reattach == 'tmux -u attach-session -t =s1'
+    assert reattach == "tmux -u attach-session -t '=s1'"
 
 
 def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
@@ -1319,7 +1319,7 @@ def test_reattach_preserves_the_exact_session_name_and_attach_semantics():
     failure, never a replacement pane wearing the retained identity.
     """
     reattach = ssh_manager.build_tmux_attach_command('tmux_alice_host_22_abc')
-    assert reattach == 'tmux -u attach-session -t =tmux_alice_host_22_abc'
+    assert reattach == "tmux -u attach-session -t '=tmux_alice_host_22_abc'"
     # The create verb and its attach-or-create flag must be absent ENTIRELY:
     # `new-session -A` is what silently manufactured a replacement identity.
     assert 'new-session' not in reattach
@@ -1338,13 +1338,13 @@ def test_reattach_target_is_shell_quoted_so_a_name_cannot_break_out():
     """Defence in depth behind the server-side whitelist.
 
     A reconnect name is already refused unless it matches
-    ^[A-Za-z0-9_]{1,190}$, and such a name needs no quoting -- so the quoting
-    must be proven with a name the whitelist would reject, or the assertion is
-    vacuous. shlex.quote is what guarantees a name can never become a second
-    command or a second argument even if it reached here another way.
+    ^[A-Za-z0-9_]{1,190}$ -- so the escaping must be proven with a name the
+    whitelist would reject, or the assertion is vacuous. shlex.quote is what
+    guarantees a name can never become a second command or a second argument
+    even if it reached here another way.
     """
     plain = ssh_manager.build_tmux_attach_command('s1')
-    assert plain == 'tmux -u attach-session -t =s1'
+    assert plain == "tmux -u attach-session -t '=s1'"
 
     hostile = ssh_manager.build_tmux_attach_command('a; reboot')
     assert hostile == "tmux -u attach-session -t '=a; reboot'"

@@ -53,6 +53,7 @@ WHAT THIS PINS
 """
 import importlib
 import os
+import shlex
 import tempfile
 import time
 
@@ -195,7 +196,7 @@ def test_history_read_is_scoped_to_this_session_exactly():
     ok, _error, _text = ssh_manager.read_tmux_history(session_id)
 
     assert ok is True
-    argv = cap.command.split()
+    argv = shlex.split(cap.command)
     assert argv[argv.index('-t') + 1] == '=sshdeck_alice_host_22_abcd1234:'
     assert '-g' not in argv and '-s' not in argv
 
