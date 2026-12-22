@@ -293,7 +293,7 @@ for (const vp of VIEWPORTS) {
 
     // A trusted CDP swipe. `steps` moves must each be a separate dispatch: the
     // gesture path decides its axis from cumulative distance and needs more than
-    // one move to cross MOVE_THRESHOLD.
+    // one move to cross MOVE_THRESHOLD. Chromium 161 refuses a touch id above 31.
     const swipe = async (fromY, toY, id) => {
         await cdp.send('Input.dispatchTouchEvent',
             { type: 'touchStart', touchPoints: [{ x: vx, y: fromY, id }] });
@@ -312,7 +312,7 @@ for (const vp of VIEWPORTS) {
     // ---- 1) BACK INTO HISTORY: the direction that has room --------------
     await page.evaluate(() => { window.__emits = []; window.__wheels = []; });
     const backBefore = await snapshot();
-    await swipe(yHigh, yLow, 71);          // finger DOWN = show OLDER content
+    await swipe(yHigh, yLow, 1);          // finger DOWN = show OLDER content
     const backAfter = await snapshot();
 
     check(`${vp.label}: a downward gesture scrolls tmux history (buffer.viewportY moves back)`,
@@ -366,7 +366,7 @@ for (const vp of VIEWPORTS) {
     check(`${vp.label} precondition: back at the bottom before the no-op probe`,
         atBottomBefore.viewportY === atBottomBefore.baseY,
         `viewportY=${atBottomBefore.viewportY} baseY=${atBottomBefore.baseY}`);
-    await swipe(yLow, yHigh, 72);          // finger UP = ask for NEWER content
+    await swipe(yLow, yHigh, 2);          // finger UP = ask for NEWER content
     const atBottomAfter = await snapshot();
     check(`${vp.label}: at the bottom, an upward gesture is a NO-OP (T2)`,
         atBottomAfter.viewportY === atBottomBefore.viewportY
@@ -382,9 +382,9 @@ for (const vp of VIEWPORTS) {
 
     // ---- 3) ROUND TRIP: history is reachable AND returnable -------------
     await page.evaluate(() => { window.__emits = []; window.__wheels = []; });
-    await swipe(yHigh, yLow, 73);
+    await swipe(yHigh, yLow, 3);
     const deep = await snapshot();
-    await swipe(yLow, yHigh, 74);
+    await swipe(yLow, yHigh, 4);
     const returned = await snapshot();
     check(`${vp.label}: the gesture round-trips (down into history, up returns)`,
         deep.viewportY < atBottomAfter.viewportY
