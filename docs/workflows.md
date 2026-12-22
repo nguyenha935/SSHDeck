@@ -16,7 +16,7 @@ Explicitly disconnecting a live persistent session attempts to kill its remote t
 
 ## Terminal interaction
 
-Browser mode supports local text selection and terminal history scrolling. Application mouse mode forwards mouse input to terminal applications such as vim and htop. Use the Copy/Paste controls for clipboard operations; clipboard permissions depend on the browser and secure context.
+Dragging at a tmux prompt copies through tmux, and a program that takes the mouse (vim, htop, Claude Code) handles a drag itself. Hold Shift (Option on a Mac) while dragging to select in the browser instead, then copy with Ctrl+C or Ctrl+Shift+C (Cmd+C on a Mac) or the browser's right-click menu; the right button never reaches the program. Paste with Ctrl+V (Cmd+V). A copy that a program makes goes to the clipboard of the device used last. When the browser holds it back, as Safari always does, the page shows a notice whose Copy button finishes it.
 
 On touch devices the composer at the bottom of the screen mirrors the terminal's input line: typing, pasting and input-method text appear on the remote line as you edit, and nothing runs until Send. Tapping the terminal's input line (the cursor's row, or one row either side) opens the keyboard; a tap elsewhere does not. The on-screen keyboard and the special-key keypad push the terminal content up rather than resizing the remote window, so full-screen programs do not redraw and other devices on the same session keep their size.
 

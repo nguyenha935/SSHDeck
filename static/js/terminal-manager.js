@@ -77,13 +77,27 @@ const TerminalManager = {
     },
 
     shouldProcessClipboardKeyEvent(event, terminal, isMac) {
-        if (event.type !== 'keydown' || event.altKey || event.shiftKey) {
+        if (event.type !== 'keydown' || event.altKey) {
             return true;
         }
 
         const key = (event.key || '').toLowerCase();
         if (key !== 'c' && key !== 'v') {
             return true;
+        }
+
+        if (event.shiftKey) {
+            // Ctrl+Shift+C is a terminal's copy key, and in a browser it opens
+            // the developer tools: the copy is run here. Ctrl+Shift+V needs
+            // nothing, the browser pastes on it.
+            if (isMac || key !== 'c' || !event.ctrlKey || event.metaKey) {
+                return true;
+            }
+            event.preventDefault();
+            if (terminal.hasSelection()) {
+                document.execCommand('copy');
+            }
+            return false;
         }
 
         if (isMac) {
@@ -94,7 +108,15 @@ const TerminalManager = {
             return true;
         }
 
-        return key === 'c' ? !terminal.hasSelection() : false;
+        if (key === 'v') {
+            return false;
+        }
+        // The copy ends the selection (setupLocalPointer), so the repeats of a
+        // key held a moment too long must not become an interrupt.
+        const copying = terminal.hasSelection()
+            || (event.repeat && terminal.__sshdeckCopyKeyHeld === true);
+        terminal.__sshdeckCopyKeyHeld = copying;
+        return !copying;
     },
 
     buildTheme() {
@@ -309,6 +331,9 @@ const TerminalManager = {
             scrollOnOutput: true,
             scrollOnUserInput: true,
             tabStopWidth: 4,
+            // On a Mac, Option+drag selects while a program has the mouse, as
+            // Shift+drag does elsewhere; without this nothing does.
+            macOptionClickForcesSelection: true,
             allowProposedApi: true
         });
 
@@ -1689,6 +1714,7 @@ const TerminalManager = {
 
         this.setupComposerInputOwnership(terminal);
         this.setupTerminalLinks(container, terminal);
+        this.setupLocalPointer(container, terminal);
 
         // Safari + a Vietnamese IME: deliver the composed text ourselves when
         // the engine's own composition path delivers nothing. See
@@ -1869,6 +1895,45 @@ const TerminalManager = {
                 label: t('terminal.linkCopy', 'Copy'),
                 run: () => this.reportCopyResult(text),
             });
+    },
+
+    /*
+     * What stays with the user while a program or tmux has the mouse.
+     *
+     * The right button is always the browser's menu (OWNER RULING): given it,
+     * tmux opened a menu of its own under the browser's, and that menu ate the
+     * text pasted next, letter by letter as commands -- `X` killed the session.
+     * xterm keeps a press that carries the select-locally key (Shift; Option on
+     * a Mac) and still prepares the browser menu's Copy and Paste for it, so a
+     * right press is given both. On a Mac a Ctrl+click is the right click.
+     *
+     * A selection survives the pointer moving away from it: xterm drops it with
+     * every report it sends, and a program that tracks motion gets one for
+     * every move. A move with a button down is the drag that makes it. It ends
+     * with the copy, except on a Mac: left there, it would turn every later
+     * Ctrl+C into another copy, and nothing could be interrupted.
+     */
+    setupLocalPointer(container, terminal) {
+        const isMac = this.isMacPlatform();
+        container.addEventListener('mousedown', (event) => {
+            if (event.button === 2) {
+                Object.defineProperty(event, 'shiftKey', { value: true });
+                Object.defineProperty(event, 'altKey', { value: true });
+            } else if (isMac && event.button === 0 && event.ctrlKey) {
+                event.stopPropagation();
+            }
+        }, true);
+        container.addEventListener('mousemove', (event) => {
+            if (event.buttons === 2 || (event.buttons === 0 && terminal.hasSelection()
+                    && terminal.modes.mouseTrackingMode !== 'none')) {
+                event.stopPropagation();
+                // xterm no longer says when the pointer leaves a link.
+                terminal.__sshdeckHoveredLink = null;
+            }
+        }, true);
+        if (!isMac) {
+            container.addEventListener('copy', () => terminal.clearSelection());
+        }
     },
 
     /*

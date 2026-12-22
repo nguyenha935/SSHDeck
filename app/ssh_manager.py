@@ -3968,8 +3968,9 @@ def set_tmux_mouse_mode(session_id, enabled):
                      forwards wheel/drag/touch to tmux, which scrolls its own
                      history and drives copy-mode — the same behaviour as any
                      tmux+mouse setup. This is the default SSHDeck initializes.
-                     Shift+drag still forces a local browser selection in xterm
-                     (so Ctrl+C can copy via xterm's native copy handler).
+                     Shift+drag (Option+drag on a Mac) still forces a local
+                     browser selection in xterm, so Ctrl+C can copy via
+                     xterm's native copy handler.
     enabled=False -> mouse off: the browser keeps the pointer for local text
                      selection.
 

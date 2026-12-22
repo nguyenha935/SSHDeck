@@ -20,6 +20,13 @@
  *   4. Ctrl+C with no selection -> emits \x03 (SIGINT) to the PTY, unchanged.
  *   5. A native paste event -> arrives on onData wrapped in bracketed-paste
  *                       markers (\x1b[200~ ... \x1b[201~), on plain HTTP.
+ *   6. A mouse and a keyboard on a desktop, with a program holding the mouse:
+ *                       the right button is the browser's, a Shift+drag
+ *                       selection survives the pointer moving on, and copying
+ *                       it (Ctrl+C, Ctrl+Shift+C) ends it, so the next Ctrl+C
+ *                       interrupts. In Firefox's build of xterm too.
+ *   7. The same on a Mac: Option+drag selects, Ctrl+click is the right click,
+ *                       and Cmd+C leaves the selection.
  *
  * Run: node tests/browser/interaction.test.mjs   (from source/)
  * Exit code 0 = all passed, 1 = a failure (details on stderr).
@@ -254,6 +261,159 @@ async function main() {
     `data=${JSON.stringify(pasteData)}`);
   check('native paste is bracketed (\\x1b[200~ .. \\x1b[201~)', bracketed,
     `data=${JSON.stringify(pasteData)}`);
+
+  // ---- 6. A desktop, a program holding the mouse ----------------------------
+  const REPORT = /\x1b\[</;
+  const desktop = async (options, init) => {
+    const ctx = await browser.newContext({
+      permissions: ['clipboard-read', 'clipboard-write'], ...options });
+    const p = await ctx.newPage();
+    if (init) await p.addInitScript(init);
+    await p.goto(`${base}/tests/browser/fixture.html`);
+    await p.waitForFunction('window.__ready === true', { timeout: 10000 });
+    const at = await p.evaluate(() => {
+      const r = document.querySelector('.xterm-screen').getBoundingClientRect();
+      const t = window.__probe.term;
+      return { x: r.x, y: r.y, w: r.width / t.cols, h: r.height / t.rows };
+    });
+    const point = (col, row) => [at.x + (col + 0.5) * at.w, at.y + (row + 0.5) * at.h];
+    const write = data => p.evaluate(d => new Promise(done => window.__probe.term.write(d, done)), data);
+    const sent = async () => {
+      await p.waitForTimeout(60);
+      return p.evaluate(() => { const d = window.__probe.data.join(''); window.__probe.clearData(); return d; });
+    };
+    const drag = async (key) => {
+      if (key) await p.keyboard.down(key);
+      await p.mouse.move(...point(0, 3));
+      await p.mouse.down();
+      await p.mouse.move(...point(6, 3), { steps: 4 });
+      await p.mouse.up();
+      if (key) await p.keyboard.up(key);
+      return p.evaluate(() => window.__probe.getSelection());
+    };
+    const selection = () => p.evaluate(() => window.__probe.getSelection());
+    const clipboard = () => p.evaluate(() => navigator.clipboard.readText());
+    return { ctx, p, point, write, sent, drag, selection, clipboard };
+  };
+
+  for (const [name, userAgent] of [['Chromium', undefined],
+    // xterm reads the user agent: in Firefox it prepares the browser menu's
+    // Copy and Paste on the press, elsewhere on `contextmenu`.
+    ['Firefox\'s xterm', 'Mozilla/5.0 (X11; Linux x86_64; rv:140.0) Gecko/20100101 Firefox/140.0']]) {
+    const d = await desktop({ userAgent });
+    // With nobody holding the mouse a plain drag selects. The selection used
+    // to outlive the copy, scrolled away or not, and every later Ctrl+C was
+    // another copy: the command could not be stopped.
+    await d.drag(null);
+    await d.p.keyboard.press('Control+KeyC');
+    await d.sent();
+    await d.p.keyboard.press('Control+KeyC');
+    const interrupt = await d.sent();
+    check(`§6 [${name}] copied once, a second Ctrl+C interrupts`,
+      interrupt === '\x03', JSON.stringify(interrupt));
+
+    await d.p.evaluate(() => {
+      window.__menus = [];
+      window.addEventListener('contextmenu', e => window.__menus.push(e.defaultPrevented));
+    });
+    for (const [mode, on, off] of [['tmux\'s drag tracking', '\x1b[?1000h\x1b[?1002h\x1b[?1006h', '\x1b[?1002l\x1b[?1000l'],
+      ['any-motion tracking', '\x1b[?1003h\x1b[?1006h', '\x1b[?1003l']]) {
+      await d.write(on);
+      await d.p.mouse.move(...d.point(20, 8));
+      await d.sent();
+      await d.p.mouse.down({ button: 'right' });
+      await d.p.waitForTimeout(100);
+      await d.p.mouse.move(...d.point(22, 8), { steps: 3 });
+      await d.p.mouse.up({ button: 'right' });
+      const right = await d.sent();
+      check(`§6 [${name}] ${mode}: a right press reaches the program as nothing`,
+        !REPORT.test(right), JSON.stringify(right));
+      await d.p.mouse.click(...d.point(20, 8));
+      const left = await d.sent();
+      check(`§6 [${name}] ${mode}: a left click still does`, REPORT.test(left), JSON.stringify(left));
+      await d.write(off);
+    }
+    const menus = await d.p.evaluate(() => window.__menus);
+    check(`§6 [${name}] the browser's own menu opens`,
+      menus.length === 2 && menus.every(prevented => !prevented), JSON.stringify(menus));
+
+    await d.write('\x1b[?1003h\x1b[?1006h');
+    const picked = await d.drag('Shift');
+    check(`§6 [${name}] Shift+drag selects`, picked.length > 3, JSON.stringify(picked));
+    await d.sent();
+    await d.p.mouse.move(...d.point(12, 9), { steps: 4 });
+    const hover = await d.sent();
+    check(`§6 [${name}] the selection survives the pointer moving on`,
+      await d.selection() === picked && !REPORT.test(hover), JSON.stringify([await d.selection(), hover]));
+    await d.p.mouse.click(...d.point(3, 3), { button: 'right' });
+    const menuCopy = await d.p.evaluate(() => {
+      const t = document.activeElement;
+      return [t.className, t.value?.slice(t.selectionStart, t.selectionEnd)];
+    });
+    check(`§6 [${name}] and a right click, whose Copy has the text`,
+      await d.selection() === picked && menuCopy[0] === 'xterm-helper-textarea'
+        && menuCopy[1] === picked, JSON.stringify(menuCopy));
+
+    await d.p.evaluate(() => navigator.clipboard.writeText('SENTINEL'));
+    await d.sent();
+    await d.p.keyboard.down('Control');
+    await d.p.keyboard.down('KeyC');
+    await d.p.waitForTimeout(60);
+    // A key held a moment too long: the browser repeats the keydown.
+    await d.p.keyboard.down('KeyC');
+    await d.p.keyboard.up('KeyC');
+    await d.p.keyboard.up('Control');
+    const copied = await d.sent();
+    check(`§6 [${name}] Ctrl+C copies it and interrupts nothing, held or not`,
+      await d.clipboard() === picked && !copied.includes('\x03'),
+      JSON.stringify([await d.clipboard(), copied]));
+    check(`§6 [${name}] the copy ends the selection`, await d.selection() === '', await d.selection());
+    await d.p.keyboard.press('Control+KeyC');
+    const second = await d.sent();
+    check(`§6 [${name}] so the next Ctrl+C interrupts`, second === '\x03', JSON.stringify(second));
+    await d.p.mouse.move(...d.point(14, 7), { steps: 2 });
+    const again = await d.sent();
+    check(`§6 [${name}] and the program sees the pointer again`, REPORT.test(again), JSON.stringify(again));
+
+    await d.p.evaluate(() => navigator.clipboard.writeText('SENTINEL'));
+    await d.drag('Shift');
+    await d.sent();
+    await d.p.keyboard.press('Control+Shift+KeyC');
+    const shifted = await d.sent();
+    check(`§6 [${name}] Ctrl+Shift+C copies too, and sends nothing`,
+      await d.clipboard() === picked && shifted === '' && await d.selection() === '',
+      JSON.stringify([await d.clipboard(), shifted]));
+    await d.ctx.close();
+  }
+
+  // ---- 7. A Mac --------------------------------------------------------------
+  {
+    const d = await desktop({}, () => {
+      Object.defineProperty(navigator, 'platform', { get: () => 'MacIntel' });
+      Object.defineProperty(navigator, 'userAgentData', { get: () => undefined });
+    });
+    await d.write('\x1b[?1003h\x1b[?1006h');
+    const picked = await d.drag('Alt');
+    check('§7 Option+drag selects while a program has the mouse', picked.length > 3, JSON.stringify(picked));
+    await d.sent();
+    await d.p.mouse.click(...d.point(3, 3), { button: 'right' });
+    const right = await d.sent();
+    check('§7 a right click reaches the program as nothing', !REPORT.test(right), JSON.stringify(right));
+    await d.p.keyboard.down('Control');
+    await d.p.mouse.down();
+    const control = await d.sent();
+    await d.p.mouse.up();
+    await d.p.keyboard.up('Control');
+    check('§7 nor does a Ctrl+click, which opens the same menu',
+      !REPORT.test(control), JSON.stringify(control));
+    check('§7 and both keep the selection', await d.selection() === picked, await d.selection());
+    await d.p.evaluate(() => {
+      document.querySelector('.terminal-wrapper').dispatchEvent(
+        new ClipboardEvent('copy', { bubbles: true }));
+    });
+    check('§7 a copy leaves it: Cmd+C is no interrupt', await d.selection() === picked, await d.selection());
+    await d.ctx.close();
+  }
 
   await browser.close();
   server.close();
