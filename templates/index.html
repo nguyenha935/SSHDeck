@@ -859,6 +859,8 @@
                     aria-label="Function keys" data-i18n-aria-label="terminal.keypad"
                     aria-controls="mobileKeypad" aria-expanded="false">
                 <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-keyboard"></use></svg>
+                <!-- The armed Ctrl or Alt, in the icon's place (app.js). -->
+                <span class="btn-label"></span>
             </button>
             <button class="btn btn-secondary mobile-dock-btn mobile-exit-scroll-btn" id="exitScrollBtn" type="button"
                     aria-label="Exit scroll" data-i18n-aria-label="tmux.exitScroll"
@@ -973,9 +975,9 @@
 
                     <!-- Ctrl and Alt are STICKY MODIFIERS, not one-shot bytes. They
                          replace the four hardcoded ^C/^D/^Z/^L keys the v5 inventory
-                         removed: arming Ctrl and then tapping C still sends 0x03, so
-                         interrupting a running command stays one two-tap gesture and
-                         is not lost. aria-pressed carries the armed state. -->
+                         removed: arming Ctrl, tapping the box and typing c sends
+                         0x03. aria-pressed carries the armed state, and the dock's
+                         keypad button once this sheet is closed. -->
                     <button type="button" class="keypad-key" data-keypad-modifier="ctrl"
                             aria-pressed="false" aria-label="Control">Ctrl</button>
                     <button type="button" class="keypad-key" data-keypad-modifier="alt"

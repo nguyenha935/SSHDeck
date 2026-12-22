@@ -2313,7 +2313,7 @@
          * A newline or a tab in the box is text, not a key (TEXT_KEYS below);
          * Send is the CR that runs the line. Backspace on an
          * empty box is one raw DEL, so text typed elsewhere or before a reload
-         * can still be erased, and the keypad's ^U clears the whole line.
+         * can still be erased, and ^U or ^C clears the whole line.
          *
          * WHAT IS DELIBERATELY GONE, all of it at the owner's request: the
          * classifier over inputType/isTrusted, the immutable streamed prefix,
@@ -2348,7 +2348,7 @@
             const key = ch === '\n' ? '\r' : ch;
             return marks ? `\x1b[200~${key}\x1b[201~` : key;
         });
-        const KILL_LINE = '\x15';
+        const LINE_CLEARERS = ['\x03', '\x15'];   // ^C and ^U
         const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
             ? new Intl.Segmenter('vi', { granularity: 'grapheme' }) : null;
         // One DEL erases one grapheme cluster in readline and in the TUIs
@@ -2396,10 +2396,6 @@
         // F2/F3-IME-One-Tap: a Send that lands mid-composition is
         // queued, and the matching compositionend fulfils it once.
         let mobileSendQueued = false;
-        // Some iOS IMEs finalize the textarea on a Send-caused blur but omit
-        // compositionend; that exact blur is remembered so the click can still
-        // fulfil the Send after a short wait.
-        let mobileSendBlurredComposition = false;
         let mobileSendFallbackTimer = null;
 
         // How much of the ACTIVE session's line this device has streamed.
@@ -3023,8 +3019,35 @@
             mobileComposing = false;
             mobileComposingSession = null;
             mobileSendQueued = false;
-            mobileSendBlurredComposition = false;
             syncComposerBinding();
+        };
+
+        /*
+         * A Send that lands mid-composition waits for its compositionend: one
+         * commit, one payload, no second tap (F2/F3-IME-One-Tap). Some IMEs
+         * never raise it: iOS can finalize the text on the blur of the tap, and
+         * an Android keyboard keeps composing, because Send leaves the focus in
+         * the box. The Send then commits what the box shows.
+         *
+         * The delay is load-bearing. A real compositionend arrives within a
+         * frame but several macrotasks after the tap, so a zero delay would
+         * outrun it and commit every ordinary Send itself; 250 ms is ~15
+         * frames. The composition's session is checked again before the commit,
+         * so this cannot cross panes.
+         */
+        const queueSend = () => {
+            mobileSendQueued = true;
+            const queuedFor = mobileComposingSession;
+            clearTimeout(mobileSendFallbackTimer);
+            mobileSendFallbackTimer = setTimeout(() => {
+                mobileSendFallbackTimer = null;
+                if (!mobileSendQueued || !mobileComposing) return;
+                mobileSendQueued = false;
+                if (queuedFor !== null && queuedFor !== composerTargetKey()) return;
+                mobileComposing = false;
+                mobileComposingSession = null;
+                commitMobileInput();
+            }, 250);
         };
 
         if (mobileInput) {
@@ -3041,7 +3064,6 @@
                     clearTimeout(mobileSendFallbackTimer);
                     mobileSendFallbackTimer = null;
                 }
-                mobileSendBlurredComposition = false;
                 const startedIn = mobileComposingSession;
                 mobileComposing = false;
                 mobileComposingSession = null;
@@ -3077,12 +3099,7 @@
             mobileInput.addEventListener('blur', () => {
                 const causedBySend = mobileSendPressed;
                 mobileSendPressed = false;
-                if (!mobileComposing) return;
-                if (causedBySend) {
-                    mobileSendBlurredComposition = true;
-                    return;
-                }
-                mobileSendBlurredComposition = false;
+                if (!mobileComposing || causedBySend) return;
                 mobileComposing = false;
                 mobileComposingSession = null;
             });
@@ -3113,8 +3130,7 @@
                 if (mobileComposing || e.isComposing) {
                     if (e.ctrlKey || e.metaKey) {
                         e.preventDefault();
-                        mobileSendBlurredComposition = false;
-                        mobileSendQueued = true;
+                        queueSend();
                     }
                     return;
                 }
@@ -3318,56 +3334,10 @@
             mobileSendBtn.addEventListener('click', () => {
                 mobileSendPressed = false;
 
-                // Dated amendment (F2/F3-IME-One-Tap): if the click
-                // lands during an active composition, queue the explicit Send
-                // intent instead of committing a partial syllable. The matching
-                // compositionend will fulfill the queue: one commit, one payload,
-                // no second tap.
                 if (mobileComposing) {
-                    mobileSendQueued = true;
-                    /*
-                     * iOS can finalize the textarea on blur yet omit
-                     * compositionend. Only a Send-caused blur enables this fallback;
-                     * ordinary composition and physical Ctrl/Cmd+Enter continue to
-                     * wait for compositionend.
-                     *
-                     * The delay is load-bearing, not cosmetic. setTimeout(..., 0)
-                     * yields ONE macrotask, but a real compositionend arrives several
-                     * macrotasks later, so a zero delay made this recovery outrun the
-                     * primary path and commit every ordinary Send itself -- breaking
-                     * the F2/F3-IME-One-Tap contract, where compositionend
-                     * is the one fulfilling event. A real compositionend follows its
-                     * blur inside one frame; this waits ~15 frames, so the normal path
-                     * always wins and this only ever runs when the IME truly sent
-                     * nothing. Its handler clears this timer.
-                     *
-                     * Capture the composition's session and recheck it before
-                     * committing so this recovery path cannot cross panes.
-                     */
-                    if (mobileSendBlurredComposition) {
-                        const queuedFor = mobileComposingSession;
-                        if (mobileSendFallbackTimer !== null) {
-                            clearTimeout(mobileSendFallbackTimer);
-                        }
-                        mobileSendFallbackTimer = setTimeout(() => {
-                            mobileSendFallbackTimer = null;
-                            if (!mobileSendQueued || !mobileComposing) return;
-                            if (queuedFor !== null && queuedFor !== composerTargetKey()) {
-                                mobileSendQueued = false;
-                                mobileSendBlurredComposition = false;
-                                return;
-                            }
-                            mobileSendQueued = false;
-                            mobileSendBlurredComposition = false;
-                            mobileComposing = false;
-                            mobileComposingSession = null;
-                            commitMobileInput();
-                        }, 250);
-                    }
+                    queueSend();
                     return;
                 }
-
-                mobileSendBlurredComposition = false;
                 commitMobileInput();
             });
         }
@@ -3410,6 +3380,14 @@
                     btn.setAttribute('aria-pressed', armed ? 'true' : 'false');
                     btn.classList.toggle('is-armed', armed);
                 });
+                // Tapping the box closes the keypad, so its dock button carries
+                // the armed key until the next character takes it.
+                const armedKey = { ctrl: 'Ctrl', alt: 'Alt' }[name] || '';
+                const keypadLabel = window.i18n ? i18n.t('terminal.keypad') : 'Function keys';
+                mobileKeypadBtn.classList.toggle('is-armed', armedKey !== '');
+                mobileKeypadBtn.querySelector('.btn-label').textContent = armedKey;
+                mobileKeypadBtn.setAttribute('aria-label',
+                    armedKey ? `${armedKey}, ${keypadLabel}` : keypadLabel);
             };
 
             const setKeypad = (open) => {
@@ -3427,11 +3405,11 @@
                     // what makes iOS retract its keyboard so the sheet has the room.
                     if (mobileInput) mobileInput.blur();
                 } else {
-                    // Every close path converges here: dock toggle, head close,
-                    // system-keyboard transition and session switch. A modifier
-                    // belongs to this one visible keypad interaction only; keeping
-                    // it armed after the keypad disappears would make an ordinary
-                    // character after reopen unexpectedly become Ctrl/Alt input.
+                    // Every close path converges here: dock toggle, head close
+                    // and session switch. A modifier left armed by them would
+                    // make an ordinary character unexpectedly become Ctrl/Alt
+                    // input. The one close that keeps it is the tap on the box,
+                    // which is how the letter gets typed (its focus handler).
                     setArmedModifier(null);
                     // Deliberately NO focus here. This button toggles the function
                     // keypad and nothing else. Focusing the box is what makes iOS
@@ -3503,11 +3481,7 @@
                 return null;
             };
 
-            const emitModified = (ch) => {
-                // Telex safety: a composition in flight is local by construction.
-                // No modifier may be applied to it and no synthetic byte may be
-                // emitted, or the composed syllable would be corrupted.
-                if (mobileComposing) return false;
+            const emitModified = (ch, modifier = armedModifier) => {
                 /*
                  * Broadcast owns only the shared composer's explicit Send. A sticky
                  * Control sequence cannot use BroadcastInput.sendAll: that
@@ -3519,15 +3493,21 @@
                 if (window.BroadcastInput?.open === true) return false;
                 const active = SessionManager.getActiveSession();
                 if (!active || !window.socket) return false;
-                const data = armedModifier === 'ctrl' ? controlByte(ch) : `\x1b${ch}`;
+                const data = modifier === 'ctrl' ? controlByte(ch) : `\x1b${ch}`;
                 if (data === null) return false;
-                // A sticky Ctrl/Alt sequence is a deliberate write.
-                window.emitTerminalInput(active, data);
-                // Ctrl+U kills the line the composer mirrors, so the box and
-                // the mirror empty with it. This is the keypad's line-clear:
-                // the sticky Ctrl already encodes it, so no 17th key is added
-                // to a frame the owner fixed at 2 x 8.
-                if (data === KILL_LINE) composerLineCleared(active);
+                // Ctrl+C and Ctrl+U clear the line the composer mirrors, so the
+                // box and the mirror empty with it. The sticky Ctrl encodes
+                // them, so no 17th key is added to a frame the owner fixed at
+                // 2 x 8.
+                if (LINE_CLEARERS.includes(data)) {
+                    window.emitTerminalInput(active, data, () => {
+                        stateFor(active).confirmed = '';
+                    });
+                    composerLineCleared(active);
+                } else {
+                    window.emitTerminalInput(active, data);
+                    followLineAfterKey(active);
+                }
                 return true;
             };
 
@@ -3537,19 +3517,15 @@
             // local draft: it left as a control sequence, so a copy in the box
             // would be a phantom edit.
             //
+            let modifiedComposition = false;
             if (mobileInput) {
-                // Some IMEs emit compositionstart without a matching beforeinput.
-                // Clear independently here so an armed modifier cannot survive into
-                // or past a Vietnamese composition.
-                mobileInput.addEventListener('compositionstart', () => {
-                    setArmedModifier(null);
-                });
-
                 mobileInput.addEventListener('beforeinput', (e) => {
                     if (!armedModifier) return;
-                    // A composition must reach the terminal unchanged. An armed
-                    // modifier is ignored AND cleared rather than applied to it.
+                    // A keyboard that composes even a single letter: the letter
+                    // is the key, so the composition is dropped from the box
+                    // (its `input` below) and never reaches the terminal.
                     if (e.isComposing || mobileComposing) {
+                        modifiedComposition = e.data?.length === 1 && emitModified(e.data);
                         setArmedModifier(null);
                         return;
                     }
@@ -3569,6 +3545,15 @@
                     setArmedModifier(null);
                     if (consumed) e.preventDefault();
                 });
+
+                mobileInput.addEventListener('input', (e) => {
+                    if (!modifiedComposition) return;
+                    modifiedComposition = false;
+                    e.stopImmediatePropagation();
+                    mobileComposing = false;
+                    mobileComposingSession = null;
+                    mobileInput.value = stateFor(boundKey).draft;
+                }, true);
 
                 // Paste/drop precede beforeinput on supporting engines and can occur
                 // without it on others. Either operation consumes the modifier but
@@ -3597,10 +3582,43 @@
 
                 // Tapping the composer is the explicit transition from the
                 // function keypad back to the system keyboard. Close through the
-                // same state owner BEFORE the browser raises the keyboard, which
-                // also guarantees an armed modifier cannot cross that transition.
+                // same state owner BEFORE the browser raises the keyboard. An
+                // armed modifier crosses it: the keypad has no letters, so this
+                // is the only way to its Ctrl+C.
                 mobileInput.addEventListener('focus', () => {
-                    if (keypadOpen()) setKeypad(false);
+                    if (!keypadOpen()) return;
+                    const armed = armedModifier;
+                    setKeypad(false);
+                    setArmedModifier(armed);
+                });
+
+                /*
+                 * A HARDWARE KEYBOARD on a touch shell. The composer is the only
+                 * place a key can land there, so the keys a text box has no use
+                 * for go on to the terminal, encoded as the keypad's are: Esc,
+                 * Tab, Ctrl+letter, and Up/Down while there is nothing in the
+                 * box to move through. The box keeps its own editing keys --
+                 * the clipboard ones are Cmd on a Mac or an iPad, whose text
+                 * fields take Ctrl+A/E for the ends of the line instead.
+                 */
+                const boxCtrlKeys = TerminalManager.isMacPlatform() ? 'abefk' : 'avxyz';
+                mobileInput.addEventListener('keydown', (e) => {
+                    if (e.isComposing || mobileComposing || e.metaKey || e.altKey
+                            || window.BroadcastInput?.open === true
+                            || streamTarget() === null) return;
+                    const letter = e.key.toLowerCase();
+                    if (e.ctrlKey && !e.shiftKey && /^[a-z]$/.test(letter)) {
+                        const copies = letter === 'c' && !TerminalManager.isMacPlatform()
+                            && mobileInput.selectionStart !== mobileInput.selectionEnd;
+                        if (copies || boxCtrlKeys.includes(letter)
+                                || !emitModified(letter, 'ctrl')) return;
+                    } else if (!e.ctrlKey && (e.key === 'Escape' || e.key === 'Tab'
+                            || (/^Arrow(Up|Down)$/.test(e.key) && mobileInput.value === ''))) {
+                        sendTerminalKey(e.key, { shiftKey: e.shiftKey });
+                    } else {
+                        return;
+                    }
+                    e.preventDefault();
                 });
             }
 
@@ -3624,6 +3642,31 @@
             mobileKeypadBtn.addEventListener('pointerdown', holdFocus);
             mobileKeypadBtn.addEventListener('mousedown', holdFocus);
 
+            // One named key, encoded by xterm for the mode the program is in.
+            const sendTerminalKey = (key, modifiers) => {
+                const active = SessionManager.getActiveSession();
+                const textarea = SessionManager.getActiveTerminal()?.element
+                    ?.querySelector('.xterm-helper-textarea');
+                if (!textarea) return;
+                // keyCode/which are legacy but xterm 5.3.0 still reads them.
+                const legacy = {
+                    ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+                    Home: 36, End: 35, PageUp: 33, PageDown: 34,
+                    Tab: 9, Escape: 27, Delete: 46,
+                }[key] || 0;
+                textarea.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: key,
+                    code: key,
+                    keyCode: legacy,
+                    which: legacy,
+                    ...modifiers,
+                    bubbles: true,
+                    cancelable: true,
+                }));
+                // Completion and history rewrite the line the box mirrors.
+                if (['Tab', 'ArrowUp', 'ArrowDown'].includes(key)) followLineAfterKey(active);
+            };
+
             const sendKeypadKey = (button) => {
                 const active = SessionManager.getActiveSession();
                 if (!active) {
@@ -3645,8 +3688,6 @@
                     if (window.socket) {
                         // A keypad key is a deliberate write.
                         window.emitTerminalInput(active, seq);
-                        // ^U killed the line the composer mirrors.
-                        if (seq === KILL_LINE) composerLineCleared(active);
                     }
                     setArmedModifier(null);
                     return;
@@ -3654,35 +3695,15 @@
 
                 const key = button.getAttribute('data-key');
                 if (!key) return;
-                const terminal = SessionManager.getActiveTerminal();
-                const textarea = terminal && terminal.element
-                    ? terminal.element.querySelector('.xterm-helper-textarea')
-                    : null;
-                if (!textarea) return;
-                // keyCode/which are legacy but xterm 5.3.0 still reads them.
-                const legacy = {
-                    ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
-                    Home: 36, End: 35, PageUp: 33, PageDown: 34,
-                    Tab: 9, Escape: 27, Delete: 46,
-                }[key] || 0;
                 // An armed modifier also applies to a keypad key (Ctrl-ArrowRight
                 // is a real binding), and is consumed by that one key like any
-                // other. xterm does the encoding, as it does for the bare key.
-                const ctrlKey = armedModifier === 'ctrl';
-                const altKey = armedModifier === 'alt';
+                // other.
+                const modifiers = {
+                    ctrlKey: armedModifier === 'ctrl',
+                    altKey: armedModifier === 'alt',
+                };
                 setArmedModifier(null);
-                textarea.dispatchEvent(new KeyboardEvent('keydown', {
-                    key: key,
-                    code: key,
-                    keyCode: legacy,
-                    which: legacy,
-                    ctrlKey: ctrlKey,
-                    altKey: altKey,
-                    bubbles: true,
-                    cancelable: true,
-                }));
-                // Completion and history rewrite the line the box mirrors.
-                if (['Tab', 'ArrowUp', 'ArrowDown'].includes(key)) followLineAfterKey(active);
+                sendTerminalKey(key, modifiers);
             };
 
             mobileKeypad.addEventListener('pointerdown', (e) => {

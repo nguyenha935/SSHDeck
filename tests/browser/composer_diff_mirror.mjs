@@ -35,8 +35,11 @@
  *       text after the prompt, and the next edit diffs against it; a line
  *       wrapped, completed, or run from another device is read right
  *   §11 a session that cannot be written to gets no bytes and Send refuses
- *   §12 the keypad ^U clears the line and the box together
+ *   §12 the keypad's Ctrl, then the box, then a letter: ^U and ^C clear the
+ *       line and the box together
+ *   §13 a hardware keyboard: Ctrl+letter, Esc, Tab and arrows reach the terminal
  *   §14 a Send lost with its connection comes back into the box
+ *   §15 a Send during a composition that never ends still goes out, once
  *   §Z  zero page errors
  *
  * Run: node tests/browser/composer_diff_mirror.mjs   (from source/)
@@ -729,38 +732,102 @@ console.log('\n--- §11 a session that cannot be written to ---');
 
 // ── §12 ──────────────────────────────────────────────────────────────────────
 /*
- * A ^U from ANY route kills the line the box mirrors, so the box and the
- * mirror empty with it. The keypad carries no ^U key of its own -- the v5
- * mockup fixes its two pages at eight keys each, and page 2's last slot is
- * Del -- so the route measured here is the sticky Ctrl, which is what a
- * physical keyboard and any future control-byte caller reach.
+ * RESTATED with real taps: a synthetic beforeinput used to arm Ctrl and send ^U
+ * without the box ever taking focus, which hid that the tap on the box disarmed
+ * it -- no person could send a control byte from a phone.
  */
-console.log('\n--- §12 a line-kill empties the box with the line ---');
+console.log('\n--- §12 the keypad\'s Ctrl, then a letter ---');
 {
     const { ctx, page, errors } = await newPage();
     await seedSession(page, 'live');
     await activate(page, 'live');
-    await focusComposer(page);
-    await page.keyboard.type('half a line');
-    await page.waitForTimeout(40);
-    await clearEmits(page);
-    await page.evaluate(() => {
-        document.getElementById('mobileKeypadBtn').click();
-        document.querySelector('.keypad-key[data-keypad-modifier="ctrl"]').click();
-        const el = document.getElementById('mobileInput');
-        el.dispatchEvent(new InputEvent('beforeinput', {
-            inputType: 'insertText', data: 'u', bubbles: true, cancelable: true,
-        }));
+    const armed = () => page.evaluate(() => {
+        const btn = document.getElementById('mobileKeypadBtn');
+        return [btn.classList.contains('is-armed'), btn.innerText.trim(),
+            document.getElementById('mobileKeypad').classList.contains('mobile-open')];
     });
-    await page.waitForTimeout(40);
-    check('§12 ^U on the wire', await inputs(page), [{ to: 'live', data: '\x15' }]);
-    check('§12 the box emptied with the line', await box(page), '');
-    check('§12 the mirror emptied',
-        await page.evaluate(() => window.__composerMirrorLen()), 0);
+    const arm = async (name) => {
+        await page.tap('#mobileKeypadBtn');
+        await page.tap('.keypad-key[data-keypad-page="2"]');
+        await page.waitForTimeout(60);
+        await page.tap(`.keypad-key[data-keypad-modifier="${name}"]`);
+        await page.tap('#mobileInput');
+        await page.waitForTimeout(40);
+    };
+    for (const [letter, byte] of [['c', '\x03'], ['u', '\x15']]) {
+        await page.tap('#mobileInput');
+        await page.keyboard.type('half a line');
+        await arm('ctrl');
+        check(`§12 ^${letter}: tapping the box closes the keypad and keeps Ctrl, in sight`,
+            await armed(), [true, 'Ctrl', false]);
+        await clearEmits(page);
+        await page.keyboard.type(letter);
+        await page.waitForTimeout(40);
+        check(`§12 ^${letter} on the wire`, await inputs(page), [{ to: 'live', data: byte }]);
+        check(`§12 ^${letter}: the box emptied with the line`, await box(page), '');
+        check(`§12 ^${letter}: the mirror emptied`,
+            await page.evaluate(() => window.__composerMirrorLen()), 0);
+        check(`§12 ^${letter}: Ctrl is spent`, await armed(), [false, '', false]);
+    }
+    // A keyboard that composes every letter (Telex on Android, Windows).
+    await page.keyboard.type('ab');
+    await arm('ctrl');
+    await clearEmits(page);
+    const cdp = await ctx.newCDPSession(page);
+    await cdp.send('Input.imeSetComposition', { text: 'd', selectionStart: 1, selectionEnd: 1 });
+    await page.waitForTimeout(60);
+    check('§12 a composed letter is the key too', await inputs(page),
+        [{ to: 'live', data: '\x04' }]);
+    check('§12 and is not typed', await box(page), 'ab');
+    await clearEmits(page);
+    await cdp.send('Input.imeSetComposition', { text: 'vie', selectionStart: 3, selectionEnd: 3 });
+    await cdp.send('Input.insertText', { text: 'việ' });
+    await page.waitForTimeout(60);
+    check('§12 the next syllable composes as ever', await inputs(page),
+        [{ to: 'live', data: 'việ' }]);
+    // Leaving the box ends it: no later letter becomes a control byte.
+    await arm('alt');
+    check('§12 Alt shows as Alt', (await armed())[1], 'Alt');
+    await page.evaluate(() => document.getElementById('mobileInput').blur());
+    check('§12 leaving the box disarms', await armed(), [false, '', false]);
     check('§12 no errors', errors.join(' | '), '');
     await ctx.close();
 }
 
+// ── §13 ──────────────────────────────────────────────────────────────────────
+console.log('\n--- §13 a hardware keyboard on a touch shell ---');
+{
+    const { ctx, page, errors } = await newPage();
+    await seedSession(page, 'live');
+    await openTerminal(page, 'live');
+    await activate(page, 'live');
+    await focusComposer(page);
+    const press = async (key) => {
+        await clearEmits(page);
+        await page.keyboard.press(key);
+        await page.waitForTimeout(40);
+        return sentBytes(page);
+    };
+    check('§13 Up on an empty box is history', await press('ArrowUp'), '\x1b[A');
+    check('§13 Down too', await press('ArrowDown'), '\x1b[B');
+    await page.keyboard.type('ls');
+    check('§13 Up in a box with text stays in the box', await press('ArrowUp'), '');
+    check('§13 Esc', await press('Escape'), '\x1b');
+    check('§13 Tab', await press('Tab'), '\t');
+    check('§13 Shift+Tab', await press('Shift+Tab'), '\x1b[Z');
+    check('§13 and Tab keeps the focus in the box',
+        await page.evaluate(() => document.activeElement.id), 'mobileInput');
+    check('§13 Ctrl+R', await press('Control+r'), '\x12');
+    check('§13 Ctrl+A stays with the box', await press('Control+a'), '');
+    check('§13 Ctrl+C with a selection copies', await press('Control+c'), '');
+    await page.keyboard.press('End');
+    check('§13 Ctrl+C without one interrupts', await press('Control+c'), '\x03');
+    check('§13 and clears the box', await box(page), '');
+    await page.evaluate(() => { BroadcastInput.show(); });
+    check('§13 Broadcast takes none of them', await press('Control+c'), '');
+    check('§13 no errors', errors.join(' | '), '');
+    await ctx.close();
+}
 
 // ── §14 ──────────────────────────────────────────────────────────────────────
 console.log('\n--- §14 a Send lost with its connection ---');
@@ -814,6 +881,48 @@ console.log('\n--- §14 a Send lost with its connection ---');
     await drop();
     check('§14 Broadcast: the text is back', await box(page), 'uptime');
     check('§14 no errors', errors.join(' | '), '');
+    await ctx.close();
+}
+
+// ── §15 ──────────────────────────────────────────────────────────────────────
+/*
+ * Send keeps the focus in the box, so an Android keyboard that is composing goes
+ * on composing after the tap: no blur and no compositionend ever came, and Send
+ * did nothing however often it was tapped.
+ */
+console.log('\n--- §15 Send during a composition that never ends ---');
+{
+    const { ctx, page, errors } = await newPage();
+    await seedSession(page, 'live');
+    await activate(page, 'live');
+    await focusComposer(page);
+    await clearEmits(page);
+    const cdp = await ctx.newCDPSession(page);
+    const compose = (text) => cdp.send('Input.imeSetComposition',
+        { text, selectionStart: text.length, selectionEnd: text.length });
+    await compose('pwd');
+    await page.tap('#mobileSendBtn');
+    await page.waitForTimeout(30);
+    check('§15 a compositionend may still come: nothing yet', await inputs(page), []);
+    await page.waitForTimeout(400);
+    check('§15 one tap sends the word and runs it, once', await sentBytes(page), 'pwd\r');
+    check('§15 the box emptied and kept the focus',
+        [await box(page), await page.evaluate(() => document.activeElement.id)],
+        ['', 'mobileInput']);
+    await clearEmits(page);
+    await compose('vie');
+    await cdp.send('Input.insertText', { text: 'việt' });
+    await page.waitForTimeout(60);
+    check('§15 the next word composes clean', await sentBytes(page), 'việt');
+    // The ordinary order: the compositionend that follows the tap fulfils it.
+    await compose('ls');
+    await clearEmits(page);
+    await page.tap('#mobileSendBtn');
+    await cdp.send('Input.insertText', { text: 'ls' });
+    await page.waitForTimeout(400);
+    check('§15 a compositionend after the tap is one Send, not two',
+        await sentBytes(page), 'ls\r');
+    check('§15 no errors', errors.join(' | '), '');
     await ctx.close();
 }
 

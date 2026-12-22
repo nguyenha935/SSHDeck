@@ -2650,6 +2650,17 @@ body[data-theme="obsidian"] {
     display: none;
 }
 
+/* The keypad button is its icon, or the Ctrl/Alt that waits for a letter. */
+#mobileKeypadBtn .btn-label {
+    font-family: var(--font-mono);
+    font-size: 13px;
+}
+
+#mobileKeypadBtn:not(.is-armed) .btn-label,
+#mobileKeypadBtn.is-armed .icon {
+    display: none;
+}
+
 .mobile-dock-btn .material-icons {
     font-size: 20px;
 }
@@ -7344,7 +7355,8 @@ body.keyboard-open.notepad-focused .notepad-panel {
      * The inset ring makes the persistent state identifiable even where the
      * accent border and surrounding surface have similar luminance.
      */
-    .keypad-key.is-armed {
+    .keypad-key.is-armed,
+    #mobileKeypadBtn.is-armed {
         color: var(--text-primary);
         background: var(--bg-hover);
         border-color: var(--accent-primary);
