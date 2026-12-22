@@ -422,6 +422,15 @@ class _RuntimeChannel:
         self.calls.append('exec_command')
         self.host.commands.append(command)
 
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
+    def exit_status_ready(self):
+        return True
+
     def invoke_shell(self):
         self.calls.append('invoke_shell')
 
@@ -455,7 +464,7 @@ class _RuntimeTransport:
     def set_keepalive(self, _seconds):
         pass
 
-    def open_session(self):
+    def open_session(self, timeout=None):
         channel = _RuntimeChannel(self.host)
         self.host.channels.append(channel)
         return channel
@@ -588,7 +597,7 @@ def test_the_same_claim_succeeds_and_attaches_when_the_session_is_alive(
         # The existence check ran, against the exact name, and nothing else:
         # no create verb (which would manufacture a replacement identity) and
         # no session-level attach either.
-        assert 'tmux has-session -t =sshdeck_b5_runtime_alive 2>/dev/null' in (
+        assert "tmux has-session -t '=sshdeck_b5_runtime_alive'" in (
             hosts[0].commands)
         assert not any('new-session' in c or 'attach-session' in c
                        for c in hosts[0].commands), hosts[0].commands
@@ -643,7 +652,7 @@ def test_the_live_swap_route_refuses_rather_than_downgrading_to_a_shell(
             return 127
 
     class _NoTmuxTransport(_RuntimeTransport):
-        def open_session(self):
+        def open_session(self, timeout=None):
             channel = _NoTmuxChannel(self.host)
             self.host.channels.append(channel)
             return channel
