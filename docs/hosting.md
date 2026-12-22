@@ -5,8 +5,8 @@
 ## SSH compatibility
 
 
-SSHDeck uses Paramiko 5 and supports imported RSA, Ed25519, and
-ECDSA private keys. Modern RSA keys remain supported when the server negotiates
+SSHDeck uses Paramiko 5 and supports imported RSA (up to 4096 bits), Ed25519,
+and ECDSA private keys. Modern RSA keys remain supported when the server negotiates
 RSA/SHA-2 signatures. Passphrase-encrypted imported private keys are not
 currently supported.
 
@@ -133,7 +133,9 @@ connections. An explicit logout performs the same live-connection cleanup.
 Authenticated application WebSocket events use `socket_login_required`.
 Session-scoped terminal and SFTP operations additionally verify ownership before
 acting on a session, and terminal output is emitted to the owning user's private
-room. SSH connection attempts are rate-limited per user. `SESSION_TIMEOUT`
+room. SSH connection attempts are rate-limited per user, and new SSH keys per
+user and per address (10 a minute). A page that does not take its answers is
+disconnected once about 32 MB wait for its account. `SESSION_TIMEOUT`
 (default: 1800 seconds) closes idle SSH sessions, with default capacity guards of 100 sessions globally, 50 per user and 8 views per session. Administrators can change these limits.
 
 New host keys use a persistent trust-on-first-use policy: the fingerprint is

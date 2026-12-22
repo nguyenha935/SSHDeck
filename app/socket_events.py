@@ -4,7 +4,8 @@ from flask_login import current_user
 from . import (socketio, ssh_manager, profile_manager, key_manager,
                sftp_handler, jump_host_manager, post_connect_manager)
 from .decorators import socket_login_required, accepts_raw_payload
-from .auth import register_socket_session, get_user_from_socket, check_socket_rate_limit
+from .auth import (register_socket_session, get_user_from_socket, check_rate_limit,
+                   check_socket_rate_limit)
 from .models import db, SSHSession, SocketSession, release_db_connection
 from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
                             get_notepad, save_notepad_revision,
@@ -13,7 +14,7 @@ from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
 from .audit_logger import (log_info, log_warning, log_error, log_debug,
                               log_ssh_connection, log_ssh_disconnect,
                               log_file_upload,
-                              log_key_upload, log_key_delete,
+                              log_key_upload, log_key_delete, log_rate_limit_exceeded,
                               log_tailscale_ssh_usage)
 from .tailscale_ssh import (
     profile_is_authorized_for_launch,
@@ -21,6 +22,7 @@ from .tailscale_ssh import (
 )
 from .ssh_target import (Account, ErrorText, address_refusal,
                          is_valid_host as _is_valid_host)
+from .page_queue import keep_within_limit
 from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
 from . import connection_pool, downloads
@@ -195,6 +197,7 @@ def handle_connect():
         'status': 'success',
         'username': user.username
     })
+    keep_within_limit(socketio, user.id)
 
 @socketio.on('disconnect')
 def handle_disconnect(reason=None):
@@ -2124,6 +2127,10 @@ def handle_list_keys(data=None, current_user=None):
         log_error("Failed to load keys", error=str(e))
         emit('error', {'error': 'Failed to load keys'})
 
+# Testing a new RSA key stops the whole server, for 0.2 s at 4096 bits.
+UPLOAD_KEY_RATELIMIT = '10 per minute'
+
+
 @socketio.on('upload_key')
 @socket_login_required
 def handle_upload_key(data, current_user=None):
@@ -2134,6 +2141,14 @@ def handle_upload_key(data, current_user=None):
 
         if not all([name, key_content]):
             emit('error', {'error': 'Name and key content required'})
+            return
+
+        if (check_rate_limit(request.remote_addr, 'upload_key', UPLOAD_KEY_RATELIMIT)
+                or check_socket_rate_limit(current_user.id, 'upload_key_user',
+                                           UPLOAD_KEY_RATELIMIT)):
+            log_rate_limit_exceeded('upload_key', request.remote_addr,
+                                    user=current_user.username)
+            emit('error', {'error': 'Too many keys in a short time. Please wait a minute.'})
             return
 
         key_meta, error = key_manager.save_key(current_user.id, name, key_content)

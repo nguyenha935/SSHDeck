@@ -1,9 +1,12 @@
 import logging
 import json
 import sys
+import time
+from itertools import islice
 from pathlib import Path
 from datetime import datetime
 import config
+from .rate_limiter import InMemoryRateLimiter, network_of
 
 LOGS_DIR = config.DATA_DIR / 'logs'
 try:
@@ -173,6 +176,13 @@ def _sanitize_extra(values):
     return {key: _sanitize_log_value(value) if isinstance(value, str) else value
             for key, value in values.items()}
 
+_repeats = InMemoryRateLimiter()
+
+def _first_this_minute(event, ip_address, user):
+    """For what a source can repeat as fast as it sends requests: with a line for
+    each, it would decide what the administrator gets to see."""
+    return _repeats.allow(f'{event}:{network_of(ip_address)}:{user}', 1, 60)
+
 def log_login_attempt(username, success, ip_address, user_agent=None):
     status = "SUCCESS" if success else "FAILED"
     audit_logger.info(
@@ -181,6 +191,8 @@ def log_login_attempt(username, success, ip_address, user_agent=None):
     )
 
 def log_logout(username, ip_address):
+    if not _first_this_minute('logout', ip_address, username):
+        return
     audit_logger.info(
         f"LOGOUT | user={_sanitize_log_value(username)} | ip={_sanitize_log_value(ip_address)}"
     )
@@ -263,54 +275,61 @@ def log_key_delete(username, key_name, ip_address):
     )
 
 def log_rate_limit_exceeded(endpoint, ip_address, user=None):
+    if not _first_this_minute(endpoint, ip_address, user):
+        return
     user_info = f" | user={_sanitize_log_value(user)}" if user else ""
     audit_logger.warning(
         f"RATE_LIMIT_EXCEEDED | endpoint={_sanitize_log_value(endpoint)} | "
         f"ip={_sanitize_log_value(ip_address)}{user_info}"
     )
 
-def read_audit_logs(offset=0, limit=100, level=None, q=None, max_scan=20000):
+def read_audit_logs(offset=0, limit=100, level=None, q=None):
     """Read parsed audit log entries, newest first, for the admin viewer.
 
-    Reads security_audit.log and scans at most the last `max_scan` lines so it
-    stays bounded on large files. Each line is one JSON object written by the
-    StructuredFormatter. Malformed lines are skipped.
+    Goes through the whole of security_audit.log, so an entry can be found
+    however many others came after it. Each line is one JSON object written by
+    the StructuredFormatter. Malformed lines are skipped.
 
     Returns: {'items': [...], 'total': int, 'offset': int, 'limit': int}
     """
-    from collections import deque
-    log_file = LOGS_DIR / 'security_audit.log'
-    try:
-        with open(log_file, 'r', encoding='utf-8', errors='replace') as fh:
-            raw_lines = deque(fh, maxlen=max_scan)
-    except FileNotFoundError:
-        return {'items': [], 'total': 0, 'offset': 0, 'limit': limit}
-    except Exception:
-        return {'items': [], 'total': 0, 'offset': 0, 'limit': limit}
-
-    level_norm = level.upper() if level else None
-    q_norm = q.lower() if q else None
-
-    entries = []
-    for line in reversed(raw_lines):  # newest first
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            entry = json.loads(line)
-        except (ValueError, TypeError):
-            continue
-        if level_norm and str(entry.get('level', '')).upper() != level_norm:
-            continue
-        if q_norm and q_norm not in line.lower():
-            continue
-        entries.append(entry)
-
-    total = len(entries)
     try:
         offset = max(0, int(offset))
         limit = max(1, min(int(limit), 500))
     except (ValueError, TypeError):
         offset, limit = 0, 100
-    page = entries[offset:offset + limit]
-    return {'items': page, 'total': total, 'offset': offset, 'limit': limit}
+    level_text = f'"level": "{level.upper()}"' if level else ''
+    q_text = q.lower() if q else ''
+
+    def holds_q(line):
+        if q_text.isascii():
+            return q_text in line.lower()
+        # The formatter writes an accented letter as an escape.
+        try:
+            return '\\u' in line and q_text in json.loads(line)['message'].lower()
+        except ValueError:
+            return False
+
+    def matching(log):
+        for number, line in enumerate(log):
+            if number % 5000 == 0:
+                time.sleep(0)  # the other pages' turn, in a file of any size
+            if level_text in line and holds_q(line):
+                yield line
+
+    try:
+        with open(LOGS_DIR / 'security_audit.log', 'r', encoding='utf-8',
+                  errors='replace') as log:
+            total = sum(1 for _line in matching(log))
+            end = max(0, total - offset)
+            log.seek(0)
+            page = list(islice(matching(log), max(0, end - limit), end))
+    except Exception:
+        return {'items': [], 'total': 0, 'offset': 0, 'limit': limit}
+
+    items = []
+    for line in reversed(page):  # newest first
+        try:
+            items.append(json.loads(line))
+        except ValueError:
+            continue
+    return {'items': items, 'total': total, 'offset': offset, 'limit': limit}
