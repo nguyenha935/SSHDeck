@@ -221,7 +221,7 @@ await section('§2', async () => {
 
     await page.evaluate(() => {
         FilePreview.open('one', '/tmp/a.txt', 'a.txt');
-        FilePreview.handleEditData({ path: '/tmp/a.txt', content: 'body' });
+        FilePreview.handleEditData({ session_id: 'one', path: '/tmp/a.txt', content: 'body' });
     });
     await page.fill('#editorContent', 'MY LONG EDIT');
     const dialogs = [];

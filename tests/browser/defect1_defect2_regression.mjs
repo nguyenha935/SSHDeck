@@ -875,7 +875,7 @@ for (const closer of ['closeConnectionModal', 'cancelConnectionBtn']) {
     // 2026-12-22: set-up of SSHDeck's own server goes before it, one option of
     // the new session after it.
     check('§9 the create is the only launch the builder emits, and it is detached',
-        /return prefix \+ _tmux\( ?f'tmux -u \{setup\}new-session -d\{env_args\} -s \{tmux_session_name\} /
+        /return prefix \+ _tmux\( ?f'tmux -u \{setup\}new-session -d\{env_args\} ' f'-s \{shlex\.quote\(tmux_session_name\)\} /
             .test(tmuxCode.replace(/\s+/g, ' ')), true);
     check('§9 the builder cannot attach at all (that is the view\'s job)',
         /attach-session/.test(tmuxCode), false);

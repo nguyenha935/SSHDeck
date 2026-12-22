@@ -277,7 +277,8 @@ for (const type of [chromium, webkit]) {
         const open = (file, payload, event = 'preview_data') => page.evaluate(
             ([f, p, e]) => {
                 window.FilePreview.open('s1', '/root/' + f, f);
-                if (p) window.socket.__fire(e, { filename: f, ...p });
+                if (p) window.socket.__fire(e, {
+                    session_id: 's1', path: '/root/' + f, filename: f, ...p });
             }, [file, payload, event]);
         const copyShown = () => page.locator('#previewCopyBtn').isVisible();
         await use(page, 'http');
@@ -298,7 +299,7 @@ for (const type of [chromium, webkit]) {
         await open('pic.png', null);
         check(`§5 [${name}] nor an image`, await copyShown(), false);
         await open('b.txt', { content: 'BBB\n', size: 4 });
-        await fire(page, 'edit_data', { path: '/root/b.txt', content: 'BBB\n' });
+        await fire(page, 'edit_data', { session_id: 's1', path: '/root/b.txt', content: 'BBB\n' });
         check(`§5 [${name}] the editor has no Copy`, await copyShown(), false);
         await page.evaluate(() => window.FilePreview.cancelEdit());
         check(`§5 [${name}] leaving it brings Copy back`, await copyShown(), true);
