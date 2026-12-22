@@ -484,11 +484,11 @@ for (const run of RUNS) {
 
     // Finger DOWN = ask for OLDER content: the only direction with room at rest.
     await cdp.send('Input.dispatchTouchEvent',
-        { type: 'touchStart', touchPoints: [{ x: vx, y: yHigh, id: 91 }] });
+        { type: 'touchStart', touchPoints: [{ x: vx, y: yHigh, id: 1 }] });
     for (let s = 1; s <= 8; s++) {
         await cdp.send('Input.dispatchTouchEvent', {
             type: 'touchMove',
-            touchPoints: [{ x: vx, y: Math.round(yHigh + ((yLow - yHigh) * s) / 8), id: 91 }],
+            touchPoints: [{ x: vx, y: Math.round(yHigh + ((yLow - yHigh) * s) / 8), id: 1 }],
         });
         await page.waitForTimeout(18);
     }
