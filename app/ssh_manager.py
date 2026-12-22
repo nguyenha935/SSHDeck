@@ -2637,6 +2637,11 @@ def ensure_tmux_window_options(session_id):
     session-scoped, never `-g`: the tmux server is shared with whatever else the
     user runs on that host.
 
+    `set-clipboard on` is a SERVER option, so it is set only on SSHDeck's own
+    server (`-L sshdeck`), never on the host's. Under the default, `external`,
+    tmux drops the OSC 52 a program sends, and a copy made inside Claude Code
+    or vim never reaches the browser.
+
     Reported, never raised: a session that will not take an option still works.
     A session that is not a tmux session issues NO command at all: there is no
     tmux to configure, and reporting that as a failure would log a warning on
@@ -2646,11 +2651,11 @@ def ensure_tmux_window_options(session_id):
     if not session or not session.get('use_tmux'):
         return True, None
 
-    # Tmux option refusals (exit_status != 0) fail independently so all four
-    # are still attempted when the SSH transport is alive. An SSH transport /
+    # Tmux option refusals (exit_status != 0) fail independently so every one
+    # is still attempted when the SSH transport is alive. An SSH transport /
     # exec-channel failure (_TmuxTransportError) aborts immediately after 1x so
-    # a half-open dead transport does not cascade across 4 timeouts.
-    steps = (
+    # a half-open dead transport does not cascade across the timeouts.
+    steps = [
         lambda: _run_tmux_control_command(
             session_id, 'set-option',
             ['-w', 'window-size', 'smallest'],
@@ -2662,7 +2667,12 @@ def ensure_tmux_window_options(session_id):
             exact_target=True),
         lambda: set_tmux_mouse_mode(session_id, True),
         lambda: set_tmux_mode_keys(session_id, 'emacs'),
-    )
+    ]
+    with sessions_lock:
+        own_server = (sessions.get(session_id) or {}).get('tmux_bin') == SSHDECK_TMUX
+    if own_server:
+        steps.append(lambda: _run_tmux_control_command(
+            session_id, 'set-option', ['-s', 'set-clipboard', 'on']))
     errors = []
     for step in steps:
         ok, error = step()

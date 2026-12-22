@@ -15,8 +15,10 @@ Four session-scoped options, set on every attach:
     mouse-drag copy emits OSC 52 whatever the server's global mode-keys is.
 
 None of them may be global (`-g`): the tmux server is shared with whatever
-else the user runs on that host. All four are idempotent, so the helper runs on
-every attach with no "have I done it yet" flag to drift out of step.
+else the user runs on that host. SSHDeck's own server (`-L sshdeck`) is not, and
+gets one server option more, `set-clipboard on`. All are idempotent, so the
+helper runs on every attach with no "have I done it yet" flag to drift out of
+step.
 
 This replaces tests/test_tmux_socket_events.py's `_initialize_tmux_mouse_mode`
 block, which covered mouse and mode-keys only at the socket layer.
@@ -206,3 +208,29 @@ def test_running_it_again_repeats_the_same_commands(monkeypatch):
     ssh_manager.ensure_tmux_window_options('sess-twice')
 
     assert calls == first
+
+
+@pytest.mark.parametrize('tmux_bin, expected', [
+    (ssh_manager.SSHDECK_TMUX, [['-s', 'set-clipboard', 'on']]),
+    # The user's own tmux: found on PATH, or at one of TMUX_CANDIDATES.
+    (None, []),
+    ('/opt/homebrew/bin/tmux', []),
+])
+def test_programs_may_copy_on_sshdecks_own_server_only(
+        monkeypatch, tmux_bin, expected):
+    """A program's OSC 52 is dropped under tmux's default, `external`.
+
+    `set-clipboard` is a server option, and only SSHDeck's own server is
+    SSHDeck's to configure. Gate: tests/browser/live_clipboard.mjs.
+    """
+    with ssh_manager.sessions_lock:
+        ssh_manager.sessions['sess-clip'] = {
+            'host': 'clip.example', 'port': 22, 'username': 'deploy',
+            'connected': True, 'use_tmux': True, 'tmux_session_name': 'tm',
+            'tmux_bin': tmux_bin}
+    calls = _capture_commands(monkeypatch)
+
+    assert ssh_manager.ensure_tmux_window_options('sess-clip') == (True, None)
+
+    assert [args for _sid, _sub, args, _exact in calls
+            if '-s' in args] == expected

@@ -1845,7 +1845,7 @@ const TerminalManager = {
      *  - an OSC 8 hyperlink, through xterm's linkHandler, whose default is a
      *    native confirm(). tmux drops OSC 8 unless the server's
      *    terminal-features has `hyperlinks`, and SSHDeck sets no server
-     *    option, only per-session ones, so these come from sessions without
+     *    option on a host's own tmux, so these come from sessions without
      *    tmux and from SSHDeck's own tmux. The menu shows the real URI, which
      *    the text of an OSC 8 link need not be.
      *
