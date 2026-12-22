@@ -1149,6 +1149,44 @@ await withPage('§16', { width: 844, height: 390 }, true, async (page) => {
         { items: 17, scrolls: true, inside: true });
 });
 
+// ── §17 a name may hold any character ───────────────────────────────────────
+/*
+ * Names and link targets come from the remote host and go into attributes. A
+ * quote used to end the attribute there, so the rest of the name became
+ * attributes of the element (2026-12-22).
+ */
+await withPage('§17', { width: 1440, height: 900 }, false, async (page) => {
+    const odd = `a "b" data-odd="1" x='2' <i>&amp;`;
+    await openFiles(page, [DIR(`dir ${odd}`), FILE(`file ${odd}`),
+        FILE('link', 5, { is_symlink: true, link_target: `/to/${odd}` })]);
+    await expand(page);
+    const drawn = () => page.evaluate(() => ({
+        rows: [...document.querySelectorAll('#fbList .fb-row')].sort((a, b) => a.dataset.i - b.dataset.i)
+            .filter(row => !row.classList.contains('fb-parent'))
+            .map(row => [row.querySelector('.fb-name').textContent,
+                row.querySelector('.fb-check').getAttribute('aria-label')]),
+        link: document.querySelector('#fbList .fb-symlink').title,
+        added: document.querySelectorAll('[data-odd], #sftpPanel i').length,
+    }));
+    check('§17 rows, their labels and a link\'s target say the whole name, and add nothing', await drawn(), {
+        rows: [`dir ${odd}`, `file ${odd}`, 'link'].map(name => [name, `Select ${name}`]),
+        link: `Links to /to/${odd}`, added: 0 });
+    await clickRow(page, `file ${odd}`.replaceAll('"', '\\"'));
+    await page.keyboard.press('F2');
+    check('§17 the rename field holds the whole name', await page.inputValue('.fb-edit'), `file ${odd}`);
+    await page.keyboard.press('Escape');
+    await seed(page, [FILE('x')], `/srv/${odd}`);
+    check('§17 the path\'s last step leads to the whole path', await page.evaluate(() =>
+        [...document.querySelectorAll('#fbCrumbs [data-act="crumb"]')].pop().dataset.path), `/srv/${odd}`);
+    // The Command library puts the command in its row's title the same way.
+    await page.evaluate((command) => CommandLibrary.setCommands([{ id: 'odd', name: 'odd', command,
+        parameters: '', description: '', category: 'custom', os: ['linux'], isSystem: false }]), odd);
+    check('§17 a saved command\'s tip is the whole command', await page.evaluate(() =>
+        document.querySelector('.cmd-insert[data-cmd-id="odd"]').title), odd);
+    check('§17 ...and neither adds anything', await page.evaluate(() =>
+        document.querySelectorAll('[data-odd]').length), 0);
+});
+
 // ── §Z ──────────────────────────────────────────────────────────────────────
 check('§Z no page errors', pageErrors, []);
 

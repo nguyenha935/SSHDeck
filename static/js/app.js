@@ -44,13 +44,6 @@
         }
     });
 
-    window.escapeHtml = function(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
     window.showNotification = function(message, type = 'info', duration) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');

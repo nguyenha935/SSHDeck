@@ -116,7 +116,7 @@
         }
 
         esc(text) {
-            return this.fm.escapeHtml(String(text ?? ''));
+            return window.escapeHtml(text);
         }
 
         icon(name, classes = '') {
