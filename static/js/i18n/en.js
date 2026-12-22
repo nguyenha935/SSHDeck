@@ -194,6 +194,7 @@ window.__i18n.en = {
         'connection.profileName': 'Profile Name',
         'connection.profileNamePlaceholder': 'My Server',
         'connection.connect': 'Connect',
+        'connection.lostWhileConnecting': 'The connection to SSHDeck was lost while connecting. Try again.',
 
         'keys.manageKeys': 'Manage Keys',
         'keys.manageSSHKeys': 'Manage SSH Keys',
@@ -661,6 +662,9 @@ window.__i18n.en = {
         'session.resetBody': 'The active connection is terminated and the remote tmux session it runs is killed on the target server. A fresh session starts without reattaching tmux. Profiles and notes are kept.',
         'session.resetAccept': 'End session and start fresh',
         'session.disconnectedShort': 'Disconnected',
+        'session.notAnswering': 'Not answering',
+        'session.closedBy.exited': '"{label}" ended: its shell exited.',
+        'session.closedBy.admin': '"{label}" was closed by an administrator.',
         'session.selectedHint': 'Selected · tap again or long-press',
         'session.resetting': 'Resetting {label}...',
         'session.resetAlreadyInFlight': 'A Reset of "{label}" is already in progress.',

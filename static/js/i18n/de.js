@@ -175,6 +175,9 @@ window.__i18n.de = {
         'session.resetBody': 'Die aktive Verbindung wird beendet und die von ihr betriebene Remote-tmux-Sitzung wird auf dem Zielserver gelöscht. Eine neue Sitzung startet ohne erneutes Anbinden an tmux. Profile und Notizen bleiben erhalten.',
         'session.resetAccept': 'Beenden und neu starten',
         'session.disconnectedShort': 'Getrennt',
+        'session.notAnswering': 'Antwortet nicht',
+        'session.closedBy.exited': '„{label}“ ist beendet: Die Shell wurde verlassen.',
+        'session.closedBy.admin': '„{label}“ wurde von einem Administrator geschlossen.',
         'session.selectedHint': 'Ausgewählt · erneut tippen oder gedrückt halten',
         'session.resetting': '{label} wird zurückgesetzt...',
         'session.resetAlreadyInFlight': 'Ein Reset von „{label}“ läuft bereits.',
@@ -314,6 +317,7 @@ window.__i18n.de = {
         'connection.profileName': 'Profilname',
         'connection.profileNamePlaceholder': 'Mein Server',
         'connection.connect': 'Verbinden',
+        'connection.lostWhileConnecting': 'Die Verbindung zu SSHDeck ging beim Verbinden verloren. Bitte erneut versuchen.',
 
         'keys.manageKeys': 'Schlüssel verwalten',
         'keys.manageSSHKeys': 'SSH-Schlüssel verwalten',

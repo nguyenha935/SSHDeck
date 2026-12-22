@@ -426,7 +426,8 @@ def test_tmux_reconnect_does_not_pass_startup_commands_to_ssh_manager(app, monke
     monkeypatch.setattr(
         ssh_manager,
         'get_session',
-        lambda _session_id: {'tmux_session_name': 'sshdeck_tiny_root'},
+        # Nothing runs under the saved id before this connect: it is an offer.
+        lambda _session_id: {'tmux_session_name': 'sshdeck_tiny_root'} if calls else None,
     )
     monkeypatch.setattr(config, 'TMUX_ENABLED', True)
     monkeypatch.setattr(socket_events, 'emit', lambda *_args, **_kwargs: None)

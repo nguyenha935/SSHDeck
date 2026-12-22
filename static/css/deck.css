@@ -1199,7 +1199,8 @@
     background: var(--tw-success);
 }
 
-#sessionTabs .session-tab .status-dot.connecting {
+#sessionTabs .session-tab .status-dot.connecting,
+#sessionTabs .session-tab .status-dot.unanswered {
     background: var(--tw-warning);
 }
 

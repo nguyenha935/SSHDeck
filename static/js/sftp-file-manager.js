@@ -590,9 +590,6 @@ class SFTPFileManager {
 
         document.getElementById('fmQcClose').addEventListener('click', () => this.closeQuickConnect());
         document.getElementById('fmQcCancel').addEventListener('click', () => this.closeQuickConnect());
-        qcModal.addEventListener('click', (e) => {
-            if (e.target === qcModal) this.closeQuickConnect();
-        });
 
         document.getElementById('fmQcProfile').addEventListener('change', (e) => {
             this.onProfileSelect(e.target.value);
@@ -625,9 +622,6 @@ class SFTPFileManager {
 
     setupEventListeners() {
         document.getElementById('fmClose').addEventListener('click', () => this.close());
-        this.modal.addEventListener('click', (e) => {
-            if (e.target === this.modal) this.close();
-        });
 
         document.getElementById('fmRefresh').addEventListener('click', () => this.refreshOpenPanes());
         document.getElementById('fmNewFolder').addEventListener('click', () => this.createNewFolder());
@@ -1046,9 +1040,6 @@ class SFTPFileManager {
 
             if (e.key === 'Escape') {
                 this.closeContextMenu();
-                if (!this.hasOpenDialogs()) {
-                    this.close();
-                }
             }
 
             if (e.key === 'Tab' && !e.target.matches('input, textarea, select')) {
@@ -1674,11 +1665,6 @@ class SFTPFileManager {
             }
         }
         this.updateSessionLists();
-    }
-
-    hasOpenDialogs() {
-        return document.querySelector('.fm-conflict-dialog') !== null ||
-               this.qcModal.classList.contains('show');
     }
 
     updateSessionLists() {

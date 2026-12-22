@@ -188,6 +188,7 @@ window.__i18n.vi = {
         'connection.profileName': 'Tên cấu hình',
         'connection.profileNamePlaceholder': 'Máy chủ của tôi',
         'connection.connect': 'Kết nối',
+        'connection.lostWhileConnecting': 'Mất kết nối tới SSHDeck khi đang kết nối. Hãy thử lại.',
 
         'keys.manageKeys': 'Quản lý khóa',
         'keys.manageSSHKeys': 'Quản lý khóa SSH',
@@ -655,6 +656,9 @@ window.__i18n.vi = {
         'session.resetBody': 'Kết nối đang hoạt động sẽ bị chấm dứt và phiên tmux từ xa mà nó đang chạy sẽ bị kết liễu trên máy chủ đích. Một phiên mới được tạo, không gắn lại tmux. Profile và ghi chú vẫn được giữ.',
         'session.resetAccept': 'Kết thúc và tạo mới',
         'session.disconnectedShort': 'Đã ngắt',
+        'session.notAnswering': 'Không phản hồi',
+        'session.closedBy.exited': 'Phiên "{label}" đã kết thúc: shell đã thoát.',
+        'session.closedBy.admin': 'Phiên "{label}" đã bị quản trị viên đóng.',
         'session.selectedHint': 'Đã chọn · chạm lại hoặc nhấn giữ',
         'session.resetting': 'Đang đặt lại phiên {label}...',
         'session.resetAlreadyInFlight': 'Đang đặt lại "{label}". Vui lòng đợi kết quả.',

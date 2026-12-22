@@ -188,8 +188,34 @@ const SessionManager = {
         this.updateSessionMeta(null);
     },
 
+    /*
+     * Sessions held when the socket dropped that the server has not named since.
+     * Its restore names every session this account still has, live or offered,
+     * so what is left when it is done ended while this page was away.
+     */
+    unrestored: new Set(),
+
+    awaitRestore() {
+        this.unrestored = new Set(Object.keys(this.sessions));
+    },
+
+    settleRestore() {
+        this.unrestored.forEach(sessionId => {
+            const session = this.sessions[sessionId];
+            if (!session) return;
+            if (session.tmuxSessionName) {
+                // No row and no offer: closed on another device, or its shell exited.
+                this.removeSessionUI(sessionId);
+            } else if (session.connected) {
+                this.updateSessionStatus(sessionId, 'disconnected');
+            }
+        });
+        this.unrestored.clear();
+    },
+
     restoreSession(data) {
         const sessionId = data.session_id;
+        this.unrestored.delete(sessionId);
 
         // A session this page already holds is skipped -- unless it holds it as
         // an offer and the snapshot is live: the server reattaches under the
@@ -440,6 +466,7 @@ const SessionManager = {
             session_id, host, port, username, key_id, auth_type,
             tmux_session_name, display_name
         } = data;
+        this.unrestored.delete(session_id);
 
         /*
          * AN OFFER ABOUT A SESSION WE ALREADY HOLD IS NEWS, NOT A NO-OP.
@@ -739,6 +766,8 @@ const SessionManager = {
         if (!(TerminalManager.sessionTerminals[sessionId] || []).length) {
             this.buildTerminal(sessionId, session.terminalId);
         }
+        // Its tmux client went with the transport this one replaces.
+        TerminalManager.noteViewDropped?.(sessionId);
         Object.assign(session, {
             host: sessionData.host ?? session.host,
             port: sessionData.port ?? session.port,
@@ -1447,6 +1476,7 @@ const SessionManager = {
         // preserves it. Captured before the delete, re-applied after the tail's
         // setActivePane (which writes the target for its own pane via J3 --
         // correct for every other caller, wrong as a selection override here).
+        const wasDisplayed = this.activeSessionId === sessionId;
         const targetWasRemoved = this.lifecycleActionTargetId === sessionId;
         const intendedTargetId = targetWasRemoved ? null : this.lifecycleActionTargetId;
         if (targetWasRemoved) {
@@ -1486,11 +1516,15 @@ const SessionManager = {
 
         const remainingSessions = Object.keys(this.sessions);
         if (remainingSessions.length > 0) {
-            const assignedIndex = this.paneAssignments.findIndex(id => id);
-            if (assignedIndex !== -1) {
-                this.setActivePane(assignedIndex, { preserveLifecycleTarget: true });
-            } else {
-                this.setActivePane(this.activePaneIndex, { preserveLifecycleTarget: true });
+            // Only the session being worked in leaves a selection to make: the
+            // active pane again (it was shown full screen), else the first pane
+            // that holds one. Any other session goes without moving the view or
+            // the keyboard.
+            if (wasDisplayed) {
+                const assignedIndex = this.paneAssignments[this.activePaneIndex]
+                    ? this.activePaneIndex : this.paneAssignments.findIndex(id => id);
+                this.setActivePane(assignedIndex !== -1 ? assignedIndex : this.activePaneIndex,
+                    { preserveLifecycleTarget: true });
             }
             // Pane state has been synchronized without re-deciding deliberate
             // lifecycle selection. The target removed above therefore stays null;
@@ -1693,7 +1727,29 @@ const SessionManager = {
         this.reconnectingSessions = this.reconnectingSessions || {};
         this.reconnectingSessions[sessionId] = requestId;
         if (ownsModal) this.activeReconnectRequestId = requestId;
+        if (ownsModal && this.pendingResetMeta) {
+            // The form serves this reconnect now: a Reset left armed on it
+            // would win at submit and close the session it was armed for.
+            this.releaseInFlightCandidateReset(this.pendingResetMeta.sessionId);
+            this.pendingResetMeta = null;
+        }
         return intent;
+    },
+
+    /*
+     * The socket went away: no reconnect on the wire can be answered any more,
+     * and a claim left behind would refuse every later press. A form still
+     * being filled in has sent nothing, so it keeps its own.
+     */
+    abortReconnects() {
+        const open = this.activeReconnectIntent();
+        Object.values(this.reconnectIntents).forEach(intent => {
+            if (intent !== open) {
+                this.cancelReconnectIntent(intent.requestId);
+                this.setChipConnecting(intent.sessionId, false);
+            }
+        });
+        this.reconnectingSessions = open ? { [open.sessionId]: open.requestId } : {};
     },
 
     /*
@@ -2324,7 +2380,7 @@ const SessionManager = {
     },
 
     /*
-     * MODAL DISMISSAL cleanup: the X button, Cancel, the outside-click dismiss,
+     * MODAL DISMISSAL cleanup: X, Cancel, Escape, the outside-click dismiss,
      * and immediately before an ordinary New Connection opens the form. It means
      * "the user closed this form", so it clears everything the form was serving.
      *
@@ -2481,7 +2537,7 @@ const SessionManager = {
 
             const dot = tab.querySelector('.status-dot');
             if (dot) {
-                dot.classList.remove('connected', 'disconnected', 'connecting');
+                dot.classList.remove('connected', 'disconnected', 'connecting', 'unanswered');
                 dot.classList.add(status);
             }
         }
@@ -2492,6 +2548,7 @@ const SessionManager = {
             // measured figure from outliving the connection it described.
             if (status !== 'connected') {
                 this.sessions[sessionId].latencyMs = null;
+                this.sessions[sessionId].missedProbes = 0;
             }
 
             /*
@@ -3650,6 +3707,9 @@ const SessionManager = {
         if (!session.connected) {
             return window.i18n ? i18n.t('session.disconnectedShort') : 'Đã ngắt';
         }
+        if (this.isUnanswered(session)) {
+            return window.i18n ? i18n.t('session.notAnswering') : 'Not answering';
+        }
         const user = session.username || '';
         const fine = !(window.TerminalManager
             && typeof TerminalManager.isTouchShell === 'function'
@@ -3781,12 +3841,25 @@ const SessionManager = {
     applySessionLatency(sessionId, latencyMs) {
         const session = this.sessions[sessionId];
         if (!session) return;
-        session.latencyMs = session.connected && typeof latencyMs === 'number'
-            ? latencyMs : null;
+        const answered = typeof latencyMs === 'number';
+        session.latencyMs = session.connected && answered ? latencyMs : null;
+        session.missedProbes = session.connected && !answered
+            ? (session.missedProbes || 0) + 1 : 0;
+        document.getElementById(`tab-${sessionId}`)?.querySelector('.status-dot')
+            ?.classList.toggle('unanswered', this.isUnanswered(session));
+        if (answered) {
+            TerminalManager.retryViewNow(sessionId);
+        }
         this.updateSessionLabel(sessionId);
         document.dispatchEvent(new CustomEvent('sshdeck:session-latency-changed', {
             detail: { sessionId, latencyMs: session.latencyMs },
         }));
+    },
+
+    // Two probes in a row without an answer: the host is silent, so what is
+    // typed waits for it. The connection itself is left alone.
+    isUnanswered(session) {
+        return session.connected && session.missedProbes >= 2;
     },
 
     updateSessionLabel(sessionId) {
@@ -4713,6 +4786,13 @@ const SessionManager = {
         if (TerminalManager.notepadOwnsKeyboard()) {
             return;
         }
+        // Nor from an open dialog or a name being typed: the rest of it -- the
+        // rest of a password -- would go to the shell.
+        const confirm = document.getElementById('sessionConfirm');
+        if (document.querySelector('.modal.show') || (confirm && !confirm.hidden)
+                || document.activeElement?.matches('.tab-rename-input')) {
+            return;
+        }
         /*
          * Desurgery: DESKTOP keystrokes go straight into xterm
          * (xterm.onData → emitTerminalInput → ssh_input). The composer-first
@@ -4906,6 +4986,13 @@ const SessionManager = {
         if (!session) {
             return;
         }
+        // requestCandidateReconnect has armed the intent already. A form opened
+        // without one of its own would submit whichever reconnect owns it.
+        const owner = this.activeReconnectIntent();
+        if (owner?.sessionId !== sessionId && !this.beginReconnectIntent(
+            sessionId, { ownsModal: true, retireOnSuccess: true })) {
+            return;
+        }
 
         const authType = session.authType || (session.keyId ? 'key' : 'password');
 
@@ -5000,37 +5087,8 @@ const SessionManager = {
          * connection -- the retirement rule applies only to sessions this
          * function was asked to restore.
          */
-        const hasTmuxIdentity = !!(session.useTmux || session.tmuxSessionName
-            || session.isPersistentCandidate);
-        const alreadyClaimed = !!(this.reconnectingSessions
-            && this.reconnectingSessions[sessionId]);
-        if (hasTmuxIdentity && !alreadyClaimed) {
-            const tmuxCheck = document.getElementById('useTmuxCheck');
-            if (tmuxCheck) {
-                tmuxCheck.checked = true;
-            }
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (!alreadyClaimed) {
-            /*
-             * D2a second half: a DISCONNECTED session with no tmux identity
-             * (the ordinary Retry surface) used to arm NO intent at all, which
-             * is what left its dead chip in place on success -- the reply found
-             * no intent and did nothing. It now arms the same request-keyed
-             * intent, so success retires its chip and adopts its transcript via
-             * the exact completePendingReconnect path. It carries no tmux name,
-             * so the submit gate adds none: the payload stays a plain
-             * ssh_connect that restores the logical session, unchanged.
-             *
-             * The one-owner guards all still hold: a session already mid-
-             * reconnect refuses a second arm, and ownsModal refuses while
-             * another request holds the credential form.
-             */
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (hasTmuxIdentity) {
+        if (session.useTmux || session.tmuxSessionName
+            || session.isPersistentCandidate) {
             const tmuxCheck = document.getElementById('useTmuxCheck');
             if (tmuxCheck) {
                 tmuxCheck.checked = true;
@@ -5519,7 +5577,7 @@ const SessionManager = {
     dispatchLifecycleAction(action) {
         if (this.lifecyclePendingTargetId) {
             if (action === 'close') {
-                this.clearPendingConnection(this.lifecyclePendingTargetId);
+                window.cancelConnect(this.lifecyclePendingTargetId);
             }
             return;
         }

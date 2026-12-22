@@ -112,13 +112,27 @@
             modal.classList.remove('show');
             modal.setAttribute('aria-hidden', 'true');
             if (this.activeModal === modal) {
-                this.activeModal = null;
+                this.activeModal = this.topmost();
             }
             const previouslyFocused = this.previouslyFocused.get(modal);
             if (previouslyFocused?.isConnected) {
                 previouslyFocused.focus();
             }
             this.previouslyFocused.delete(modal);
+        },
+
+        // The open dialog painted over the others.
+        topmost() {
+            const plane = modal => Number(getComputedStyle(modal).zIndex) || 0;
+            return Array.from(document.querySelectorAll('.modal.show')).reduce(
+                (top, modal) => (top && plane(top) > plane(modal) ? top : modal), null);
+        },
+
+        // Escape and a click on the backdrop are the dialog's own Close button:
+        // what that button undoes on the way out belongs to closing this
+        // dialog, and it may keep it open (the editor's unsaved-changes question).
+        dismiss(modal) {
+            modal.querySelector('.modal-header .close')?.click();
         },
 
         trapFocus(event) {
@@ -590,18 +604,6 @@
             }
 
             document.getElementById('closeFilePreviewModal')?.addEventListener('click', () => this.close());
-
-            this.modal.addEventListener('click', (e) => {
-                if (e.target === this.modal) {
-                    this.close();
-                }
-            });
-
-            document.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && this.modal.classList.contains('show')) {
-                    this.close();
-                }
-            });
 
             document.getElementById('previewCopyBtn')?.addEventListener('click', () => this.copyToClipboard());
             document.getElementById('previewDownloadBtn')?.addEventListener('click', () => this.downloadFile());
@@ -1259,6 +1261,7 @@
             } catch (e) {
                 // Nothing to clear; the guard expires on its own.
             }
+            SessionManager.settleRestore();
             window.socket.emit('get_notepad');
         }
     });
@@ -1294,7 +1297,19 @@
          * Reset (confirmation armed, form open, connect pending): its frames
          * can no longer complete, so the double-trigger guards are dropped and
          * each candidate becomes resettable again at once.
+         *
+         * Every connect and reconnect in flight ends with it too: the answer
+         * goes to the socket that has just gone. One the server completes
+         * anyway comes back with the restore, as a session of its own.
          */
+        if (currentConnectRequestId) {
+            showNotification(window.i18n ? i18n.t('connection.lostWhileConnecting')
+                : 'The connection to SSHDeck was lost while connecting. Try again.', 'error');
+        }
+        SessionManager.awaitRestore();
+        Object.keys(SessionManager.pendingConnections).forEach(dropConnectRequest);
+        cancelledConnects.clear();
+        SessionManager.abortReconnects();
         SessionManager.abortPendingCandidateRetirements();
         SessionManager.abortInFlightCandidateResets();
         SessionManager.abortAutoRestore();
@@ -1344,6 +1359,15 @@
     });
 
     socket.on('ssh_connected', (data) => {
+        // Cancelled while the host was still answering. A session this page
+        // already holds was reattached, not opened: it stays.
+        if (cancelledConnects.delete(data.client_request_id)
+                && !SessionManager.sessions[data.session_id]) {
+            SessionManager.abandonReconnectRequest(data.client_request_id);
+            socket.emit('ssh_disconnect', { session_id: data.session_id });
+            return;
+        }
+
         // Capture the request-keyed non-secret metadata BEFORE the pending
         // record is cleared, then pass it into createSession so the right
         // jumpHostId lands on the right session (no global handoff).
@@ -1356,18 +1380,11 @@
         // request belong to whatever the user is doing there.
         const reconnectIntent = SessionManager.getReconnectIntent(data.client_request_id);
         const automatic = !!(reconnectIntent && reconnectIntent.automatic);
-        if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
-            setConnectLoading(false);
-            currentConnectRequestId = null;
+        // Only the answer the form waits for ends its wait and closes it.
+        const answersForm = currentConnectRequestId !== null
+            && data.client_request_id === currentConnectRequestId;
+        if (answersForm) {
+            stopConnectWait();
         }
 
         /*
@@ -1481,10 +1498,14 @@
             }
         }
 
-        if (!automatic) {
+        if (answersForm) {
             window.ModalManager.close(document.getElementById('connectionModal'));
             processPaneQueue();
+            // Closing a dialog gives focus back to what opened it.
+            SessionManager.focusActivePane();
+        }
 
+        if (!automatic) {
             const connMsg = data.via_jump
                 ? `Connected to ${data.username}@${data.host} via ${data.via_jump}`
                 : `Connected to ${data.username}@${data.host}`;
@@ -1532,32 +1553,20 @@
         console.error('SSH error:', data);
         const failedIntent = data.client_request_id
             ? SessionManager.getReconnectIntent(data.client_request_id) : null;
-        const automatic = !!(failedIntent && failedIntent.automatic);
         // already_live / in_flight: another page reattached this offer, or is
         // doing so, and its announcement turns the chip live here. Nothing
         // failed, so nothing is reported.
         const superseded = data.code === 'already_live' || data.code === 'in_flight';
+        const cancelled = cancelledConnects.delete(data.client_request_id);
         if (data.code === 'input_too_large') {
             showNotification(window.i18n ? i18n.t('terminal.inputTooLarge') : data.error, 'error');
-        } else if (!superseded) {
+        } else if (!superseded && !cancelled) {
             showConnectError('SSH Error', data);
         }
         if (failedIntent) {
             SessionManager.setChipConnecting(failedIntent.sessionId, false);
         }
 
-        if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
-            setConnectLoading(false);
-        }
         /*
          * `requestId` here is the LENIENT id, and it stays lenient ONLY for the
          * pending-chip and pane-map bookkeeping below: an old server that echoed
@@ -1565,22 +1574,7 @@
          */
         const requestId = data.client_request_id || currentConnectRequestId;
         if (requestId) {
-            SessionManager.clearPendingConnection(requestId);
-            if (requestId === currentConnectRequestId) {
-                currentConnectRequestId = null;
-            }
-            if (pendingRequestPaneMap.has(requestId)) {
-                pendingRequestPaneMap.delete(requestId);
-            }
-            /*
-             * W14 item 8: a FAILED connect must not leave a pending profile save
-             * behind -- the box was checked for this attempt only. Consumed here
-             * rather than on the success path, so a later successful (different)
-             * request cannot accidentally fire it.
-             */
-            if (pendingProfileSaveMap.has(requestId)) {
-                pendingProfileSaveMap.delete(requestId);
-            }
+            dropConnectRequest(requestId);
         }
         /*
          * A FAILED reconnect must leave the user exactly where they were.
@@ -1755,7 +1749,11 @@
     };
 
     socket.on('ssh_disconnected', (data) => {
-        showNotification(`Session disconnected: ${data.reason}`, 'warning');
+        const session = SessionManager.sessions[data.session_id];
+        showNotification(data.code && session && window.i18n
+            ? i18n.t(`session.closedBy.${data.code}`).replace('{label}',
+                SessionManager.getDisplayLabel(session.id, session.username, session.host))
+            : `Session disconnected: ${data.reason}`, 'warning');
         SessionManager.updateSessionStatus(data.session_id, 'disconnected');
         FileTransferManager.updateSessionSelects();
 
@@ -1999,6 +1997,58 @@
     let connectSeconds = 0;
     // What the connect is doing, when the server says (ssh_connect_progress).
     let connectStageText = null;
+    // Requests cancelled while on the wire. The server has no event that stops
+    // a connect, so the session one opens is closed when it arrives.
+    const cancelledConnects = new Set();
+
+    function setConnectLabel(text) {
+        const label = document.querySelector('#connectBtn .btn-label');
+        if (label) label.textContent = text;
+    }
+
+    // The form no longer waits for an answer.
+    function stopConnectWait() {
+        clearInterval(connectTimer);
+        connectTimer = null;
+        currentConnectRequestId = null;
+        setConnectLabel(window.i18n ? i18n.t('connection.connect') : 'Connect');
+        setConnectLoading(false);
+    }
+
+    // A request that ends without a session: its chip, and what was recorded
+    // for its success, go.
+    function dropConnectRequest(requestId) {
+        if (requestId === currentConnectRequestId) {
+            stopConnectWait();
+        }
+        SessionManager.clearPendingConnection(requestId);
+        pendingRequestPaneMap.delete(requestId);
+        pendingProfileSaveMap.delete(requestId);
+    }
+
+    /*
+     * The user gave up on a connect that is on the wire: Cancel, X, Escape or
+     * the backdrop of the form, or "Cancel connection" on its chip. A
+     * reconnect finishes in the background like the automatic restore, because
+     * closing what it reattached would end the session it was meant to save.
+     */
+    window.cancelConnect = (requestId) => {
+        cancelledConnects.add(requestId);
+        const intent = SessionManager.getReconnectIntent(requestId);
+        if (intent) intent.automatic = true;
+        SessionManager.abandonResetRequest(requestId);
+        dropConnectRequest(requestId);
+    };
+
+    // The one way out of the connection form without an answer.
+    function dismissConnectionForm() {
+        window.ModalManager.close(document.getElementById('connectionModal'));
+        if (currentConnectRequestId) {
+            window.cancelConnect(currentConnectRequestId);
+        }
+        clearPaneQueue();
+        SessionManager.resetConnectionModalIntent();
+    }
 
     function openConnectionModalForPane(paneIndex) {
         window.clearConnectionProfileState();
@@ -4772,8 +4822,6 @@
                     item.action();
                     closePalette();
                 }
-            } else if (e.key === 'Escape') {
-                closePalette();
             }
         });
 
@@ -4876,28 +4924,11 @@
         // click straight to #newConnectionBtn -- two buttons, two labels, one
         // action. It is gone; the labelled Connect button is the one that stays.
 
-        document.getElementById('closeConnectionModal').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            // ONE owner for all four dismissal routes (X, Cancel, outside click,
-            // failed connect): clears Reset's meta, cancels the exact reconnect
-            // claim that owns this modal, and hides the intent banner. Nothing is
-            // destroyed — the session or candidate chip was deliberately left
-            // intact while the form was open.
-            SessionManager.resetConnectionModalIntent();
-        });
-
-        document.getElementById('cancelConnectionBtn').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            SessionManager.resetConnectionModalIntent();
-        });
+        // Escape and the backdrop press the X (ModalManager.dismiss).
+        document.getElementById('closeConnectionModal')
+            .addEventListener('click', dismissConnectionForm);
+        document.getElementById('cancelConnectionBtn')
+            .addEventListener('click', dismissConnectionForm);
 
         document.getElementById('connectionForm').addEventListener('submit', (e) => {
             e.preventDefault();
@@ -5108,14 +5139,15 @@
              */
             if (reconnectMeta && !resetMeta) {
                 connectionData.use_tmux = !!reconnectMeta.tmuxSessionName;
+                // The SOURCE session id travels with every reconnect. The
+                // server replaces the transport of a session that still runs
+                // under that id, and binds a tmux name to exactly this row --
+                // same session, same host/port/username -- refusing one that
+                // belongs to any other session rather than connecting fresh
+                // under Reconnect's label.
+                connectionData.session_id = reconnectMeta.sessionId;
                 if (reconnectMeta.tmuxSessionName) {
                     connectionData.reconnect_tmux_name = reconnectMeta.tmuxSessionName;
-                    // The SOURCE session id travels with every reattach
-                    // claim. The server binds the claim to exactly this row --
-                    // same session, same host/port/username -- and refuses a
-                    // name that belongs to any other session rather than
-                    // dropping it and connecting fresh under Reconnect's label.
-                    connectionData.session_id = reconnectMeta.sessionId;
                     if (reconnectMeta.fromCandidate) {
                         connectionData.from_candidate = true;
                     }
@@ -5125,14 +5157,12 @@
                 }
             }
 
-            const connectBtn = document.getElementById('connectBtn');
-            const originalText = connectBtn.textContent;
             connectSeconds = 0;
             connectStageText = null;
-            connectBtn.textContent = 'Connecting... 0s';
+            setConnectLabel('Connecting... 0s');
             connectTimer = setInterval(() => {
                 connectSeconds++;
-                connectBtn.textContent = `${connectStageText || 'Connecting...'} ${connectSeconds}s`;
+                setConnectLabel(`${connectStageText || 'Connecting...'} ${connectSeconds}s`);
             }, 1000);
 
             /*
@@ -5443,13 +5473,7 @@
 
         window.addEventListener('click', (e) => {
             if (e.target.classList.contains('modal')) {
-                window.ModalManager.close(e.target);
-                if (e.target.id === 'connectionModal') {
-                    clearPaneQueue();
-                    if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-                    // Same single owner as the X / Cancel buttons.
-                    SessionManager.resetConnectionModalIntent();
-                }
+                window.ModalManager.dismiss(e.target);
             }
         });
 
@@ -5511,13 +5535,16 @@
                 }
             }
 
-            if (e.key === 'Escape') {
+            // Escape during an IME composition cancels the composition.
+            if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
                 if (TerminalSearch.isOpen) {
                     TerminalSearch.close();
                 } else {
-                    document.querySelectorAll('.modal.show').forEach(modal => {
-                        window.ModalManager.close(modal);
-                    });
+                    const modal = window.ModalManager.topmost();
+                    if (modal) {
+                        e.preventDefault();
+                        window.ModalManager.dismiss(modal);
+                    }
                 }
             }
 

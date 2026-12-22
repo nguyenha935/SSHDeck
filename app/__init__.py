@@ -1015,7 +1015,9 @@ def create_app():
 
         Default kill_tmux=False (safe detach — leaves tmux as a reconnect
         candidate, same as idle/reaper). Pass JSON {"kill_tmux": true} for a
-        hard kill. 404 if the session is not in THIS worker's registry.
+        hard kill, which ends the session for good; when the host does not
+        kill its tmux, nothing is closed and the answer says so. Every page of
+        the owner is told. 404 if the session is not in THIS worker's registry.
         """
         from . import ssh_manager
 
@@ -1032,8 +1034,16 @@ def create_app():
             host = sess.get('host')
             user_id = sess.get('user_id')
 
-        ok = ssh_manager.close_session(
-            session_id, kill_tmux=kill_tmux, expected_session=expected)
+        ends_tmux = kill_tmux and bool(sess.get('use_tmux'))
+        if ends_tmux:
+            killed, error = ssh_manager.kill_tmux_session(session_id)
+            if not killed:
+                return jsonify({'error': 'The tmux session could not be '
+                                         f'closed: {error}'}), 502
+        ok = ssh_manager.retire_session(
+            session_id, expected, socketio,
+            reason='Closed by an administrator', code='admin',
+            delete_row=ends_tmux)
         if not ok:
             # Lost a race with another closer / reused id.
             return jsonify({'error': 'Session could not be closed '

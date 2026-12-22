@@ -316,11 +316,13 @@ def test_a_valid_reattach_claim_reaches_build_with_the_exact_name(
     monkeypatch.setattr(
         ssh_manager, 'create_ssh_connection',
         lambda **kw: build_calls.append(kw) or ('new-b5-session', None))
+    # Restated: nothing runs under the source's id until this connect does. A
+    # source that still ran would have its transport swapped instead.
     monkeypatch.setattr(
         ssh_manager, 'get_session',
         lambda _sid: {'tmux_session_name': 'sshdeck_b5_valid',
                       'legacy_tmux_locale': None,
-                      'auth_type': 'password'})
+                      'auth_type': 'password'} if build_calls else None)
     from app import socket_events
 
     try:
@@ -597,7 +599,7 @@ def test_the_same_claim_succeeds_and_attaches_when_the_session_is_alive(
         # The existence check ran, against the exact name, and nothing else:
         # no create verb (which would manufacture a replacement identity) and
         # no session-level attach either.
-        assert "tmux has-session -t '=sshdeck_b5_runtime_alive'" in (
+        assert "tmux has-session -t '=sshdeck_b5_runtime_alive' 2>&1" in (
             hosts[0].commands)
         assert not any('new-session' in c or 'attach-session' in c
                        for c in hosts[0].commands), hosts[0].commands

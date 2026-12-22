@@ -482,7 +482,10 @@ def test_reconnect_of_another_users_session_is_rejected(app, monkeypatch):
         socket_client.emit('ssh_reconnect', {'session_id': sid})
         events = _collect_until(socket_client, 'ssh_error', 'ssh_reconnected',
                                 'ssh_reconnect_failed', timeout=2)
-        assert [e for e in events if e['name'] == 'ssh_error']
+        # Restated: an ssh_error released nothing on the page, which then
+        # ignored every later press of Reconnect on that session.
+        failed = [e for e in events if e['name'] == 'ssh_reconnect_failed']
+        assert [e['args'][0]['code'] for e in failed] == ['unauthorized']
         assert not [e for e in events if e['name'] == 'ssh_reconnected']
         assert build_calls == []
         assert key_reads == [], 'key material must not be read for a foreign session'
@@ -567,3 +570,99 @@ def test_reconnect_releases_its_ownership_claim_after_failure(app, monkeypatch):
     finally:
         if socket_client.is_connected():
             socket_client.disconnect()
+
+
+# ---- Reconnect of a LIVE session through the password form ------------------
+# The page has the password, so it comes back as ssh_connect. It used to open a
+# second session beside the running one: two chips after a reload, and closing
+# either killed the tmux session both showed.
+
+def _form_reconnect(socket_client, session_id, **extra):
+    socket_client.emit('ssh_connect', {
+        'host': 'swap.example.com', 'port': 22, 'username': 'deploy',
+        'auth_type': 'password', 'password': 'typed-again',
+        'client_request_id': 'reconnect_1', 'session_id': session_id, **extra})
+    return _collect_until(socket_client, 'ssh_connected', 'ssh_error')
+
+
+@pytest.fixture
+def tmux_enabled(monkeypatch):
+    import config
+    monkeypatch.setattr(config, 'TMUX_ENABLED', True)
+
+
+@pytest.mark.parametrize('tmux', ['sshdeck_live', None])
+def test_the_form_swaps_the_transport_of_a_running_session(
+        app, monkeypatch, tmux_enabled, tmux):
+    from app.models import SSHSession
+    name = 'form_swap_tmux' if tmux else 'form_swap_plain'
+    socket_client, user_id = _authenticated_socket(app, name)
+    sid = f'{name}-1'
+    shape = {'auth_type': 'password', 'tmux_session_name': tmux}
+    _install_live_session(sid, user_id, use_tmux=bool(tmux), **shape)
+    _seed_row(app, user_id, sid, is_persistent=bool(tmux), key_id=None,
+              pane_index=1, **shape)
+    built = dict(_fake_transport(), use_tmux=bool(tmux), tmux_session_name=tmux)
+    build_calls, swaps = [], []
+    monkeypatch.setattr(ssh_manager, '_build_transport',
+                        lambda *a, **kw: build_calls.append((a, kw)) or (built, None))
+    monkeypatch.setattr(ssh_manager, 'swap_session_transport',
+                        lambda session_id, result, **_kw:
+                            swaps.append((session_id, result)) or (True, None))
+    try:
+        claim = {'use_tmux': True, 'reconnect_tmux_name': tmux} if tmux else {}
+        events = _form_reconnect(socket_client, sid, **claim)
+        connected = [e['args'][0] for e in events if e['name'] == 'ssh_connected']
+        assert [(c['session_id'], c['client_request_id'], c['pane_index'])
+                for c in connected] == [(sid, 'reconnect_1', 1)]
+        assert swaps == [(sid, built)]
+        args, kwargs = build_calls[0]
+        assert args == ('swap.example.com', 22, 'deploy')
+        assert (kwargs['password'], kwargs['reconnect_tmux_name'],
+                kwargs['use_tmux']) == ('typed-again', tmux, bool(tmux))
+        assert list(ssh_manager.sessions) == [sid]
+        with app.app_context():
+            assert [(r.session_id, r.connected) for r in
+                    SSHSession.query.filter_by(user_id=user_id)] == [(sid, True)]
+        assert ssh_manager.begin_reconnect(sid) is True, 'the claim was kept'
+    finally:
+        socket_client.disconnect()
+
+
+def test_a_form_reconnect_that_fails_leaves_the_running_session(
+        app, monkeypatch, tmux_enabled):
+    socket_client, user_id = _authenticated_socket(app, 'form_swap_fails')
+    sid = 'form-swap-fails-1'
+    _install_live_session(sid, user_id, auth_type='password')
+    _seed_row(app, user_id, sid, auth_type='password', key_id=None)
+    before = ssh_manager.sessions[sid]['client']
+    monkeypatch.setattr(ssh_manager, '_build_transport',
+                        lambda *_a, **_kw: (None, 'Authentication failed'))
+    try:
+        events = _form_reconnect(socket_client, sid, use_tmux=True,
+                                 reconnect_tmux_name='sshdeck_live')
+        errors = [e['args'][0] for e in events if e['name'] == 'ssh_error']
+        assert [(e['error'], e['client_request_id']) for e in errors] == [
+            ('Authentication failed', 'reconnect_1')]
+        assert ssh_manager.sessions[sid]['client'] is before
+        assert _row(app, sid).connected is True
+        assert ssh_manager.begin_reconnect(sid) is True, 'the claim was kept'
+    finally:
+        socket_client.disconnect()
+
+
+def test_another_users_plain_session_is_never_swapped(app, monkeypatch):
+    socket_client, user_id = _authenticated_socket(app, 'form_swap_foreign')
+    sid = 'form-swap-foreign-1'
+    _install_live_session(sid, user_id + 999, use_tmux=False, tmux_session_name=None)
+    _seed_row(app, user_id + 999, sid, is_persistent=False, tmux_session_name=None)
+    created = []
+    monkeypatch.setattr(ssh_manager, 'create_ssh_connection',
+                        lambda **kw: created.append(kw) or (None, 'stop here'))
+    monkeypatch.setattr(ssh_manager, 'reconnect_live_session',
+                        lambda *_a, **_kw: pytest.fail('swapped a foreign session'))
+    try:
+        _form_reconnect(socket_client, sid)
+        assert [kw['session_id'] for kw in created] == [None]
+    finally:
+        socket_client.disconnect()

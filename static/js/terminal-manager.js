@@ -803,7 +803,7 @@ const TerminalManager = {
             || typeof window.socket.emit !== 'function') {
             return false;
         }
-        if (this.isOffer(sessionId)) {
+        if (this.isWithoutTransport(sessionId)) {
             return false;
         }
         const terminalKeys = this.sessionTerminals[sessionId] || [];
@@ -832,7 +832,8 @@ const TerminalManager = {
             // through the same turn cannot both ask for the scrollback.
             history: !this.viewHistoryDone[sessionId],
         });
-        this.viewHistoryDone[sessionId] = true;
+        // Spent only once the server answers: see forgetUnansweredHistory.
+        this.viewHistoryDone[sessionId] ||= 'asked';
         if (this.viewAttachTimers[sessionId]) {
             clearTimeout(this.viewAttachTimers[sessionId]);
         }
@@ -840,6 +841,13 @@ const TerminalManager = {
             () => this.noteViewError(sessionId, 'attach timed out'),
             this.VIEW_ATTACH_TIMEOUT_MS);
         return true;
+    },
+
+    // An attach that failed before any scrollback came asks for it again.
+    forgetUnansweredHistory(sessionId) {
+        if (this.viewHistoryDone[sessionId] === 'asked') {
+            delete this.viewHistoryDone[sessionId];
+        }
     },
 
     /*
@@ -911,16 +919,17 @@ const TerminalManager = {
     },
 
     /*
-     * An offer -- a saved session waiting to be reattached -- has no transport,
-     * so there is no tmux client to attach for it: the server refuses, and the
-     * refusal started the attach retry cycle against a session that cannot
-     * answer. attachView asks this for every route in (syncViews, a fit), and
-     * the offer attaches once it is promoted (connected again).
+     * A disconnected session -- an offer waiting to be reattached, or a plain
+     * shell that died -- has no transport, so there is nothing to attach for
+     * it: the server refuses, and the refusal started the attach retry cycle
+     * against a session that cannot answer. attachView asks this for every
+     * route in (syncViews, a fit), and the session attaches once it is
+     * connected again.
      */
-    isOffer(sessionId) {
+    isWithoutTransport(sessionId) {
         const session = typeof SessionManager !== 'undefined' && SessionManager.sessions
             ? SessionManager.sessions[sessionId] : null;
-        return !!(session && session.isPersistentCandidate === true && session.connected !== true);
+        return !!session && session.connected === false;
     },
 
     /*
@@ -934,6 +943,7 @@ const TerminalManager = {
      * re-attach has to carry.
      */
     noteViewDropped(sessionId) {
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.pendingViewSizes[sessionId];
@@ -981,6 +991,7 @@ const TerminalManager = {
             delete this.viewAttachTimers[sessionId];
         }
         this.views[sessionId] = 'attached';
+        this.viewHistoryDone[sessionId] = true;
         delete this.viewAttachRetried[sessionId];
         delete this.viewRetryDelays[sessionId];
         if (this.viewRetryTimers[sessionId]) {
@@ -1063,6 +1074,7 @@ const TerminalManager = {
             clearTimeout(this.viewAttachTimers[sessionId]);
             delete this.viewAttachTimers[sessionId];
         }
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.windowGeometry[sessionId];
@@ -1094,11 +1106,20 @@ const TerminalManager = {
         if (this.viewRetryTimers[sessionId]) {
             clearTimeout(this.viewRetryTimers[sessionId]);
         }
-        this.viewRetryTimers[sessionId] = setTimeout(() => {
-            delete this.viewRetryTimers[sessionId];
-            delete this.viewAttachRetried[sessionId];
-            this.syncViews();
-        }, delay);
+        this.viewRetryTimers[sessionId] = setTimeout(
+            () => this.retryViewNow(sessionId), delay);
+    },
+
+    // The spaced-out retry of a failed attach, due or brought forward because
+    // the host has just answered a latency probe.
+    retryViewNow(sessionId) {
+        if (!this.viewRetryTimers[sessionId]) {
+            return;
+        }
+        clearTimeout(this.viewRetryTimers[sessionId]);
+        delete this.viewRetryTimers[sessionId];
+        delete this.viewAttachRetried[sessionId];
+        this.syncViews();
     },
 
 
@@ -1478,9 +1499,12 @@ const TerminalManager = {
     },
 
     // A touch shell with the composer on screen: the composer is the only
-    // input, and nothing in a terminal takes focus.
+    // input, and nothing in a terminal takes focus. Not in a desktop window
+    // that is merely as narrow as a phone: its keyboard types into the
+    // terminal, and the composer has no Ctrl+C, Esc or arrows.
     composerOwnsTouchInput() {
-        if (!this.isTouchShell()) {
+        if (!this.isTouchShell()
+            || window.matchMedia('(pointer: fine) and (hover: hover)').matches) {
             return false;
         }
         const input = document.getElementById('mobileInput');
@@ -1747,6 +1771,10 @@ const TerminalManager = {
                     this.pendingOutput[key] = [];
                     this.terminalReady[key] = true;
                     buffered.forEach(chunk => {
+                        if (typeof chunk === 'function') {
+                            terminal.write('', chunk);
+                            return;
+                        }
                         // The drain is a FUNNEL WRITE and must carry
                         // the sessionId like every other one -- without it the
                         // mouse-policy observer (and reconcile evidence) never
@@ -3382,6 +3410,8 @@ const TerminalManager = {
              * downloads. See writeControlNow for the measured numbers.
              */
             this.writeControlNow(sessionId, '\x1b[?1049l');
+            (this.sessionTerminals[sessionId] || []).forEach(
+                key => { this.replayParsing[key] = true; });
         }
         this.writeOutputNow(sessionId, text);
     },
@@ -3396,6 +3426,9 @@ const TerminalManager = {
      */
     acceptReplayChunk(sessionId, payload) {
         if (!payload) return;
+        if (this.viewHistoryDone[sessionId]) {
+            this.viewHistoryDone[sessionId] = true;
+        }
         let replay = this.replayState[sessionId];
         if (!replay) {
             // A chunk for a session whose window was never opened (or already
@@ -3521,6 +3554,8 @@ const TerminalManager = {
             });
         }
 
+        (this.sessionTerminals[sessionId] || []).forEach(
+            key => this.endReplayParsing(key));
         replay.open = false;
         const queued = replay.liveQueue;
         replay.liveQueue = [];
@@ -3983,6 +4018,26 @@ const TerminalManager = {
         }
     },
 
+
+    /*
+     * A replayed transcript still holds the questions programs asked the
+     * terminal: where is the cursor, what is the background colour. xterm
+     * answers them again, and with no program waiting the answers were typed
+     * into the prompt. From the first replayed byte until the engine has
+     * parsed the last one, what it sends in the shape of an answer is dropped;
+     * a key pressed meanwhile is not in that shape and passes.
+     */
+    replayParsing: {},
+    TERMINAL_ANSWER_RE: /^(?:\x1b\[[?>=]?[0-9;]*(?:\$y|[Rnct])|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/,
+
+    endReplayParsing(terminalKey) {
+        const done = () => { delete this.replayParsing[terminalKey]; };
+        if (this.terminalReady[terminalKey]) {
+            this.terminals[terminalKey].write('', done);
+        } else {
+            (this.pendingOutput[terminalKey] ||= []).push(done);
+        }
+    },
 
     isTerminalAtBottom(terminal) {
         const buffer = terminal.buffer?.active;
@@ -5751,6 +5806,7 @@ const TerminalManager = {
         delete this.searchResults[terminalKey];
         delete this.terminalReady[terminalKey];
         delete this.pendingOutput[terminalKey];
+        delete this.replayParsing[terminalKey];
         delete this.touchScrollControllers[terminalKey];
         delete this.resizeObservers[terminalKey];
         delete this.scrollbarCleanups[terminalKey];
@@ -5822,6 +5878,9 @@ const TerminalManager = {
                 }
             }
             this.noteKeyboardDebug('onData', { data });
+            if (this.replayParsing[terminalKey] && this.TERMINAL_ANSWER_RE.test(data)) {
+                return;
+            }
             callback(data);
         });
     },

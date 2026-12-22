@@ -1368,6 +1368,23 @@ def probe_tmux_session_locale_with_retry(transport, tmux_session_name,
     return answer
 
 
+# The words of tmux's "there is no such session": the session is not on the
+# server, no server listens on the socket, or the socket itself is gone.
+_TMUX_NO_SESSION_RE = re.compile(
+    rb"can't find session|session not found|no server running"
+    rb"|(?:error connecting to|failed to connect to) .*"
+    rb"(?:No such file or directory|Connection refused)")
+
+
+def _has_session(transport, tmux_session_name, tmux_bin):
+    """tmux's answer about this EXACT session: ``(exit status or None, words)``."""
+    return _exec_capture(
+        transport,
+        _tmux('tmux has-session -t ' + _quote_arg(f'={tmux_session_name}')
+              + ' 2>&1', tmux_bin),
+        HOST_ANSWER_TIMEOUT_S)
+
+
 def tmux_session_exists(transport, tmux_session_name, tmux_bin=None):
     """True / False / None: does this EXACT tmux session exist right now?
 
@@ -1382,16 +1399,19 @@ def tmux_session_exists(transport, tmux_session_name, tmux_bin=None):
     REATTACH silently creates an empty replacement under the retained
     session's identity. The caller must verify existence after the exec and
     fail closed when it is not provably True: None (unanswered) is never treated
-    like success. Only tmux's own "no" (exit status 1) is False; a tmux that did
-    not run (127) or a host that did not answer says nothing about the session.
+    like success.
+
+    False is tmux's own answer that the session, or its whole server, does not
+    exist: a saved row is deleted on it (report_tmux_exit). Every other failure
+    -- a tmux that did not run, a client and server of different versions, a host
+    that did not answer -- says nothing about the session and is None.
     """
     if transport is None or not tmux_session_name:
         return None
-    status, _out = _exec_capture(
-        transport,
-        _tmux('tmux has-session -t ' + _quote_arg(f'={tmux_session_name}'), tmux_bin),
-        HOST_ANSWER_TIMEOUT_S)
-    return {0: True, 1: False}.get(status)
+    status, output = _has_session(transport, tmux_session_name, tmux_bin)
+    if status == 0:
+        return True
+    return False if status is not None and _TMUX_NO_SESSION_RE.search(output) else None
 
 
 class TailscaleSSHAuthStrategy(AuthStrategy):
@@ -1827,12 +1847,13 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                     # A create that ran out of time may still have made the
                     # session, so tmux is asked. Where it is not there -- a full
                     # disk, a /tmp tmux may not write -- the user still gets
-                    # into the host, in a plain shell.
-                    exists = tmux_session_exists(transport, tmux_session_name,
-                                                 tmux_bin=tmux_bin)
-                    if exists is None:
+                    # into the host, in a plain shell. Any refusal counts here:
+                    # nothing is deleted on it, unlike in tmux_session_exists.
+                    status, _words = _has_session(transport, tmux_session_name,
+                                                  tmux_bin)
+                    if status not in (0, 1):
                         return None, "Failed to create the tmux session"
-                    if exists is False:
+                    if status == 1:
                         tmux_available = False
                         tmux_unavailable = {'code': 'create_failed', 'platform': '',
                                             'reason': created_error[:200]}
@@ -2394,6 +2415,40 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
                             session_id=session_id, error=view_error)
 
     return True, None
+
+def reconnect_live_session(session_id, socketio_instance, app, host, port,
+                           username, **transport_params):
+    """Rebuild a LIVE session's transport under its own id: ``(ok, error)``.
+
+    The old transport serves the session until the new one is ready, and still
+    does when this fails. The caller holds the session's reconnect claim
+    (begin_reconnect).
+    """
+    transport_result, error = _build_transport(
+        host, port, username, **transport_params)
+    if error:
+        return False, error
+    swapped = False
+    try:
+        swapped, error = swap_session_transport(
+            session_id, transport_result, socketio_instance=socketio_instance,
+            app=app)
+    finally:
+        if not swapped:
+            # The session ended while the replacement was connecting: the new
+            # transport belongs to nobody.
+            _close_transport_parts(transport_result.get('client'),
+                                   transport_result.get('channel'),
+                                   transport_result.get('bastion_client'))
+    if not swapped:
+        return False, error or 'Reconnect failed'
+    with sessions_lock:
+        session = sessions.get(session_id)
+        if session is not None:
+            session['auth_type'] = transport_params.get('auth_type')
+            session['proxy_jump_host'] = transport_params.get('proxy_jump_host')
+    return True, None
+
 
 def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
     """Background greenthread to continuously read SSH output and emit to client.
@@ -3398,6 +3453,12 @@ def open_session_view(session_id, socket_sid, cols, rows,
                     break
                 if time.time() >= deadline:
                     break
+    if channel.exit_status_ready():
+        # tmux refused the attach. Answering "attached" here made the page
+        # attach again the moment the end was reported, three times a second.
+        channel.close()
+        report_tmux_exit(session_id, socketio_instance, app)
+        return False, "The tmux attach ended"
     if tty is None:
         log_debug("View attached without a tty; detach will fall back to "
                   "the channel close", session_id=session_id, sid=socket_sid)
@@ -3665,6 +3726,8 @@ def _retire_view(session_id, socket_sid, channel, transport_generation,
         return
 
     if session_transport_alive(session_id):
+        if report_tmux_exit(session_id, socketio_instance, app):
+            return
         # The transport is fine, so this is the VIEW's death only. The client is
         # told so it can decide whether to re-attach; the session stays alive
         # and every other device keeps working -- at the size the survivors
@@ -3690,6 +3753,69 @@ def _retire_view(session_id, socket_sid, channel, transport_generation,
         transport = None
     report_transport_death(session_id, transport_generation, transport,
                            socketio_instance, app)
+
+
+def report_tmux_exit(session_id, socketio_instance, app):
+    """The attach ended on a live transport: is the tmux session itself over?
+
+    Its last shell exiting ends it, and then there is nothing to attach to and
+    nothing to come back for: the session is closed, its row deleted and every
+    page told. Only tmux's own "no such session" counts (tmux_session_exists);
+    a host that does not answer keeps its session. Returns whether it is over.
+    """
+    with sessions_lock:
+        session = sessions.get(session_id)
+        # A Close kills the tmux session first and reports the end itself.
+        if session is None or session.get('tmux_kill_sent'):
+            return False
+        client = session.get('client')
+        name = session.get('tmux_session_name')
+        tmux_bin = session.get('tmux_bin')
+    try:
+        transport = client.get_transport()
+    except Exception:
+        return False
+    if tmux_session_exists(transport, name, tmux_bin) is not False:
+        return False
+    log_info("The tmux session ended; closing its connection",
+             session_id=session_id, tmux_session=name)
+    with app.app_context():
+        retire_session(session_id, session, socketio_instance,
+                       reason='The shell exited', code='exited',
+                       delete_row=True)
+    return True
+
+
+def retire_session(session_id, expected_session, socketio_instance, reason,
+                   code, delete_row):
+    """Close a session and tell every page of its owner why.
+
+    `delete_row` when nothing is left to come back to; otherwise the row stays,
+    disconnected. `code` names the reason for the page's own language. Needs an
+    app context. False when somebody else closed the session first, and so
+    reported it.
+    """
+    if not close_session(session_id, expected_session=expected_session):
+        return False
+    from .models import SSHSession, db
+    rows = SSHSession.query.filter_by(session_id=session_id)
+    try:
+        if delete_row:
+            rows.delete()
+        else:
+            rows.update({'connected': False})
+        db.session.commit()
+    except Exception as db_error:
+        db.session.rollback()
+        log_error("Error updating the row of a closed session",
+                  session_id=session_id, error=str(db_error))
+    room = f"user_{expected_session.get('user_id')}"
+    socketio_instance.emit('ssh_disconnected', {
+        'session_id': session_id, 'reason': reason, 'code': code}, room=room)
+    if delete_row:
+        socketio_instance.emit('ssh_session_removed',
+                               {'session_id': session_id}, room=room)
+    return True
 
 
 def report_transport_death(session_id, transport_generation, transport,
@@ -4143,15 +4269,27 @@ def kill_tmux_session(session_id, name=None):
     reach a sibling session. Returns ``(ok, error)``; a session with no live
     transport cannot kill anything and says so, which is what lets
     handle_ssh_disconnect keep the saved row instead of orphaning the tmux.
+    A session tmux says does not exist needs no killing: that is success.
     """
     with sessions_lock:
         session = sessions.get(session_id)
         own = session.get('tmux_session_name') if session else None
-    target = name or own
-    if not target or not TMUX_SESSION_NAME_RE.match(target):
-        return False, "No tmux session to kill"
-    return _run_tmux_control_command(session_id, 'kill-session',
-                                     target_override='=' + target)
+        target = name or own
+        if not target or not TMUX_SESSION_NAME_RE.match(target):
+            return False, "No tmux session to kill"
+        client = session.get('client') if session else None
+        tmux_bin = session.get('tmux_bin') if session else None
+        if target == own:
+            session['tmux_kill_sent'] = True
+    ok, error = _run_tmux_control_command(session_id, 'kill-session',
+                                          target_override='=' + target)
+    if not ok and not isinstance(error, _TmuxTransportError) and client:
+        ok = tmux_session_exists(client.get_transport(), target, tmux_bin) is False
+    if ok:
+        return True, None
+    if target == own:
+        session['tmux_kill_sent'] = False
+    return False, error
 
 
 def list_tmux_sessions(session_id):
@@ -4773,8 +4911,9 @@ def get_session(session_id):
 
 
 LATENCY_PROBE_TIMEOUT_S = 5.0
-# Session ids with a latency request still out (see measure_session_latency).
-_latency_probes = set()
+# session id -> (thread, its answer) of a latency request still out
+# (see measure_session_latency).
+_latency_probes = {}
 _latency_probes_lock = Lock()
 
 
@@ -4802,6 +4941,8 @@ def measure_session_latency(session_id):
     again every 15 s. So the request runs on its own thread, this returns None
     after LATENCY_PROBE_TIMEOUT_S, and while a request is still out no second
     one is sent -- a silent host costs one waiting probe, not one per poll.
+    Whoever asks meanwhile waits for that same answer: two pages polling at the
+    same moment must not read each other's probe as a host that is silent.
     """
     with sessions_lock:
         session = sessions.get(session_id)
@@ -4817,10 +4958,6 @@ def measure_session_latency(session_id):
         return None
     if not transport or not transport.is_active():
         return None
-    with _latency_probes_lock:
-        if session_id in _latency_probes:
-            return None
-        _latency_probes.add(session_id)
     elapsed = []
 
     def probe():
@@ -4835,10 +4972,16 @@ def measure_session_latency(session_id):
                       error=str(e))
         finally:
             with _latency_probes_lock:
-                _latency_probes.discard(session_id)
+                _latency_probes.pop(session_id, None)
 
-    worker = Thread(target=probe, daemon=True)
-    worker.start()
+    with _latency_probes_lock:
+        running = _latency_probes.get(session_id)
+        if running is None:
+            worker = Thread(target=probe, daemon=True)
+            _latency_probes[session_id] = (worker, elapsed)
+            worker.start()
+        else:
+            worker, elapsed = running
     worker.join(LATENCY_PROBE_TIMEOUT_S)
     return elapsed[0] if elapsed else None
 
@@ -5384,6 +5527,7 @@ def cleanup_idle_sessions():
     """Clean up sessions that have been idle too long."""
     try:
         from . import socketio
+        from .sftp_handler import sftp_in_use
         current_time = time.time()
         to_close = []
         to_warn = []
@@ -5413,6 +5557,9 @@ def cleanup_idle_sessions():
                 last_interaction = session.get('last_interaction')
                 if last_interaction is None:
                     last_interaction = session.get('last_activity', current_time)
+                if sftp_in_use(session_id):
+                    # A transfer is the user's own act for as long as it runs.
+                    last_interaction = session['last_interaction'] = current_time
                 idle_time = current_time - last_interaction
 
                 if idle_time > config.SESSION_TIMEOUT:

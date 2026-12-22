@@ -175,6 +175,9 @@ window.__i18n.zh = {
         'session.resetBody': '当前活动连接将被终止，它所运行的远程 tmux 会话会在目标服务器上被清除。随后启动一个全新会话，不重新挂接 tmux。配置与笔记会保留。',
         'session.resetAccept': '结束并启动新会话',
         'session.disconnectedShort': '已断开',
+        'session.notAnswering': '无响应',
+        'session.closedBy.exited': '“{label}” 已结束：shell 已退出。',
+        'session.closedBy.admin': '“{label}” 已被管理员关闭。',
         'session.selectedHint': '已选中 · 再次点按或长按',
         'session.resetting': '正在重置 {label}…',
         'session.resetAlreadyInFlight': '“{label}”的重置已在进行中。',
@@ -314,6 +317,7 @@ window.__i18n.zh = {
         'connection.profileName': '配置名称',
         'connection.profileNamePlaceholder': '我的服务器',
         'connection.connect': '连接',
+        'connection.lostWhileConnecting': '连接过程中与 SSHDeck 的连接已断开，请重试。',
 
         'keys.manageKeys': '管理密钥',
         'keys.manageSSHKeys': '管理 SSH 密钥',
