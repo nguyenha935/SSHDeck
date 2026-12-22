@@ -306,6 +306,7 @@ window.__i18n.zh = {
         'connection.profileName': '配置名称',
         'connection.profileNamePlaceholder': '我的服务器',
         'connection.connect': '连接',
+        'connection.lostWhileConnecting': '连接过程中与 SSHDeck 的连接已断开，请重试。',
 
         'keys.manageKeys': '管理密钥',
         'keys.manageSSHKeys': '管理 SSH 密钥',

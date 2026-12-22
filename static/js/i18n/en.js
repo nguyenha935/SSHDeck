@@ -190,6 +190,7 @@ window.__i18n.en = {
         'connection.profileName': 'Profile Name',
         'connection.profileNamePlaceholder': 'My Server',
         'connection.connect': 'Connect',
+        'connection.lostWhileConnecting': 'The connection to SSHDeck was lost while connecting. Try again.',
 
         'keys.manageKeys': 'Manage Keys',
         'keys.manageSSHKeys': 'Manage SSH Keys',

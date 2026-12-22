@@ -803,7 +803,7 @@ const TerminalManager = {
             || typeof window.socket.emit !== 'function') {
             return false;
         }
-        if (this.isOffer(sessionId)) {
+        if (this.isWithoutTransport(sessionId)) {
             return false;
         }
         const terminalKeys = this.sessionTerminals[sessionId] || [];
@@ -925,7 +925,7 @@ const TerminalManager = {
      * answer. attachView asks this for every route in (syncViews, a fit), and
      * the offer attaches once it is promoted (connected again).
      */
-    isOffer(sessionId) {
+    isWithoutTransport(sessionId) {
         const session = typeof SessionManager !== 'undefined' && SessionManager.sessions
             ? SessionManager.sessions[sessionId] : null;
         return !!(session && session.isPersistentCandidate === true && session.connected !== true);

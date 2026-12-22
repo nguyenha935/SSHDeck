@@ -188,6 +188,31 @@ const SessionManager = {
         this.updateSessionMeta(null);
     },
 
+    /*
+     * Sessions held when the socket dropped that the server has not named since.
+     * Its restore names every session this account still has, live or offered,
+     * so what is left when it is done ended while this page was away.
+     */
+    unrestored: new Set(),
+
+    awaitRestore() {
+        this.unrestored = new Set(Object.keys(this.sessions));
+    },
+
+    settleRestore() {
+        this.unrestored.forEach(sessionId => {
+            const session = this.sessions[sessionId];
+            if (!session) return;
+            if (session.tmuxSessionName) {
+                // No row and no offer: closed on another device, or its shell exited.
+                this.removeSessionUI(sessionId);
+            } else if (session.connected) {
+                this.updateSessionStatus(sessionId, 'disconnected');
+            }
+        });
+        this.unrestored.clear();
+    },
+
     restoreSession(data) {
         const sessionId = data.session_id;
 
@@ -440,6 +465,7 @@ const SessionManager = {
             session_id, host, port, username, key_id, auth_type,
             tmux_session_name, display_name
         } = data;
+        this.unrestored.delete(session_id);
 
         /*
          * AN OFFER ABOUT A SESSION WE ALREADY HOLD IS NEWS, NOT A NO-OP.
@@ -1696,6 +1722,22 @@ const SessionManager = {
         this.reconnectingSessions[sessionId] = requestId;
         if (ownsModal) this.activeReconnectRequestId = requestId;
         return intent;
+    },
+
+    /*
+     * The socket went away: no reconnect on the wire can be answered any more,
+     * and a claim left behind would refuse every later press. A form still
+     * being filled in has sent nothing, so it keeps its own.
+     */
+    abortReconnects() {
+        const open = this.activeReconnectIntent();
+        Object.values(this.reconnectIntents).forEach(intent => {
+            if (intent !== open) {
+                this.cancelReconnectIntent(intent.requestId);
+                this.setChipConnecting(intent.sessionId, false);
+            }
+        });
+        this.reconnectingSessions = open ? { [open.sessionId]: open.requestId } : {};
     },
 
     /*
@@ -5538,7 +5580,7 @@ const SessionManager = {
     dispatchLifecycleAction(action) {
         if (this.lifecyclePendingTargetId) {
             if (action === 'close') {
-                this.clearPendingConnection(this.lifecyclePendingTargetId);
+                window.cancelConnect(this.lifecyclePendingTargetId);
             }
             return;
         }

@@ -184,6 +184,7 @@ window.__i18n.vi = {
         'connection.profileName': 'Tên cấu hình',
         'connection.profileNamePlaceholder': 'Máy chủ của tôi',
         'connection.connect': 'Kết nối',
+        'connection.lostWhileConnecting': 'Mất kết nối tới SSHDeck khi đang kết nối. Hãy thử lại.',
 
         'keys.manageKeys': 'Quản lý khóa',
         'keys.manageSSHKeys': 'Quản lý khóa SSH',

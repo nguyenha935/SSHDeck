@@ -318,6 +318,7 @@ window.__i18n.fr = {
         'connection.profileName': 'Nom du profil',
         'connection.profileNamePlaceholder': 'Mon serveur',
         'connection.connect': 'Connecter',
+        'connection.lostWhileConnecting': 'La connexion à SSHDeck a été perdue pendant la connexion. Réessayez.',
 
         'keys.manageKeys': 'Gérer les clés',
         'keys.manageSSHKeys': 'Gérer les clés SSH',
