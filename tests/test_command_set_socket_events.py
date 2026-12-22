@@ -611,3 +611,42 @@ def test_add_library_command_does_not_overwrite_corrupt_storage(app):
 
         assert command is None
         assert path.read_text(encoding='utf-8') == '{broken'
+
+
+@pytest.mark.parametrize('name, payload', [
+    ('handle_save_profile', {'id': 'not-owned', 'name': 'P', 'host': 'example.com',
+                             'port': 22, 'username': 'u', 'auth_type': 'password'}),
+    ('handle_save_command_set', {'name': '', 'steps': []}),
+    ('handle_duplicate_command_set', {'command_set_id': 'missing'}),
+    ('handle_delete_command_set', {'command_set_id': 'missing'}),
+    ('handle_convert_legacy_command_set', {'profile_id': 'missing'}),
+    ('handle_add_command', {'name': 'no command'}),
+    ('handle_update_command', {'command_id': 'missing', 'name': 'n', 'command': 'c',
+                               'description': 'd'}),
+    ('handle_delete_command', {'command_id': 'missing'}),
+])
+def test_a_refusal_is_told_once_in_the_answer(app, monkeypatch, name, payload):
+    """An `error` event beside the ack showed the same refusal twice."""
+    import app.socket_events as socket_events
+
+    _user_id, sid = create_socket_user(app, 'one_refusal')
+    answer, emitted = call_socket_handler(
+        app, monkeypatch, getattr(socket_events, name), sid, payload)
+
+    assert answer['success'] is False and answer['error']
+    assert [event for event, _data in emitted if event == 'error'] == []
+
+
+def test_updating_a_command_answers_the_page(app, monkeypatch):
+    """The edit form closes on this answer; without one a refusal lost the text."""
+    import app.socket_events as socket_events
+
+    _user_id, sid = create_socket_user(app, 'command_update')
+    fields = {'name': 'List', 'command': 'ls', 'description': 'd'}
+    added, _emitted = call_socket_handler(
+        app, monkeypatch, socket_events.handle_add_command, sid, fields)
+    command_id = added['command']['id']
+    updated, _emitted = call_socket_handler(
+        app, monkeypatch, socket_events.handle_update_command, sid,
+        {**fields, 'command_id': command_id, 'command': 'ls -la'})
+    assert updated == {'success': True, 'command_id': command_id}

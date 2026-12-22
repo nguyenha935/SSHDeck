@@ -630,22 +630,23 @@ const CommandLibrary = {
             category
         };
 
+        // The form closes on success only: a refusal keeps what was typed.
+        const onAnswer = acknowledgement => {
+            if (!acknowledgement?.success) {
+                window.showNotification(
+                    acknowledgement?.error || i18n.t('commands.saveFailed'), 'error'
+                );
+                return;
+            }
+            const callback = this.pendingSaveCallback;
+            this.closeCommandForm();
+            callback?.(acknowledgement.command);
+        };
         if (this.editingCommandId) {
             data.command_id = this.editingCommandId;
-            window.socket.emit('update_command', data);
-            this.closeCommandForm();
+            window.socket.emit('update_command', data, onAnswer);
         } else {
-            window.socket.emit('add_command', data, acknowledgement => {
-                if (!acknowledgement?.success) {
-                    window.showNotification(
-                        acknowledgement?.error || 'Failed to add command', 'error'
-                    );
-                    return;
-                }
-                const callback = this.pendingSaveCallback;
-                this.closeCommandForm();
-                callback?.(acknowledgement.command);
-            });
+            window.socket.emit('add_command', data, onAnswer);
         }
     },
 
@@ -653,8 +654,14 @@ const CommandLibrary = {
         const cmd = this.commands.find(c => c.id === commandId);
         if (!cmd || cmd.isSystem) return;
 
-        if (confirm(`Delete command "${cmd.name}"?`)) {
-            window.socket.emit('delete_command', { command_id: commandId });
+        if (confirm(i18n.t('commands.confirmDelete').replace('{name}', cmd.name))) {
+            window.socket.emit('delete_command', { command_id: commandId }, acknowledgement => {
+                if (!acknowledgement?.success) {
+                    window.showNotification(
+                        acknowledgement?.error || i18n.t('commands.deleteFailed'), 'error'
+                    );
+                }
+            });
         }
     },
 

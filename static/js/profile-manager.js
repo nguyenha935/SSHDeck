@@ -814,14 +814,7 @@ const ProfileManager = {
             ).value;
         }
 
-        window.socket.emit('save_profile', payload, acknowledgement => {
-            if (!acknowledgement?.success) {
-                window.showNotification?.(
-                    acknowledgement?.error || this.t('profiles.saveFailed', 'Failed to save profile'),
-                    'error',
-                );
-                return;
-            }
+        this.saveProfile(payload, acknowledgement => {
             const saved = acknowledgement.profile;
             this.profiles = [
                 ...this.profiles.filter(profile => profile.id !== saved.id),
@@ -837,12 +830,22 @@ const ProfileManager = {
         window.openConnectionModalForProfile?.(profileId);
     },
 
-    saveProfile(profileData) {
-        if (window.socket) {
-            window.socket.emit('save_profile', profileData);
-        }
+    // A refusal is told here, for the editor and for "save as profile" alike.
+    saveProfile(profileData, onSaved) {
+        window.socket.emit('save_profile', profileData, acknowledgement => {
+            if (!acknowledgement?.success) {
+                window.showNotification?.(
+                    acknowledgement?.error || this.t('profiles.saveFailed', 'Failed to save profile'),
+                    'error',
+                );
+                return;
+            }
+            onSaved?.(acknowledgement);
+        });
     },
 
+    // Whether the person confirmed: a form filled from the profile stays as it
+    // is when they did not.
     deleteProfile(profileId) {
         if (!confirm(i18n.t('profiles.confirmDelete'))) return false;
         window.socket.emit('delete_profile', { profile_id: profileId });

@@ -549,7 +549,7 @@ def test_socket_save_profile_rejects_invalid_startup_commands(app, monkeypatch):
 
     with app.test_request_context('/socket.io'):
         request.sid = 'startup-profile-invalid-socket'
-        socket_events.handle_save_profile({
+        answer = socket_events.handle_save_profile({
             'name': 'Production',
             'host': 'example.com',
             'port': 22,
@@ -558,7 +558,9 @@ def test_socket_save_profile_rejects_invalid_startup_commands(app, monkeypatch):
             'startup_commands': ['echo unsafe'],
         })
 
-    assert emitted == [('error', {'error': 'Startup commands must be text'})]
+    # In the ack alone: an `error` event beside it showed the refusal twice.
+    assert answer == {'success': False, 'error': 'Startup commands must be text'}
+    assert emitted == []
     with app.app_context():
         assert profile_manager.load_profiles(user_id) == []
 

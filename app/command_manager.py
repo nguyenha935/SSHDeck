@@ -136,9 +136,10 @@ def update_user_command(user_id, command_id, name, command, parameters, descript
                 cmd['os'] = os_list
                 cmd['category'] = category or 'custom'
                 break
+        else:
+            return False
 
-        save_user_commands(user_id, user_cmds)
-    return True
+        return save_user_commands(user_id, user_cmds)
 
 def delete_user_command(user_id, command_id):
     """Delete a user command."""

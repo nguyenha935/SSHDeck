@@ -2031,7 +2031,10 @@ def handle_list_profiles(data=None, current_user=None):
 @socketio.on('save_profile')
 @socket_login_required
 def handle_save_profile(data, current_user=None):
-    """Create or update a connection profile without starting SSH."""
+    """Create or update a connection profile without starting SSH.
+
+    A refusal is the ack's alone: an `error` event beside it showed it twice.
+    """
     try:
         data = data if isinstance(data, dict) else {}
         auth_type = data.get('auth_type')
@@ -2041,13 +2044,11 @@ def handle_save_profile(data, current_user=None):
         if auth_type == 'tailscale':
             access_error = validate_tailscale_ssh_access(current_user, host, username)
             if access_error:
-                emit('error', {'error': access_error})
                 return {'success': False, 'error': access_error}
 
         profile, error = profile_manager.upsert_profile(current_user.id, data)
 
         if error:
-            emit('error', {'error': error})
             return {'success': False, 'error': error}
         else:
             payload = {'success': True,
@@ -2058,7 +2059,6 @@ def handle_save_profile(data, current_user=None):
 
     except Exception as e:
         log_error("Failed to save profile", error=str(e))
-        emit('error', {'error': 'Failed to save profile'})
         return {'success': False, 'error': 'Failed to save profile'}
 
 @socketio.on('delete_profile')
@@ -2733,14 +2733,13 @@ def handle_add_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([name, command, description]):
-            emit('error', {'error': 'Name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Name, command, and description are required'}
 
         new_cmd = command_manager.add_user_command(
             current_user.id, name, command, parameters, description, os_list, category
         )
         if not new_cmd:
-            emit('error', {'error': 'Failed to add command'})
             return {'success': False, 'error': 'Failed to add command'}
 
         emit('command_added', {'command': new_cmd})
@@ -2749,7 +2748,6 @@ def handle_add_command(data, current_user=None):
 
     except Exception as e:
         log_error("Failed to add command", error=str(e))
-        emit('error', {'error': 'Failed to add command'})
         return {'success': False, 'error': 'Failed to add command'}
 
 @socketio.on('update_command')
@@ -2768,8 +2766,8 @@ def handle_update_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([command_id, name, command, description]):
-            emit('error', {'error': 'Command ID, name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Command ID, name, command, and description are required'}
 
         success = command_manager.update_user_command(
             current_user.id, command_id, name, command, parameters, description, os_list, category
@@ -2778,12 +2776,12 @@ def handle_update_command(data, current_user=None):
         if success:
             emit('command_updated', {'command_id': command_id})
             handle_list_commands({}, current_user=current_user)
-        else:
-            emit('error', {'error': 'Failed to update command'})
+            return {'success': True, 'command_id': command_id}
+        return {'success': False, 'error': 'Failed to update command'}
 
     except Exception as e:
         log_error("Failed to update command", error=str(e))
-        emit('error', {'error': 'Failed to update command'})
+        return {'success': False, 'error': 'Failed to update command'}
 
 @socketio.on('delete_command')
 @socket_login_required
@@ -2794,8 +2792,7 @@ def handle_delete_command(data, current_user=None):
 
         command_id = data.get('command_id')
         if not command_id:
-            emit('error', {'error': 'Command ID required'})
-            return
+            return {'success': False, 'error': 'Command ID required'}
 
         success, error, usages = command_manager.delete_user_command(current_user.id, command_id)
         if success:
@@ -2810,15 +2807,15 @@ def handle_delete_command(data, current_user=None):
             }
             if usages:
                 payload['usages'] = usages
-            emit('error', payload)
             return payload
 
     except Exception as e:
         log_error("Failed to delete command", error=str(e))
-        emit('error', {'error': 'Failed to delete command'})
+        return {'success': False, 'error': 'Failed to delete command'}
 
 
 def _command_set_error(error, usages=None):
+    """The refusal as the ack carries it; the page shows it from there."""
     if usages:
         code = 'in_use'
     elif error in ('Command set not found', 'Profile not found'):
@@ -2830,7 +2827,6 @@ def _command_set_error(error, usages=None):
     payload = {'success': False, 'error': error, 'code': code}
     if usages:
         payload['usages'] = usages
-    emit('error', payload)
     return payload
 
 
@@ -2844,7 +2840,9 @@ def handle_list_command_sets(data=None, current_user=None):
         current_user.id
     )
     if error:
-        return _command_set_error(error)
+        payload = _command_set_error(error)
+        emit('error', payload)  # the page asks for the list without an ack
+        return payload
     payload = {'success': True, 'command_sets': command_sets}
     emit('command_sets_list', payload)
     return payload
