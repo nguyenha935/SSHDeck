@@ -94,6 +94,7 @@ def save_key(user_id, name, key_content):
             'filename': filename,
             'key_type': key_type,
             'encrypted': True,
+            'verified': True,
             'uploaded_at': datetime.utcnow().isoformat()
         }
         with storage_lock(f'keys:{user_id}'):
@@ -158,8 +159,24 @@ def read_key_content(user_id, key_id):
         return None, f"Failed to read key: {str(e)}"
 
 
+def _mark_verified(user_id, key_ids):
+    """Record that these stored keys have been parsed once."""
+    with storage_lock(f'keys:{user_id}'):
+        keys = load_keys(user_id)
+        for key in keys:
+            if key.get('id') in key_ids:
+                key['verified'] = True
+        save_keys(user_id, keys)
+
+
 def load_key_summaries(user_id):
-    """Return key metadata with a transient usability status for clients."""
+    """Return key metadata with a transient usability status for clients.
+
+    A key is parsed once, at upload or on the first listing after it: that is
+    what takes time (see MAX_KEY_LENGTH). Afterwards decrypting it is proof
+    enough, because the encryption is authenticated: a file that is missing,
+    altered, or written under another SECRET_KEY fails there.
+    """
     keys = load_keys(user_id)
     keys_dir = get_user_keys_dir(user_id)
     if not keys_dir:
@@ -167,6 +184,7 @@ def load_key_summaries(user_id):
 
     fernet = None
     summaries = []
+    newly_verified = set()
     for key in keys:
         if not isinstance(key, dict):
             continue
@@ -177,12 +195,16 @@ def load_key_summaries(user_id):
                 raise ValueError('invalid key filename')
 
             raw = (keys_dir / filename).read_bytes()
-            if key_encryption.is_encrypted(raw):
+            encrypted = key_encryption.is_encrypted(raw)
+            if encrypted:
                 if fernet is None:
                     fernet = key_encryption.get_user_fernet(str(user_id))
                 raw = fernet.decrypt(raw)
 
-            identify_private_key(raw.decode('utf-8'))
+            if not (encrypted and key.get('verified')):
+                identify_private_key(raw.decode('utf-8'))
+                if encrypted:
+                    newly_verified.add(key.get('id'))
             usable = True
         except (
             OSError,
@@ -196,6 +218,8 @@ def load_key_summaries(user_id):
         ):
             pass
         summaries.append({**key, 'usable': usable})
+    if newly_verified:
+        _mark_verified(user_id, newly_verified)
     return summaries
 
 
