@@ -511,14 +511,15 @@ def create_app():
         The socket's self-healing redirect carries `next` so a reader whose
         session lapsed comes back to the page they were on.
         Only a path inside this app is honoured: one leading slash and never
-        two, because `//host` is another origin to a browser, and no
-        backslash, because browsers have historically read it as one. Anything
-        else is dropped rather than corrected.
+        two, because `//host` is another origin to a browser; no backslash,
+        because browsers have historically read it as a slash; and no control
+        character or space, because browsers drop those and what is left can
+        be `//host`. Anything else is dropped rather than corrected.
         """
         target = request.args.get('next') or request.form.get('next') or ''
-        if not target.startswith('/'):
+        if not target.startswith('/') or target.startswith('//'):
             return None
-        if target.startswith('//') or '\\' in target:
+        if '\\' in target or any(ord(c) <= 32 or ord(c) == 127 for c in target):
             return None
         return target
 
