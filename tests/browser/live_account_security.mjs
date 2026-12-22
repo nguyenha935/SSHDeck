@@ -31,6 +31,7 @@ const toast = (text) => page.waitForFunction((text) => [...document.querySelecto
     .map(n => n.textContent).find(t => t.includes(text)), text, { timeout: 45000 })
     .then(handle => handle.jsonValue());
 let other = null;
+let sid = null;
 let keysChanged = false;
 try {
     // ── §1 ─────────────────────────────────────────────────────────────────
@@ -62,7 +63,7 @@ try {
     await page.reload({ waitUntil: 'load' });
     ok('§1 Settings opens', await page.isVisible('#signOutOthersBtn'), true);
     await page.keyboard.press('Escape');
-    const sid = await connectSSH(page);
+    sid = await connectSSH(page);
 
     // ── §2 ─────────────────────────────────────────────────────────────────
     const picture = await page.screenshot({ clip: { x: 0, y: 0, width: 8, height: 8 } });
@@ -113,7 +114,11 @@ try {
     console.log(`PROBE ERROR: ${String(e).slice(0, 600)}`);
     state.fail++;
 } finally {
-    // The world is shared: the next gate expects the keys it has stored.
+    // The world is shared: the next gate expects the keys it has stored, and no
+    // session of this account.
+    await page.evaluate(id => window.socket.emit('ssh_disconnect', { session_id: id }), sid)
+        .catch(() => {});
+    await sleep(1500);
     if (keysChanged) newKeys(`cp -p ${KEYS}/* /etc/ssh/ && rm -r ${KEYS}`);
     await other?.browser.close();
     await browser.close();

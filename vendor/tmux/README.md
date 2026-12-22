@@ -12,10 +12,8 @@ SSHDeck always uses it there, even if the host gains a tmux later. tmux
 clients and servers of different versions do not reliably talk to each other:
 on 2026-10-09 a tmux 3.3a client against a 3.8 server failed with "server
 exited unexpectedly", although both declare protocol 8. On its own socket the
-copy never meets the server of the user's own `tmux`. That server keeps 10000
-lines of history unless `~/.tmux.conf` sets another limit, and gives its panes
-`TERM=screen-256color` where the host has no entry for `tmux-256color`. To use
-its sessions by hand:
+copy never meets the server of the user's own `tmux`. To use its sessions by
+hand:
 
 ```sh
 ~/.local/share/sshdeck/bin/tmux -L sshdeck ls
