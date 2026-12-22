@@ -75,16 +75,22 @@
     };
 
     /*
-     * A failed connection, said to the reader. A changed host key is worded
-     * here, in their language, from the details the server sent, and stays on
-     * screen long enough to compare two fingerprints.
+     * A failed connection, said to the reader. A changed host key and a target
+     * the account may not use are worded here, in their language, from the
+     * details the server sent. They stay on screen long enough to be read, the
+     * host key long enough to compare two fingerprints.
      */
     window.showConnectError = function(prefix, data) {
+        const say = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
         if (data.code !== 'host_key_changed') {
-            showNotification(`${prefix}: ${data.error || ''}`.trim(), 'error');
+            const refused = {
+                private_network: 'connection.privateNetwork',
+                tailscale_identity: 'connection.tailscaleIdentity',
+            }[data.code];
+            const text = refused ? say(refused, data.error).replace('{host}', data.host) : data.error;
+            showNotification(`${prefix}: ${text || ''}`.trim(), 'error', refused ? 12000 : undefined);
             return;
         }
-        const say = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
         const machine = (data.jump_host
             ? say('connection.hostKeyJumpHost', 'the jump host {host}')
             : say('connection.hostKeyServer', 'the server {host}'))
@@ -93,7 +99,8 @@
             'The key of {machine} has changed, so SSHDeck did not sign in. Saved: {stored}. Now: {offered}.')
             .replace('{machine}', machine)
             .replace('{stored}', data.stored)
-            .replace('{offered}', data.offered);
+            .replace('{offered}', data.offered)
+            .replace('{file}', data.known_hosts);
         showNotification(`${prefix}: ${text}`, 'error', 30000);
     };
 

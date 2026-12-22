@@ -3,6 +3,7 @@ import threading
 import pytest
 
 from app import ssh_manager
+from tests.accounts import account
 
 
 class FakeChannel:
@@ -107,7 +108,7 @@ def _connect(**overrides):
         'port': 22,
         'username': 'alice',
         'password': 'secret',
-        'user_id': 7,
+        'account': account(7),
     }
     kwargs.update(overrides)
     return ssh_manager.create_ssh_connection(**kwargs)

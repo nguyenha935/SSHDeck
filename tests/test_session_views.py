@@ -161,6 +161,9 @@ class FakeSocketIO:
         self.gone = set()
         manager = type('Manager', (), {})()
         manager.is_connected = lambda sid, namespace: sid not in self.gone
+        # No page is ever behind here (OutputBrake asks): the queues a page
+        # really has are the subject of tests/test_private_network.py.
+        manager.get_participants = lambda namespace, room: []
         self.server = type('Server', (), {})()
         self.server.manager = manager
 

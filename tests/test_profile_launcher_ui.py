@@ -263,7 +263,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v105: the keypad, Notes and its splitter are chrome, not a resize.
         # v108: the drop overlay leaves with a file drag that was not dropped.
         # v109: Send never focuses the composer.
-        "filename='js/app.js'": '?v=113',
+        "filename='js/app.js'": '?v=114',
         # v18: the Files browser hooks (expand, delegated render and menu, the
         # selection kept by name across a relist, one toast per error).
         # v19: the [SFTP]/[FM] console lines are gone.
@@ -288,7 +288,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v2: it announces open / section / close for settings-admin.js.
         "filename='js/settings-view.js'": '?v=3',
         # New: the administration sections; an administrator's page only.
-        "filename='js/settings-admin.js'": '?v=2',
+        "filename='js/settings-admin.js'": '?v=3',
         # Extracted from a 146-line inline <script> in index.html. Inline script
         # cannot be cache-busted at all -- it ships inside the cached HTML -- so
         # pinning it is the point of moving it out.

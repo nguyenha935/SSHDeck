@@ -19,11 +19,10 @@ import threading
 import paramiko
 from datetime import datetime, timedelta
 import config
-from .ssh_manager import (HostKeyChanged, SSHTransport, host_key_client,
-                          revocation_count, tune_transport)
+from .ssh_manager import (HostKeyChanged, host_key_client, login_transport,
+                          server_position_used, tune_transport)
 from .ssh_key_loader import load_private_key as _load_private_key
-from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
-                         open_public_socket)
+from .ssh_target import TargetRefused, open_checked_socket
 from .audit_logger import log_info, log_warning, log_error, log_debug
 
 
@@ -64,7 +63,8 @@ class TemporaryConnectionPool:
         self.cleanup_thread = threading.Thread(target=self._cleanup_loop, daemon=True)
         self.cleanup_thread.start()
 
-    def create_connection(self, host, port, username, password=None, key_path=None, key_content=None, user_id=None):
+    def create_connection(self, host, port, username, *, account,
+                          password=None, key_path=None, key_content=None):
         """
         Create a temporary SSH+SFTP connection.
 
@@ -75,11 +75,12 @@ class TemporaryConnectionPool:
             password (str, optional): SSH password
             key_path (str, optional): Path to SSH private key file - DEPRECATED
             key_content (str, optional): Decrypted SSH private key content (preferred)
-            user_id (str): Application user ID (for tracking)
+            account (ssh_target.Account): The account the connection belongs to
 
         Returns:
             tuple: (connection_id: str or None, error: str or None)
         """
+        user_id = str(account.id)
         conn_id = uuid.uuid4().hex
         now = time.time()
         with self.lock:
@@ -104,11 +105,10 @@ class TemporaryConnectionPool:
                 'username': username
             }
 
-        revocations = revocation_count(user_id)
         client = None
         connected = False
         try:
-            client, host_key_name = host_key_client(host, port)
+            client, host_key_name = host_key_client(account, host, port)
 
             connect_kwargs = {
                 'hostname': host_key_name,
@@ -119,7 +119,7 @@ class TemporaryConnectionPool:
                 'timeout': config.SSH_CONNECT_TIMEOUT,
                 'banner_timeout': config.SSH_CONNECT_TIMEOUT,
                 'auth_timeout': config.SSH_CONNECT_TIMEOUT,
-                'transport_factory': SSHTransport,
+                'transport_factory': login_transport(account, host, port, username),
                 'look_for_keys': False,
                 'allow_agent': False
             }
@@ -135,9 +135,8 @@ class TemporaryConnectionPool:
             else:
                 return None, "Either password or SSH key is required"
 
-            if config.BLOCK_INTERNAL_SSH:
-                connect_kwargs['sock'] = open_public_socket(
-                    host, port, config.SSH_CONNECT_TIMEOUT)
+            connect_kwargs['sock'] = open_checked_socket(
+                account, host, port, config.SSH_CONNECT_TIMEOUT)
             client.connect(**connect_kwargs)
             tune_transport(client)
 
@@ -149,10 +148,10 @@ class TemporaryConnectionPool:
                 if conn_id not in self.connections:
                     # The user's last page closed while this was connecting.
                     return None, "Connection has been closed"
-                if revocation_count(user_id) != revocations:
-                    # The account was locked or deleted meanwhile
-                    # (ssh_manager.note_revocation).
+                if account.revoked:
+                    # The account was locked or deleted, or lost a right.
                     return None, "Connection failed"
+                record.update(server_position_used(client))
                 record['client'] = client
                 record['last_used'] = time.time()
                 connected = True
@@ -165,10 +164,11 @@ class TemporaryConnectionPool:
                         username=username, error=str(e))
             return None, "Authentication failed: Invalid username or password"
         except paramiko.BadHostKeyException as e:
-            return None, HostKeyChanged(e, host, port)
-        except InternalAddressError:
-            log_warning("SECURITY: SSH to internal address blocked", host=host)
-            return None, INTERNAL_ADDRESS_ERROR
+            return None, HostKeyChanged(e, account, host, port)
+        except TargetRefused as e:
+            log_warning("SECURITY: SSH target refused for this account",
+                        user=account.username, host=f"{host}:{port}", error=e.error)
+            return None, e.error
         except paramiko.SSHException as e:
             # Keep the raw error in the server log only; a generic client message
             # avoids leaking remote details that could aid host/port scanning.
@@ -332,12 +332,13 @@ class TemporaryConnectionPool:
                 'user_id': conn['user_id']
             }
 
-    def close_all_user_connections(self, user_id):
+    def close_all_user_connections(self, user_id, which=lambda conn: True):
         """
         Close all connections for a specific user.
 
         Args:
             user_id (str): User ID
+            which: Close only the records this says True for
 
         Returns:
             int: Number of connections closed
@@ -346,7 +347,7 @@ class TemporaryConnectionPool:
             user_connections = {
                 conn_id: self.connections.pop(conn_id)
                 for conn_id, conn in list(self.connections.items())
-                if conn['user_id'] == user_id
+                if conn['user_id'] == user_id and which(conn)
             }
 
         self._close_detached(user_connections)

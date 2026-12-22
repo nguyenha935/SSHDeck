@@ -5,6 +5,7 @@ import paramiko
 import pytest
 
 from app import connection_pool, ssh_manager
+from tests.accounts import account
 
 
 class FakeSock:
@@ -89,12 +90,17 @@ def install_ssh_client(monkeypatch, connect_error=None):
     return clients
 
 
+def login_transport_of(client):
+    from tests.test_ssh_manager import login_transport_of as checked
+    return checked(client)
+
+
 def create_connection(pool, **overrides):
     kwargs = {
         'host': 'target.example',
         'port': 22,
         'username': 'alice',
-        'user_id': '7',
+        'account': account('7'),
     }
     kwargs.update(overrides)
     return pool.create_connection(**kwargs)
@@ -121,10 +127,11 @@ def test_pool_password_connection_defers_sftp_until_files_requests_it(monkeypatc
         'timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
-        'transport_factory': ssh_manager.SSHTransport,
+        'transport_factory': login_transport_of(clients[0]),
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'secret',
+        'sock': None,
     }
     assert clients[0].transport.keepalive == 30
     assert clients[0].transport.sock.options == [

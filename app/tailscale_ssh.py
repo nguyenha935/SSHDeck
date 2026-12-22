@@ -2,6 +2,9 @@
 
 import config
 
+from .audit_logger import log_tailscale_ssh_usage
+from .ssh_target import ErrorText, TargetRefused
+
 
 def user_can_use_tailscale_ssh(user):
     """Return whether an SSHDeck user may use the node's Tailscale identity."""
@@ -38,3 +41,27 @@ def profile_is_authorized_for_launch(user, profile):
         profile.get('host'),
         profile.get('username'),
     ) is None
+
+
+def is_tailscale_ssh(server_version):
+    """Whether an SSH server's version line is Tailscale's."""
+    return str(server_version).lower().startswith('ssh-2.0-tailscale')
+
+
+def check_shared_identity(account, host, port, remote_username, server_version):
+    """Stop a password or key login the shared identity would answer for.
+
+    Tailscale SSH looks at neither the password nor the key: it lets in the
+    MACHINE the connection comes from, and that is this server. Such a login is
+    a Tailscale login whatever the form said, so the same rule decides it.
+    """
+    if not is_tailscale_ssh(server_version):
+        return
+    error = validate_tailscale_ssh_access(account, host, remote_username)
+    log_tailscale_ssh_usage(account.username, host, port, remote_username, None,
+                            allowed=error is None, error=error)
+    if error:
+        raise TargetRefused(ErrorText(
+            f'{host} uses Tailscale SSH, which ignores your password or key and '
+            f'would let you in as the SSHDeck server. {error}.',
+            code='tailscale_identity', host=host))

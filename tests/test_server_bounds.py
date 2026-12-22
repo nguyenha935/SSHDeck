@@ -14,6 +14,7 @@ from flask import request
 
 import config
 from app import connection_pool, exec_fs, sftp_handler, ssh_manager
+from tests.accounts import account, give_folders
 
 # Generous: a loaded CI box schedules threads late, never early.
 SLACK = 3.0
@@ -99,7 +100,7 @@ class _Files(paramiko.SFTPServerInterface):
 
 @pytest.fixture
 def remote(host_key, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, 'KNOWN_HOSTS_FILE', tmp_path / 'known_hosts')
+    give_folders(tmp_path, monkeypatch, 1, 2)
     remote = types.SimpleNamespace(
         awake=threading.Event(), release=threading.Event(),
         reading=threading.Event(), sides=[],
@@ -141,7 +142,7 @@ def pool(monkeypatch):
 
 def _quick(pool, remote, user_id='1'):
     connection_id, error = pool.create_connection(
-        '127.0.0.1', remote.port, 'u', password='right', user_id=user_id)
+        '127.0.0.1', remote.port, 'u', password='right', account=account(user_id))
     assert error is None
     return connection_id
 
@@ -196,7 +197,7 @@ def _raise_from(handle):
 
 def _through_jump_host(remote):
     return ssh_manager._build_transport(
-        '10.255.255.1', 22, 'u', password='right',
+        '10.255.255.1', 22, 'u', account=account(), password='right',
         proxy_jump_host='127.0.0.1', proxy_jump_port=remote.port,
         proxy_jump_username='u', proxy_jump_password='right')
 
@@ -318,7 +319,7 @@ def test_quick_connects_still_connecting_count_towards_the_limit(remote, pool):
 
         def connect(user_id='1'):
             return pool.create_connection('127.0.0.1', remote.port, 'u',
-                                          password='right', user_id=user_id)
+                                          password='right', account=account(user_id))
 
         waiting = [_start(connect) for _ in range(3)]
         assert _until(lambda: len(arrived) == 3)
@@ -340,7 +341,7 @@ def test_a_quick_connect_that_fails_gives_its_place_and_its_connection_back(
                         lambda message, **values: logged.append((message, values)))
     for _ in range(4):
         assert pool.create_connection('127.0.0.1', remote.port, 'u',
-                                      password='wrong', user_id='1') == (
+                                      password='wrong', account=account('1')) == (
             None, 'Authentication failed: Invalid username or password')
     assert pool.connections == {}
     assert _until(lambda: not any(side.is_active() for side in remote.sides))
@@ -358,7 +359,7 @@ def test_a_quick_connect_whose_user_left_is_not_kept(remote, pool):
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(paramiko.SSHClient, 'connect', connect_while_the_page_closes)
         assert pool.create_connection('127.0.0.1', remote.port, 'u',
-                                      password='right', user_id='1') == (
+                                      password='right', account=account('1')) == (
             None, 'Connection has been closed')
     assert pool.connections == {}
     assert _until(lambda: not remote.sides[-1].is_active())
@@ -379,7 +380,7 @@ def test_connects_in_progress_count_towards_the_users_limit(monkeypatch):
 
     def connect(host, user_id):
         return _start(ssh_manager.create_ssh_connection, host, 22, 'u',
-                      password='pw', user_id=user_id)
+                      password='pw', account=account(user_id))
 
     waiting = [connect('a1', 1), connect('a2', 1)]
     assert _until(lambda: len(arrived) == 2)
@@ -407,7 +408,8 @@ def test_a_failed_connect_says_so_in_the_log(monkeypatch, raised, message):
     monkeypatch.setattr(paramiko.SSHClient, 'connect', connect)
     monkeypatch.setattr(ssh_manager, 'log_warning',
                         lambda text, **values: logged.append((text, values)))
-    transport, error = ssh_manager._build_transport('box', 22, 'u', password='pw')
+    transport, error = ssh_manager._build_transport(
+        'box', 22, 'u', account=account(), password='pw')
     assert transport is None and error
     assert [(text, values['host']) for text, values in logged] == [(message, 'box:22')]
 

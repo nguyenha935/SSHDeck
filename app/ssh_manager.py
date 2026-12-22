@@ -1,9 +1,12 @@
 import codecs
 from contextlib import contextmanager
+from functools import partial
+import ipaddress
 import os
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
 from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
+from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
 import re
 import shlex
 import time
@@ -15,10 +18,11 @@ import config
 from pathlib import Path
 from .audit_logger import log_info, log_warning, log_error, log_debug
 from .ssh_key_loader import load_private_key as _load_private_key
-from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
-                         open_public_socket)
+from .ssh_target import (TargetRefused, is_inside, note_revocation,
+                         open_checked_socket)
 from .startup_commands import to_terminal_input
 from .storage_utils import storage_lock
+from .tailscale_ssh import check_shared_identity, is_tailscale_ssh
 from . import tmux_control
 
 sessions = {}
@@ -26,22 +30,6 @@ sessions_lock = Lock()
 _pending_connections = 0
 # user id -> that user's share of the attempts still in progress.
 _pending_by_user = Counter()
-
-# How many times each account's access was revoked (locked or deleted). A
-# connection can take many seconds to open, and closing what is registered
-# does not reach one still on its way: it reads the count when it starts and
-# is dropped if the count moved before it is ready. Guarded by sessions_lock.
-_revocations = {}
-
-
-def revocation_count(user_id):
-    return _revocations.get(str(user_id), 0)
-
-
-def note_revocation(user_id):
-    """Drop this account's connections that are still being opened. The caller
-    holds sessions_lock."""
-    _revocations[str(user_id)] = revocation_count(user_id) + 1
 
 # ============================================================================
 # ONE TMUX CLIENT PER BROWSER SOCKET ("views"). redesign.
@@ -98,6 +86,82 @@ def _stream_decoder():
     so nothing is hidden -- only the artificial split is repaired.
     """
     return codecs.getincrementaldecoder('utf-8')('replace')
+
+
+class OutputBrake:
+    """Holds a reader back while a page has not taken what it was sent.
+
+    Engine.IO queues for each page without a limit, and a reader takes output
+    as fast as the host sends it: with a phone asleep, one fast command filled
+    the server's memory for every account. A reader that waits lets the SSH
+    window close, so the command waits too (and tmux skips frames instead).
+
+    A page can be behind on something else, another session's output for one. So
+    a reader waits only once it has added to the queue itself (`sent`).
+
+    One page must not hold up the others: when its queue has not shrunk for
+    STALL_SECONDS and another page shows the same output, its connection is
+    closed. The browser opens a new one when it wakes and gets the replay. A
+    slow page is not a stalled one: the queue is taken in batches, so a batch
+    and what the kernel holds (WEBSOCKET_SEND_BUFFER in app/__init__.py) have to
+    be small enough to leave within that time.
+    """
+    QUEUE_LIMIT = 8  # packets; one read of 32 KB is one packet
+    STALL_SECONDS = 15
+    HEAD_START = 64 * 1024
+
+    def __init__(self, socketio_instance, room):
+        self._socketio = socketio_instance
+        self._server = getattr(socketio_instance, 'server', None)
+        self._room = room
+        self._sent = 0  # since the last time no page was behind
+        self._behind = {}  # Engine.IO sid -> (packets waiting, since when)
+
+    def sent(self, text):
+        self._sent += len(text)
+
+    def engaged(self):
+        """Whether to read nothing now."""
+        if self._server is None:
+            return False
+        pages = {}
+        for sid, eio_sid in self._server.manager.get_participants('/', self._room):
+            page = self._server.eio.sockets.get(eio_sid)
+            if page is not None and not (page.closing or page.closed):
+                pages[eio_sid] = (sid, page)
+        late = {eio_sid: page.queue.qsize() for eio_sid, (_sid, page) in pages.items()
+                if page.queue.qsize() > self.QUEUE_LIMIT}
+        if not late:
+            self._sent = 0
+        if self._sent <= self.HEAD_START:
+            self._behind = {}
+            return False
+        now = time.monotonic()
+        behind = {}
+        for eio_sid, waiting in late.items():
+            before, since = self._behind.get(eio_sid, (waiting, now))
+            if waiting < before:
+                since = now
+            if len(pages) > 1 and now - since > self.STALL_SECONDS:
+                self._close(*pages[eio_sid], waiting)
+                continue
+            behind[eio_sid] = (waiting, since)
+        self._behind = behind
+        return bool(behind)
+
+    def _close(self, sid, page, waiting):
+        log_warning("Closed a page that stopped taking output",
+                    room=self._room, waiting=waiting)
+        # Out of the room first: closing waits for the disconnect handlers, and
+        # its queue would go on growing until they are done.
+        self._server.leave_room(sid, self._room)
+        self._socketio.start_background_task(page.close, wait=False, abort=True)
+
+
+def _shell_ended(channel):
+    """Whether a shell is over AND everything it printed was read: its exit
+    status can arrive while up to a whole SSH window of output still waits."""
+    return (channel.closed or channel.exit_status_ready()) and not channel.recv_ready()
 
 
 def publish_session_output(session_id, socketio_instance, text, room=None):
@@ -1437,11 +1501,20 @@ class SSHTransport(paramiko.Transport):
     a minute answered every open it had been sent, reached its limit
     (MaxSessions, 10 by default) and refused every later view, Files request
     and tmux command until the connection was rebuilt.
+
+    `on_server` is called with the server's version line once it is known,
+    before the login; what it raises ends the connection there.
     """
 
-    def __init__(self, *args, **kwargs):
+    def __init__(self, *args, on_server=None, **kwargs):
         super().__init__(*args, **kwargs)
         self.channel_timeout = config.SSH_CONNECT_TIMEOUT
+        self._on_server = on_server
+
+    def start_client(self, *args, **kwargs):
+        super().start_client(*args, **kwargs)
+        if self._on_server is not None:
+            self._on_server(self.remote_version)
 
     def _parse_channel_open_success(self, m):
         chanid, server_chanid = m.get_int(), m.get_int()
@@ -1459,6 +1532,72 @@ class SSHTransport(paramiko.Transport):
                 if not channel.closed]
 
 
+def login_transport(account, host, port, username):
+    """The transport_factory of a password or key login made from this server
+    itself: it stops at a Tailscale SSH server the account may not use."""
+    return partial(SSHTransport, on_server=partial(
+        check_shared_identity, account, host, port, username))
+
+
+def _ends(client):
+    """This machine's address and the other one's on a client's connection."""
+    sock = client.get_transport().sock
+    return (ipaddress.ip_address(sock.getsockname()[0]),
+            ipaddress.ip_address(sock.getpeername()[0]))
+
+
+def leads_back_here(jump_client):
+    """Whether a jump host is this machine itself, so that what is reached
+    through it is still called by this machine."""
+    try:
+        own, address = _ends(jump_client)
+    except (AttributeError, OSError, ValueError):
+        return True
+    return address.is_loopback or address == own
+
+
+def server_position_used(client, tailscale_login=False):
+    """What a connection from this server owes to the server's own place in the
+    network, for user_lifecycle.close_unreachable_connections."""
+    try:
+        own, address = _ends(client)
+        private = is_inside(address, own, allow_tailnet=tailscale_login)
+    except (AttributeError, OSError, ValueError):
+        private = True
+    return {
+        'private_network': private,
+        'shared_identity': tailscale_login or is_tailscale_ssh(
+            getattr(client.get_transport(), 'remote_version', '')),
+    }
+
+
+# How many host keys one account can store. Every new host adds a line, and
+# reading them is work for the one process all accounts share.
+MAX_KNOWN_HOSTS = 5000
+
+
+def _stored_host_keys(path, names):
+    """The keys a known_hosts file holds for `names` (in lower case).
+
+    Only their lines are parsed. paramiko's own load compares each line with all
+    the lines before it, and nothing else runs meanwhile.
+    """
+    keys = paramiko.HostKeys()
+    if not path.exists():
+        return keys
+    for line in path.read_text(encoding='utf-8').splitlines():
+        field = line.split(' ', 1)[0]
+        if not (field.startswith('|1|') or names.intersection(field.lower().split(','))):
+            continue
+        try:
+            entry = HostKeyEntry.from_line(line)
+        except InvalidHostKey:
+            entry = None
+        for name in entry.hostnames if entry else ():
+            keys.add(name, entry.key.get_name(), entry.key)
+    return keys
+
+
 class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
     """Secure host key policy with logging and audit trail."""
     def __init__(self, known_hosts_path):
@@ -1471,19 +1610,29 @@ class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         log_warning(f"SECURITY: New SSH host key detected",
                     host=hostname, key_type=key.get_name(), fingerprint=key.fingerprint)
 
+        # Its folder is there as long as the account is: a connection that was
+        # opening while the account was deleted must not leave a file for the
+        # next account, which gets the same id.
         path = self.known_hosts_path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with storage_lock('known_hosts'):
-            stored = paramiko.HostKeys(str(path) if path.exists() else None)
+        with storage_lock(str(path)):
+            stored = _stored_host_keys(path, {hostname.lower()})
             known = stored.lookup(hostname)
             if known and not stored.check(hostname, key):
                 raise paramiko.BadHostKeyException(
                     hostname, key, next(iter(known.values())))
-            stored.add(hostname, key.get_name(), key)
-            tmp = f'{path}.tmp'
-            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-            stored.save(tmp)
-            os.replace(tmp, path)
+            if not known:
+                before = path.read_bytes() if path.exists() else b''
+                if before.count(b'\n') >= MAX_KNOWN_HOSTS:
+                    raise TargetRefused(
+                        f'Your account has stored the keys of {MAX_KNOWN_HOSTS} hosts, '
+                        'which is the limit. Have old lines removed from its '
+                        'known_hosts file.')
+                line = HostKeyEntry([hostname], key).to_line().encode()
+                if before and not before.endswith(b'\n'):
+                    line = b'\n' + line  # edited by hand
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                                       0o600), 'ab') as out:
+                    out.write(line)
         client.get_host_keys().add(hostname, key.get_name(), key)
 
         log_info(f"Host key stored", path=str(path))
@@ -1493,7 +1642,8 @@ class HostKeyChanged(str):
     """The error of a refused host key: the text, and `details` for a page
     that words it in the reader's language."""
 
-    def __new__(cls, refusal, host, port, jump_host=False):
+    def __new__(cls, refusal, account, host, port, jump_host=False):
+        known_hosts = account.known_hosts.relative_to(config.DATA_DIR).as_posix()
         stored = refusal.expected_key.fingerprint
         offered = refusal.key.fingerprint
         machine = 'jump host' if jump_host else 'server'
@@ -1501,12 +1651,13 @@ class HostKeyChanged(str):
             cls,
             f'The host key of the {machine} {host}:{port} has changed. '
             f'Stored: {stored}. Offered now: {offered}. '
-            'Nothing was sent to it. If the machine was reinstalled, remove its '
-            'line from the known_hosts file in the SSHDeck data folder; if not, '
+            'Nothing was sent to it. If the machine was reinstalled, have its line '
+            f'removed from {known_hosts} in the SSHDeck data folder; if not, '
             'someone may be intercepting the connection.')
         error.details = {
             'code': 'host_key_changed', 'host': host, 'port': port,
             'jump_host': jump_host, 'stored': stored, 'offered': offered,
+            'known_hosts': known_hosts,
         }
         log_warning("SECURITY: SSH host key changed, connection refused",
                     host=f'{host}:{port}', jump_host=jump_host,
@@ -1514,9 +1665,9 @@ class HostKeyChanged(str):
         return error
 
 
-def host_key_client(host, port, jump_host=None, jump_port=None):
-    """An SSH client that accepts only the key stored for this host, and the
-    name to connect under.
+def host_key_client(account, host, port, jump_host=None, jump_port=None):
+    """An SSH client that accepts only the key this account has stored for the
+    host, and the name to connect under.
 
     Host names ignore case, so a key is stored under the lower-case name; a
     target behind a jump host is stored together with that jump host, because
@@ -1529,15 +1680,15 @@ def host_key_client(host, port, jump_host=None, jump_port=None):
     plain = host.lower()
     name = f'{plain}@{jump_host.lower()}:{jump_port or 22}' if jump_host else plain
     client = paramiko.SSHClient()
-    if config.KNOWN_HOSTS_FILE.exists():
-        client.load_host_keys(str(config.KNOWN_HOSTS_FILE))
-        keys = client.get_host_keys()
-        if entry(name) not in keys:
-            older = next((stored for stored in [entry(plain), *keys.keys()]
-                          if stored.lower() == entry(plain) and stored in keys), None)
-            for key_type, key in dict(keys[older] if older else {}).items():
-                keys.add(entry(name), key_type, key)
-    client.set_missing_host_key_policy(PersistentHostKeyPolicy(config.KNOWN_HOSTS_FILE))
+    stored = _stored_host_keys(account.known_hosts, {entry(name), entry(plain)})
+    # The name as it is stored now, else as it was typed once, else without the
+    # jump host. `lookup` also answers for a hashed line.
+    for older in (entry(name), *stored.keys(), entry(plain)):
+        if older.lower() in (entry(name), entry(plain)) and stored.lookup(older):
+            for key_type, key in stored.lookup(older).items():
+                client.get_host_keys().add(entry(name), key_type, key)
+            break
+    client.set_missing_host_key_policy(PersistentHostKeyPolicy(account.known_hosts))
     return client, name
 
 
@@ -1648,7 +1799,8 @@ def _exec_capture(transport, command, timeout, data=b'', max_output=4096):
                 pass
 
 
-def _build_transport(host, port, username, password=None, key_path=None, key_content=None,
+def _build_transport(host, port, username, *, account,
+                     password=None, key_path=None, key_content=None,
                      proxy_jump_host=None, proxy_jump_port=None, proxy_jump_username=None,
                      proxy_jump_password=None, proxy_jump_key_content=None,
                      use_tmux=False, reconnect_tmux_name=None,
@@ -1661,6 +1813,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
     transport while an old one is still serving the session. On any failure it
     closes what it opened and returns (None, error); it reserves a capacity
     slot for the duration of the connection attempt only.
+
+    `account` (ssh_target.Account) decides where the connection may go and
+    whose stored host keys count.
 
     `on_progress`, when given, is called with the name of a step the user
     waits on before it starts: 'installing_tmux'.
@@ -1679,9 +1834,10 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
         # Optional ProxyJump: connect to the bastion first, then tunnel to the target.
         sock = None
+        called_from_here = True
         if proxy_jump_host:
             bastion_client, bastion_name = host_key_client(
-                proxy_jump_host, proxy_jump_port)
+                account, proxy_jump_host, proxy_jump_port)
 
             # `timeout` COVERS ONLY THE TCP CONNECT. paramiko keeps the banner
             # exchange and the auth negotiation on separate clocks
@@ -1710,7 +1866,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 'timeout': config.SSH_CONNECT_TIMEOUT,
                 'banner_timeout': config.SSH_CONNECT_TIMEOUT,
                 'auth_timeout': config.SSH_CONNECT_TIMEOUT,
-                'transport_factory': SSHTransport,
+                'transport_factory': login_transport(
+                    account, proxy_jump_host, proxy_jump_port or 22, proxy_jump_username),
                 'look_for_keys': False,
                 'allow_agent': False,
             }
@@ -1721,11 +1878,11 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             else:
                 return None, "Jump host authentication method not provided"
 
-            if config.BLOCK_INTERNAL_SSH:
-                bastion_auth['sock'] = open_public_socket(
-                    proxy_jump_host, proxy_jump_port or 22, config.SSH_CONNECT_TIMEOUT)
+            bastion_auth['sock'] = open_checked_socket(
+                account, proxy_jump_host, proxy_jump_port or 22, config.SSH_CONNECT_TIMEOUT)
             bastion_client.connect(**bastion_auth)
             bastion_transport = tune_transport(bastion_client)
+            called_from_here = leads_back_here(bastion_client)
             log_info("Jump host connection established", bastion=proxy_jump_host)
             # The target is what fails here, so it fails in the words a direct
             # connection uses; a jump host that went away itself is not that.
@@ -1743,7 +1900,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 raise socket.timeout(str(e)) from e
 
         client, host_key_name = host_key_client(
-            host, port, jump_host=proxy_jump_host, jump_port=proxy_jump_port)
+            account, host, port, jump_host=proxy_jump_host, jump_port=proxy_jump_port)
 
         # Same two clocks as the jump-host block above, and for the same measured
         # reason: `timeout` alone left a stalling peer mute for 30.5 seconds.
@@ -1756,6 +1913,12 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             'auth_timeout': config.SSH_CONNECT_TIMEOUT,
             'transport_factory': SSHTransport
         }
+
+        # A target behind a jump host sees the jump host, not this server. A
+        # Tailscale login has been through the same check in its handler.
+        if called_from_here and auth_type != 'tailscale':
+            auth_kwargs['transport_factory'] = login_transport(
+                account, host, port, username)
 
         if auth_type == 'tailscale':
             auth_kwargs['auth_strategy'] = TailscaleSSHAuthStrategy(username)
@@ -1771,14 +1934,19 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             else:
                 return None, "No authentication method provided"
 
-        if config.BLOCK_INTERNAL_SSH and not sock:
-            sock = open_public_socket(host, port, config.SSH_CONNECT_TIMEOUT,
-                                      allow_tailnet=auth_type == 'tailscale')
+        if sock is None:
+            sock = open_checked_socket(account, host, port, config.SSH_CONNECT_TIMEOUT,
+                                       allow_tailnet=auth_type == 'tailscale')
         if sock:
             auth_kwargs['sock'] = sock
         client.connect(**auth_kwargs)
 
         transport = tune_transport(client)
+        position = server_position_used(
+            bastion_client or client,
+            tailscale_login=bastion_client is None and auth_type == 'tailscale')
+        if called_from_here and is_tailscale_ssh(getattr(transport, 'remote_version', '')):
+            position['shared_identity'] = True
 
         # ONE probe round trip for EVERY session, tmux or not. The `locale -a`
         # half decides whether multi-byte input survives, and that question is
@@ -2033,6 +2201,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             'tmux_provisioned': tmux_provisioned,
             'tmux_installed_with': tmux_installed_with,
             'tmux_unavailable': tmux_unavailable,
+            'account': account,
+            **position,
         }
         client = None
         bastion_client = None
@@ -2045,12 +2215,14 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
     except paramiko.BadHostKeyException as e:
         # `client` is made only once the jump host has let us in.
         if client is None:
-            return None, HostKeyChanged(e, proxy_jump_host, proxy_jump_port or 22,
-                                        jump_host=True)
-        return None, HostKeyChanged(e, host, port)
-    except InternalAddressError:
-        log_warning("SECURITY: SSH to internal address blocked", host=host)
-        return None, INTERNAL_ADDRESS_ERROR
+            return None, HostKeyChanged(e, account, proxy_jump_host,
+                                        proxy_jump_port or 22, jump_host=True)
+        return None, HostKeyChanged(e, account, host, port)
+    except TargetRefused as e:
+        log_warning("SECURITY: SSH target refused for this account",
+                    user=account.username, host=f"{host}:{port}",
+                    jump_host=proxy_jump_host, error=e.error)
+        return None, e.error
     except paramiko.SSHException as e:
         # Detail to the server log only; the client gets a generic message so
         # low-level errors cannot be used to probe remote hosts/ports.
@@ -2086,8 +2258,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 pass
 
 
-def create_ssh_connection(host, port, username, password=None, key_path=None, key_content=None,
-                          socketio_instance=None, app=None, user_id=None,
+def create_ssh_connection(host, port, username, *, account,
+                          password=None, key_path=None, key_content=None,
+                          socketio_instance=None, app=None,
                           proxy_jump_host=None, proxy_jump_port=None, proxy_jump_username=None,
                           proxy_jump_password=None, proxy_jump_key_content=None,
                           use_tmux=False, reconnect_tmux_name=None,
@@ -2106,7 +2279,7 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
         key_content: Decrypted SSH private key content (preferred)
         socketio_instance: SocketIO instance for output streaming
         app: Flask app instance
-        user_id: User ID for session tracking
+        account: The ssh_target.Account the session belongs to
         proxy_jump_*: Optional jump host (bastion) connection parameters
         auth_type: Target authentication method (password, key, or tailscale)
         session_id: Register under this id instead of a fresh one. Only for a
@@ -2121,22 +2294,21 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
     # the attempts still connecting: each holds one of the MAX_SESSIONS places
     # for as long as its host takes, so uncounted they let one account take all.
     # Distinct error string so the client can tell per-user from global.
-    # _build_transport has no user_id (shared with prepare-and-swap), so the
-    # per-user check lives here, where user_id is known.
-    revocations = revocation_count(user_id)
-    if user_id is not None:
-        with sessions_lock:
-            user_live = sum(
-                1 for s in sessions.values()
-                if str(s.get('user_id')) == str(user_id))
-            if (user_live + _pending_by_user[str(user_id)]
-                    >= config.MAX_SESSIONS_PER_USER):
-                return None, "Per-user session limit reached"
-            _pending_by_user[str(user_id)] += 1
+    # A prepare-and-swap reconnect goes through _build_transport too and adds no
+    # session, so the per-user check lives here.
+    user_id = account.id
+    with sessions_lock:
+        user_live = sum(
+            1 for s in sessions.values()
+            if str(s.get('user_id')) == str(user_id))
+        if (user_live + _pending_by_user[str(user_id)]
+                >= config.MAX_SESSIONS_PER_USER):
+            return None, "Per-user session limit reached"
+        _pending_by_user[str(user_id)] += 1
 
     try:
         transport_result, error = _build_transport(
-            host, port, username,
+            host, port, username, account=account,
             password=password, key_path=key_path, key_content=key_content,
             proxy_jump_host=proxy_jump_host, proxy_jump_port=proxy_jump_port,
             proxy_jump_username=proxy_jump_username,
@@ -2146,11 +2318,10 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
             auth_type=auth_type, login_shell=login_shell,
             on_progress=on_progress)
     finally:
-        if user_id is not None:
-            with sessions_lock:
-                _pending_by_user[str(user_id)] -= 1
-                if not _pending_by_user[str(user_id)]:
-                    del _pending_by_user[str(user_id)]
+        with sessions_lock:
+            _pending_by_user[str(user_id)] -= 1
+            if not _pending_by_user[str(user_id)]:
+                del _pending_by_user[str(user_id)]
     if error:
         return None, error
 
@@ -2174,21 +2345,19 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
         # S2 step 6: re-check BOTH ceilings at registration. The reserve at
         # _build_transport only saw the global count; between reserve and
         # register another of this user's sessions may have landed.
-        user_live = 0
-        if user_id is not None:
-            user_live = sum(
-                1 for s in sessions.values()
-                if str(s.get('user_id')) == str(user_id))
+        user_live = sum(
+            1 for s in sessions.values()
+            if str(s.get('user_id')) == str(user_id))
         if session_id in sessions:
             capacity_reached = True
             capacity_error = "Session is already connected"
-        elif revocation_count(user_id) != revocations:
+        elif account.revoked:
             capacity_reached = True
             capacity_error = "Connection failed"
         elif len(sessions) >= config.MAX_SESSIONS:
             capacity_reached = True
             capacity_error = "Maximum number of sessions reached"
-        elif user_id is not None and user_live >= config.MAX_SESSIONS_PER_USER:
+        elif user_live >= config.MAX_SESSIONS_PER_USER:
             capacity_reached = True
             capacity_error = "Per-user session limit reached"
         else:
@@ -2215,6 +2384,9 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
                 'bastion_client': bastion_client,
                 'proxy_jump_host': proxy_jump_host,
                 'auth_type': auth_type,
+                # See server_position_used.
+                'private_network': transport_result.get('private_network'),
+                'shared_identity': transport_result.get('shared_identity'),
                 'use_tmux': use_tmux,
                 'tmux_session_name': tmux_session_name,
                 'display_name': display_name,
@@ -2354,6 +2526,11 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
                 return False, "Session no longer exists"
             if not session.get('connected'):
                 return False, "Session is not connected"
+            account = transport_result.get('account')
+            if account is not None and account.revoked:
+                # A right was taken away while the replacement was connecting,
+                # and close_unreachable_connections saw the old transport only.
+                return False, "Connection failed"
 
             # The generation being RETIRED, captured before the bump: the flag
             # names the exact reader that owns the transport about to be closed,
@@ -2390,6 +2567,8 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
             session['login_shell'] = transport_result.get('login_shell')
             session['tmux_bin'] = transport_result.get('tmux_bin')
             session['tmux_version'] = transport_result.get('tmux_version')
+            session['private_network'] = transport_result.get('private_network')
+            session['shared_identity'] = transport_result.get('shared_identity')
             session['last_activity'] = time.time()
             new_generation = retiring_generation + 1
             session['transport_generation'] = new_generation
@@ -2508,20 +2687,22 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
         with app.app_context():
             from .models import SSHSession, db
 
-            db_session = None
+            # A shell can print nothing for as long as it lives, and the pooled
+            # connection a query takes is given back only when asked.
             for _attempt in range(30):
                 db_session = SSHSession.query.filter_by(session_id=session_id).first()
                 if db_session:
+                    cached_room = f'user_{db_session.user_id}'
+                db.session.remove()
+                if cached_room:
                     break
                 time.sleep(0.1)
-
-            if db_session:
-                cached_room = f'user_{db_session.user_id}'
 
             if not cached_room:
                 log_error(f"No DB session found for output reader", session_id=session_id)
                 return
 
+            brake = OutputBrake(socketio_instance, cached_room)
             while True:
                 with sessions_lock:
                     if session_id not in sessions:
@@ -2560,6 +2741,10 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
                         # channel this reader does not own.
                         superseded = True
                         break
+
+                if brake.engaged():
+                    time.sleep(0.05)
+                    continue
 
                 try:
                     data = channel.recv(32768)
@@ -2634,6 +2819,7 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
                                 publish_session_output(
                                     session_id, socketio_instance, decoded_data,
                                     room=cached_room)
+                                brake.sent(decoded_data)
 
                                 with sessions_lock:
                                     # Re-validate for state consistency. Authority
@@ -2689,7 +2875,7 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
                         log_error(f"Error reading from channel", error=str(e), exc_info=True)
                     break
 
-                if channel.closed or channel.exit_status_ready():
+                if _shell_ended(channel):
                     break
 
     except Exception as e:
@@ -3672,6 +3858,7 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
     """
     reason = 'closed'
     decoder = _stream_decoder()
+    brake = OutputBrake(socketio_instance, socket_sid)
     try:
         while True:
             with sessions_lock:
@@ -3689,6 +3876,10 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
                     reason = 'transport swapped'
                     break
 
+            if brake.engaged():
+                time.sleep(0.05)
+                continue
+
             try:
                 raw = channel.recv(32768)
                 if not raw:
@@ -3704,6 +3895,7 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
                         'ssh_output',
                         {'session_id': session_id, 'data': decoded},
                         to=socket_sid)
+                    brake.sent(decoded)
                     with sessions_lock:
                         session = sessions.get(session_id)
                         if session is not None:
@@ -3717,7 +3909,7 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
                 reason = str(exc)
                 break
 
-            if channel.closed or channel.exit_status_ready():
+            if _shell_ended(channel):
                 reason = 'attach exited'
                 break
     except Exception as exc:

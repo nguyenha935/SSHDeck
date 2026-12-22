@@ -36,6 +36,9 @@ import config
 from . import ssh_manager
 from .audit_logger import log_debug, log_error, log_info, log_warning
 
+# How often a running copy tells its page how far it is.
+PROGRESS_EVERY_S = 0.5
+
 
 # ── public error types (shared contract with sftp_handler / tests) ───────────
 
@@ -1244,17 +1247,25 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
               is_dir=bool(is_dir))
 
     try:
+        told_at = -PROGRESS_EVERY_S
+
         def emit_progress(filename, transferred, total, status='transferring',
                           **extra):
-            """Emit progress to the owning room.
+            """Emit progress to the owning room, at most every PROGRESS_EVERY_S
+            while the copy runs: it is called for each block.
 
             The total is clamped up to the transferred count so a stale or
             under-reported total can never produce a percent above 100 or a
             negative one.
             """
             # A copy that is moving is use of both its sessions.
+            nonlocal told_at
             get_ssh_client(source_session_id)
             get_ssh_client(dest_session_id)
+            if status == 'transferring':
+                if time.monotonic() - told_at < PROGRESS_EVERY_S:
+                    return
+                told_at = time.monotonic()
             if socketio_instance and user_room:
                 safe_total = max(int(total), int(transferred), 0)
                 percent = (

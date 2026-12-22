@@ -12,6 +12,7 @@ import config
 from app import connection_pool, jump_host_manager, profile_manager
 from app import socket_events, ssh_manager, ssh_target
 from tests.test_connection_pool import create_connection, make_pool
+from tests.accounts import account, give_folders
 
 
 def host_key():
@@ -25,9 +26,8 @@ def host_key():
 
 @pytest.fixture
 def known_hosts(tmp_path, monkeypatch):
-    path = tmp_path / 'known_hosts'
-    monkeypatch.setattr(config, 'KNOWN_HOSTS_FILE', path)
-    return path
+    give_folders(tmp_path, monkeypatch, 1, 7)
+    return account().known_hosts
 
 
 class Client(paramiko.SSHClient):
@@ -78,7 +78,8 @@ def network(known_hosts, monkeypatch):
 
 
 def connect(host, port=22, **jump):
-    _result, error = ssh_manager._build_transport(host, port, 'root', password='pw', **jump)
+    _result, error = ssh_manager._build_transport(
+        host, port, 'root', **{'account': account(), 'password': 'pw', **jump})
     return error
 
 
@@ -101,7 +102,7 @@ def test_every_way_in_refuses_a_host_that_is_not_one(app, host):
     assert not ssh_target.is_valid_host(host)
     if not isinstance(host, str):
         return
-    assert socket_events._validate_ssh_params(host, 22, 'root')[3]
+    assert socket_events._validate_ssh_params(account(), host, 22, 'root')[3]
     profile, error = profile_manager._validate_profile_payload(1, {
         'name': 'n', 'host': host, 'username': 'root', 'auth_type': 'password'})
     assert profile is None and error
@@ -113,7 +114,7 @@ def test_every_way_in_refuses_a_host_that_is_not_one(app, host):
     'example.com', '192.0.2.1', '2001:db8::1', 'fe80::1%eth0', 'fe80::1%br-lan.7'])
 def test_ordinary_hosts_and_interface_zones_are_accepted(host):
     assert ssh_target.is_valid_host(host)
-    assert socket_events._validate_ssh_params(host, 22, 'root')[3] is None
+    assert socket_events._validate_ssh_params(account(), host, 22, 'root')[3] is None
 
 
 @pytest.mark.parametrize('host', ['192.0.2.1', 'my-host.example', 'fe80::1%br-lan.7'])
@@ -121,7 +122,7 @@ def test_the_tmux_name_made_from_a_host_is_a_plain_word(monkeypatch, host):
     from tests.test_ssh_manager import install_ssh_clients
     clients = install_ssh_clients(monkeypatch, None)
     result, error = ssh_manager._build_transport(
-        host, 22, 'first.last-x', password='pw', use_tmux=True)
+        host, 22, 'first.last-x', account=account(), password='pw', use_tmux=True)
     assert error is None and clients
     assert ssh_manager.TMUX_SESSION_NAME_RE.match(result['tmux_session_name'])
     assert " -s 'a b'" in ssh_manager.build_tmux_command('a b', None)
@@ -136,10 +137,18 @@ def test_the_tailnet_is_internal_except_to_a_tailscale_login(monkeypatch, addres
     monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
     monkeypatch.setattr(socket, 'getaddrinfo',
                         lambda *a, **k: [(0, 1, 6, '', (address, 22))])
+    monkeypatch.setattr(ssh_target, '_own_address_towards',
+                        lambda *_a: ipaddress.ip_address('198.51.100.9'))
+    monkeypatch.setattr(socket, 'socket', Sockets())
+    assert bool(socket_events._validate_ssh_params(account(), address, 22, 'root')[3]) is internal
+    assert not ssh_target.address_refusal(account(), address, allow_tailnet=True)
     for host in ('name.example', address):
-        assert bool(socket_events._validate_ssh_params(host, 22, 'root')[3]) is internal
-        assert not socket_events._validate_ssh_params(
-            host, 22, 'root', allow_tailnet=True)[3]
+        assert ssh_target.open_checked_socket(account(), host, 22, 1, allow_tailnet=True)
+        if internal:
+            with pytest.raises(ssh_target.TargetRefused):
+                ssh_target.open_checked_socket(account(), host, 22, 1)
+        else:
+            assert ssh_target.open_checked_socket(account(), host, 22, 1)
 
 
 def test_a_tailscale_login_opens_nothing_else_internal():
@@ -154,13 +163,17 @@ class Sockets:
     def __init__(self, refuse=()):
         self.opened, self.refuse = [], refuse
 
-    def __call__(self, *_family):
+    def __call__(self, _family, kind, *_protocol):
         outer = self
 
         class Socket:
-            settimeout = close = lambda self, *_a: None
+            settimeout = close = __exit__ = lambda self, *_a: None
+            __enter__ = lambda self: self
+            getsockname = lambda self: ('198.51.100.9', 0)
 
             def connect(self, address):
+                if kind == socket.SOCK_DGRAM:
+                    return  # asks for the way there, opens nothing
                 outer.opened.append(address[0])
                 if address[0] in outer.refuse:
                     raise ConnectionRefusedError()
@@ -177,7 +190,8 @@ def blocked(network, monkeypatch):
         def getaddrinfo(host, port, *_a, **_k):
             lookups.append(host)
             found = addresses[min(len(lookups), len(addresses)) - 1]
-            return [(0, 1, 6, '', (address, port)) for address in found]
+            return [(socket.AF_INET, socket.SOCK_STREAM, 6, '', (address, port))
+                    for address in found]
         monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
         return lookups
     return answers
@@ -215,13 +229,14 @@ def test_a_changed_key_is_named_with_the_host_and_both_fingerprints(network, kno
     network.offers[('web.example', 2222)] = new
 
     pool_id, pool_error = create_connection(
-        make_pool(), host='web.example', port=2222, password='pw')
+        make_pool(), account=account(), host='web.example', port=2222, password='pw')
     for error in (connect('web.example', 2222), pool_error):
         assert 'server web.example:2222 has changed' in error
         assert old.fingerprint in error and new.fingerprint in error
         assert error.details == {
             'code': 'host_key_changed', 'host': 'web.example', 'port': 2222,
-            'jump_host': False, 'stored': old.fingerprint, 'offered': new.fingerprint}
+            'jump_host': False, 'known_hosts': 'users/user_1/known_hosts',
+            'stored': old.fingerprint, 'offered': new.fingerprint}
     assert pool_id is None
     assert new.get_base64() not in known_hosts.read_text()
 
@@ -241,10 +256,10 @@ def test_the_page_and_the_audit_log_get_the_changed_key(app, monkeypatch):
     refusal = paramiko.BadHostKeyException('web.example', new, old)
     monkeypatch.setattr(
         ssh_manager, 'create_ssh_connection',
-        lambda **_k: (None, ssh_manager.HostKeyChanged(refusal, 'web.example', 22)))
+        lambda **_k: (None, ssh_manager.HostKeyChanged(refusal, account(), 'web.example', 22)))
     monkeypatch.setattr(
         connection_pool.temp_connection_pool, 'create_connection',
-        lambda **_k: (None, ssh_manager.HostKeyChanged(refusal, 'web.example', 22)))
+        lambda **_k: (None, ssh_manager.HostKeyChanged(refusal, account(), 'web.example', 22)))
     audited, emitted = [], []
     monkeypatch.setattr(socket_events, 'log_ssh_connection',
                         lambda *a, **k: audited.append((a[1], a[3])))
@@ -269,8 +284,8 @@ def test_the_page_and_the_audit_log_get_the_changed_key(app, monkeypatch):
 # ── transport-17: two first connections at once ─────────────────────────────
 
 def test_two_first_connections_at_once_store_both_keys(known_hosts):
-    first, _ = ssh_manager.host_key_client('a.example', 22)
-    second, _ = ssh_manager.host_key_client('b.example', 22)
+    first, _ = ssh_manager.host_key_client(account(), 'a.example', 22)
+    second, _ = ssh_manager.host_key_client(account(), 'b.example', 22)
     keys = {'a.example': host_key(), 'b.example': host_key()}
     first._policy.missing_host_key(first, 'a.example', keys['a.example'])
     second._policy.missing_host_key(second, 'b.example', keys['b.example'])
@@ -281,8 +296,8 @@ def test_two_first_connections_at_once_store_both_keys(known_hosts):
 
 
 def test_a_different_key_stored_meanwhile_is_not_replaced(known_hosts):
-    first, _ = ssh_manager.host_key_client('a.example', 22)
-    second, _ = ssh_manager.host_key_client('a.example', 22)
+    first, _ = ssh_manager.host_key_client(account(), 'a.example', 22)
+    second, _ = ssh_manager.host_key_client(account(), 'a.example', 22)
     key = host_key()
     first._policy.missing_host_key(first, 'a.example', key)
     with pytest.raises(paramiko.BadHostKeyException):
@@ -361,7 +376,7 @@ def test_a_connection_that_was_opening_does_not_outlive_the_account(
                         lambda *a, **k: sent.append(a) or (True, None))
     monkeypatch.setattr(ssh_manager, 'sessions', {})
     session_id, error = ssh_manager.create_ssh_connection(
-        'web.example', 22, 'root', password='pw', user_id=user_id,
+        'web.example', 22, 'root', password='pw', account=account(user_id),
         startup_commands='uptime')
     assert (session_id, error) == (None, 'Connection failed')
     assert closed == ['client'] and sent == [] and ssh_manager.sessions == {}
@@ -371,7 +386,7 @@ def test_a_connection_that_was_opening_does_not_outlive_the_account(
         # Unlocked again, the account connects as before.
         ending = 'nothing'
         session_id, error = ssh_manager.create_ssh_connection(
-            'web.example', 22, 'root', password='pw', user_id=user_id)
+            'web.example', 22, 'root', password='pw', account=account(user_id))
         assert error is None and list(ssh_manager.sessions) == [session_id]
         ssh_manager.sessions.clear()
 

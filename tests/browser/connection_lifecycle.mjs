@@ -514,6 +514,29 @@ await section('§10', async () => {
     await ctx.close();
 });
 
+// ── §11 a target the account may not use ────────────────────────────────────
+await section('§11', async () => {
+    const { ctx, page } = await newPage({ sessions: [['one', { pane_index: 0 }]] });
+    // What the server sends (app/ssh_target.py, tailscale_ssh.py, ssh_manager.py).
+    const said = (details) => page.evaluate((payload) => {
+        window.__toasts.length = 0;
+        showConnectError('SSH', { error: 'the server\'s English', ...payload });
+        return window.__toasts;
+    }, details);
+    const word = (key, values = {}) => page.evaluate(([key, values]) => Object.entries(values)
+        .reduce((text, [name, value]) => text.replace(`{${name}}`, value), i18n.t(key)), [key, values]);
+    check('§11 a private address is refused in the reader\'s words', await said({ code: 'private_network' }),
+        [`SSH: ${await word('connection.privateNetwork')}`]);
+    check('§11 a Tailscale SSH host is named', await said({ code: 'tailscale_identity', host: 'nas' }),
+        [`SSH: ${await word('connection.tailscaleIdentity', { host: 'nas' })}`]);
+    const [key] = await said({ code: 'host_key_changed', host: 'web', port: 22, stored: 'AAA',
+        offered: 'BBB', known_hosts: 'users/user_3/known_hosts' });
+    check('§11 a changed host key names the account\'s own file, with nothing left unfilled',
+        [key.includes('users/user_3/known_hosts'), key.includes('{')], [true, false]);
+    check('§11 any other error is the server\'s own', await said({}), ['SSH: the server\'s English']);
+    await ctx.close();
+});
+
 check('§Z no page errors', allErrors, []);
 await browser.close();
 server.close();

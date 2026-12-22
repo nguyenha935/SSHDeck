@@ -18,6 +18,7 @@ import pytest
 
 import config
 from app import ssh_manager
+from tests.accounts import account, give_folders
 
 LIMIT = 1.0
 SLACK = 3.0
@@ -93,7 +94,7 @@ def host_key():
 
 @pytest.fixture
 def host(host_key, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, 'KNOWN_HOSTS_FILE', tmp_path / 'known_hosts')
+    give_folders(tmp_path, monkeypatch, 1)
     host = types.SimpleNamespace(
         release=threading.Event(), script=healthy, commands=[], shells=0,
         mute=False, holds_output_open=False, sides=[])
@@ -131,7 +132,7 @@ def build(host, limit=None, **overrides):
 
     def run():
         box['answer'] = ssh_manager._build_transport(
-            '127.0.0.1', host.port, 'u', password='pw', **overrides)
+            '127.0.0.1', host.port, 'u', account=account(), password='pw', **overrides)
 
     started = time.monotonic()
     worker = threading.Thread(target=run, daemon=True)
