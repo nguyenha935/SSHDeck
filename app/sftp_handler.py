@@ -369,6 +369,17 @@ def close_sftp_cache(session_id, expected_owner=None):
         return _close_sftp_cache_locked(session_id, expected_owner)
 
 
+def sftp_operation_running(identifier):
+    """Whether an SFTP operation holds this connection's Lock right now."""
+    return _get_sftp_lock(identifier).locked()
+
+
+def cached_pool_sftp(connection_id):
+    """The SFTP handle a quick connection keeps open between operations."""
+    with _sftp_cache_lock:
+        return _sftp_pool_cache.get(connection_id)
+
+
 def sanitize_path(remote_path):
     """Sanitize and validate remote path to prevent path traversal attacks.
 

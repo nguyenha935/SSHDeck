@@ -23,6 +23,25 @@ from .ssh_manager import PersistentHostKeyPolicy, SSHTransport
 from .ssh_key_loader import load_private_key as _load_private_key
 from .audit_logger import log_info, log_warning, log_error, log_debug
 
+
+def _in_use(connection_id, client):
+    """Whether something is running on this connection right now.
+
+    An SFTP operation holds the connection's per-session Lock. Everything else
+    -- a server-to-server copy, a listing over exec -- has a channel of its own
+    open; an idle connection has at most the cached SFTP handle's.
+    """
+    from .sftp_handler import cached_pool_sftp, sftp_operation_running
+    if sftp_operation_running(connection_id):
+        return True
+    transport = client.get_transport()
+    if transport is None or not transport.is_active():
+        return False
+    cached = cached_pool_sftp(connection_id)
+    idle = cached.get_channel() if cached is not None else None
+    return any(channel is not idle for channel in transport.open_channels())
+
+
 class TemporaryConnectionPool:
     """Manages short-lived SSH connections for file transfers."""
 
@@ -58,6 +77,8 @@ class TemporaryConnectionPool:
         Returns:
             tuple: (connection_id: str or None, error: str or None)
         """
+        conn_id = uuid.uuid4().hex
+        now = time.time()
         with self.lock:
             user_connections = [
                 c for c in self.connections.values()
@@ -67,6 +88,21 @@ class TemporaryConnectionPool:
             if len(user_connections) >= self.max_connections_per_user:
                 return None, f"Maximum {self.max_connections_per_user} connections per user exceeded"
 
+            # The place is taken before the connect, which lasts as long as the
+            # host does; the record has no client until that connect succeeded.
+            record = self.connections[conn_id] = {
+                'client': None,
+                'sftp': None,
+                'created_at': now,
+                'last_used': now,
+                'user_id': user_id,
+                'host': host,
+                'port': port,
+                'username': username
+            }
+
+        client = None
+        connected = False
         try:
             client = paramiko.SSHClient()
             if config.KNOWN_HOSTS_FILE.exists():
@@ -108,40 +144,46 @@ class TemporaryConnectionPool:
             # File Transfer route uses this authenticated SSH connection's exec
             # channels and must work when sshd has no Subsystem sftp. The
             # single-session Files route opens SFTP lazily in get_sftp_client.
-            conn_id = uuid.uuid4().hex
-
             with self.lock:
-                self.connections[conn_id] = {
-                    'client': client,
-                    'sftp': None,
-                    'created_at': time.time(),
-                    'last_used': time.time(),
-                    'user_id': user_id,
-                    'host': host,
-                    'port': port,
-                    'username': username
-                }
+                if conn_id not in self.connections:
+                    # The user's last page closed while this was connecting.
+                    return None, "Connection has been closed"
+                record['client'] = client
+                record['last_used'] = time.time()
+                connected = True
 
             log_info(f"Temporary connection created: {conn_id}", user=username, host=f"{host}:{port}")
             return conn_id, None
 
-        except paramiko.AuthenticationException:
+        except paramiko.AuthenticationException as e:
+            log_warning("Pool SSH authentication failed", host=f"{host}:{port}",
+                        username=username, error=str(e))
             return None, "Authentication failed: Invalid username or password"
         except paramiko.SSHException as e:
             # Keep the raw error in the server log only; a generic client message
             # avoids leaking remote details that could aid host/port scanning.
             log_warning("Pool SSH connection failed", host=f"{host}:{port}", error=str(e))
             return None, "SSH connection failed"
-        except TimeoutError:
+        except TimeoutError as e:
+            log_warning("Pool SSH connection timed out", host=f"{host}:{port}", error=str(e))
             return None, "Connection timeout: Could not reach server"
         except Exception as e:
             log_error("Pool connection error", host=f"{host}:{port}", error=str(e))
             return None, "Connection failed"
+        finally:
+            if not connected:
+                with self.lock:
+                    self.connections.pop(conn_id, None)
+                if client is not None:
+                    client.close()
 
     def get_sftp_client(self, connection_id):
         """
         Get SFTP client for an existing temporary connection.
         Opens a NEW SFTP channel each time to avoid threading issues.
+
+        The caller holds the connection's per-session SFTP Lock (see
+        sftp_handler.get_any_sftp_client).
 
         Args:
             connection_id (str): Connection ID from create_connection
@@ -155,17 +197,20 @@ class TemporaryConnectionPool:
 
             conn = self.connections[connection_id]
 
-            try:
-                transport = conn['client'].get_transport()
-                if transport is None or not transport.is_active():
-                    self._close_connection(connection_id)
-                    return None, "Connection has been closed"
-            except Exception:
-                self._close_connection(connection_id)
-                return None, "Connection has been closed"
-
-            conn['last_used'] = time.time()
             client = conn['client']
+            transport = client.get_transport()
+            alive = transport is not None and transport.is_active()
+            if alive:
+                conn['last_used'] = time.time()
+            else:
+                del self.connections[connection_id]
+
+        if not alive:
+            client.close()
+            from .sftp_handler import _close_sftp_cache_locked
+            _close_sftp_cache_locked(connection_id, None)
+            log_debug(f"Temporary connection closed: {connection_id}")
+            return None, "Connection has been closed"
 
         # Opened OUTSIDE the pool lock: an SFTP open waits on the remote host,
         # and every user's quick connections share that lock.
@@ -186,61 +231,56 @@ class TemporaryConnectionPool:
             bool: True if connection was closed, False if not found
         """
         with self.lock:
-            return self._close_connection(connection_id)
+            conn = self.connections.pop(connection_id, None)
+        if conn is None:
+            return False
+        self._close_detached({connection_id: conn})
+        return True
 
-    def _close_connection(self, connection_id):
+    def _close_detached(self, detached):
         """
-        Internal method to close connection (must be called with lock held).
+        Close connections already taken out of self.connections.
+
+        Never called with self.lock held: an SFTP operation holds its
+        per-session Lock and THEN asks for self.lock, so waiting for that Lock
+        from under self.lock would leave both waiting for ever. The client goes
+        first, because closing it is what ends such an operation.
 
         Args:
-            connection_id (str): Connection ID to close
-
-        Returns:
-            bool: True if closed, False if not found
+            detached (dict): connection ID -> its removed record
         """
-        if connection_id not in self.connections:
-            return False
-
-        conn = self.connections[connection_id]
-
-        try:
-            from .sftp_handler import close_sftp_cache
-            close_sftp_cache(connection_id)
-        except Exception:
-            pass
-
-        try:
-            if conn['sftp']:
-                conn['sftp'].close()
-            if conn['client']:
-                conn['client'].close()
-        except Exception as e:
-            log_warning(f"Error closing connection", connection_id=connection_id, error=str(e))
-
-        del self.connections[connection_id]
-        log_debug(f"Temporary connection closed: {connection_id}")
-
-        return True
+        from .sftp_handler import close_sftp_cache
+        for connection_id, conn in detached.items():
+            try:
+                if conn['client']:
+                    conn['client'].close()
+                close_sftp_cache(connection_id)
+            except Exception as e:
+                log_warning(f"Error closing connection", connection_id=connection_id, error=str(e))
+            log_debug(f"Temporary connection closed: {connection_id}")
 
     def cleanup_expired(self):
         """
         Close all connections that have exceeded the cleanup interval.
 
+        A connection something is running on is being used, however long ago
+        that something began: a copy or an upload may take longer than the
+        interval.
+
         Returns:
             int: Number of connections cleaned up
         """
         current_time = time.time()
-        expired = []
+        expired = {}
 
         with self.lock:
-            for conn_id, conn in self.connections.items():
-                age = current_time - conn['last_used']
-                if age > self.cleanup_interval:
-                    expired.append(conn_id)
+            for conn_id, conn in list(self.connections.items()):
+                if conn['client'] is None or _in_use(conn_id, conn['client']):
+                    conn['last_used'] = current_time
+                elif current_time - conn['last_used'] > self.cleanup_interval:
+                    expired[conn_id] = self.connections.pop(conn_id)
 
-            for conn_id in expired:
-                self._close_connection(conn_id)
-
+        self._close_detached(expired)
         if expired:
             log_info(f"Cleaned up {len(expired)} expired temporary connection(s)")
 
@@ -292,22 +332,20 @@ class TemporaryConnectionPool:
         Returns:
             int: Number of connections closed
         """
-        user_connections = []
-
         with self.lock:
-            for conn_id, conn in self.connections.items():
-                if conn['user_id'] == user_id:
-                    user_connections.append(conn_id)
+            user_connections = {
+                conn_id: self.connections.pop(conn_id)
+                for conn_id, conn in list(self.connections.items())
+                if conn['user_id'] == user_id
+            }
 
-            for conn_id in user_connections:
-                self._close_connection(conn_id)
-
+        self._close_detached(user_connections)
         return len(user_connections)
 
     def __del__(self):
         """Cleanup when pool is destroyed."""
         with self.lock:
-            for conn_id in list(self.connections.keys()):
-                self._close_connection(conn_id)
+            connections, self.connections = self.connections, {}
+        self._close_detached(connections)
 
 temp_connection_pool = TemporaryConnectionPool()

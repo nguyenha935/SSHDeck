@@ -216,3 +216,121 @@ def test_a_target_that_never_answers_behind_a_jump_host_times_out(
 def test_a_jump_host_that_refuses_the_target_says_why(remote, answer, message):
     remote.tunnel = answer
     assert _finish(_start(_through_jump_host, remote), 'the connect') == (None, message)
+
+
+# ---- quick connections ------------------------------------------------------
+
+def _pool_answers(pool):
+    assert _finish(_start(pool.get_connection_info, 'other'),
+                   "another account's request") is None
+
+
+def test_an_operation_on_a_dropped_quick_connection_says_so(remote, pool):
+    """It used to wait for the lock it held itself, with the whole pool's lock
+    taken: no reply, and Quick Connect dead for everyone until a restart."""
+    connection_id = _quick(pool, remote)
+    assert sftp_handler.create_directory(connection_id, '/one') == (True, None)
+    transport = pool.connections[connection_id]['client'].get_transport()
+    remote.sides[-1].close()
+    assert _until(lambda: not transport.is_active())
+    done, error = _finish(
+        _start(sftp_handler.create_directory, connection_id, '/two'), 'the operation')
+    assert done is False and error
+    _pool_answers(pool)
+    assert connection_id not in pool.connections
+
+
+def test_closing_quick_connections_with_operations_queued_does_not_deadlock(remote, pool):
+    connection_id = _quick(pool, remote)
+    running = _start(sftp_handler.list_directory, connection_id, '/stuck')
+    assert remote.reading.wait(SLACK)
+    queued = _start(sftp_handler.create_directory, connection_id, '/later')
+    time.sleep(0.1)
+    assert _finish(_start(pool.close_all_user_connections, '1'), 'the close') == 1
+    assert _finish(running, 'the running listing')[0] is None
+    assert _finish(queued, 'the queued operation')[0] is False
+    _pool_answers(pool)
+
+
+def test_a_quick_connection_in_use_is_not_cleaned_up(remote, pool):
+    connection_id = _quick(pool, remote)
+    client, error = exec_fs.get_ssh_client(connection_id)
+    assert error is None
+    copy = exec_fs._open_exec(client, 'cat -- /big')
+    time.sleep(0.4)
+    assert pool.cleanup_expired() == 0
+    assert client.get_transport().is_active()
+    copy.close()
+
+    upload = _start(sftp_handler.list_directory, connection_id, '/stuck')
+    assert remote.reading.wait(SLACK)
+    time.sleep(0.4)
+    assert pool.cleanup_expired() == 0
+    remote.release.set()
+    assert _finish(upload, 'the listing') == ([], None)
+
+    # The cached SFTP handle stays open between operations; that is not use.
+    time.sleep(0.4)
+    assert pool.cleanup_expired() == 1
+    assert connection_id not in pool.connections
+
+
+def test_quick_connects_still_connecting_count_towards_the_limit(remote, pool):
+    gate = threading.Event()
+    arrived = []
+    real_connect = paramiko.SSHClient.connect
+
+    def slow_connect(self, *args, **kwargs):
+        arrived.append(self)
+        gate.wait(10)
+        return real_connect(self, *args, **kwargs)
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(paramiko.SSHClient, 'connect', slow_connect)
+
+        def connect(user_id='1'):
+            return pool.create_connection('127.0.0.1', remote.port, 'u',
+                                          password='right', user_id=user_id)
+
+        waiting = [_start(connect) for _ in range(3)]
+        assert _until(lambda: len(arrived) == 3)
+        assert _finish(_start(connect), 'the fourth') == (
+            None, 'Maximum 3 connections per user exceeded')
+        other = _start(connect, '2')
+        assert _until(lambda: len(arrived) == 4)
+        gate.set()
+        ids = [_finish(handle, 'a connect') for handle in waiting + [other]]
+    assert all(error is None for _id, error in ids)
+    assert pool.close_all_user_connections('1') == 3
+    assert pool.close_all_user_connections('2') == 1
+
+
+def test_a_quick_connect_that_fails_gives_its_place_and_its_connection_back(
+        remote, pool, monkeypatch):
+    logged = []
+    monkeypatch.setattr(connection_pool, 'log_warning',
+                        lambda message, **values: logged.append((message, values)))
+    for _ in range(4):
+        assert pool.create_connection('127.0.0.1', remote.port, 'u',
+                                      password='wrong', user_id='1') == (
+            None, 'Authentication failed: Invalid username or password')
+    assert pool.connections == {}
+    assert _until(lambda: not any(side.is_active() for side in remote.sides))
+    assert [message for message, _values in logged] == ['Pool SSH authentication failed'] * 4
+    assert logged[0][1]['host'] == f'127.0.0.1:{remote.port}'
+
+
+def test_a_quick_connect_whose_user_left_is_not_kept(remote, pool):
+    real_connect = paramiko.SSHClient.connect
+
+    def connect_while_the_page_closes(self, *args, **kwargs):
+        real_connect(self, *args, **kwargs)
+        pool.close_all_user_connections('1')
+
+    with pytest.MonkeyPatch.context() as patch:
+        patch.setattr(paramiko.SSHClient, 'connect', connect_while_the_page_closes)
+        assert pool.create_connection('127.0.0.1', remote.port, 'u',
+                                      password='right', user_id='1') == (
+            None, 'Connection has been closed')
+    assert pool.connections == {}
+    assert _until(lambda: not remote.sides[-1].is_active())
