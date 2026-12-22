@@ -1498,9 +1498,12 @@ const TerminalManager = {
     },
 
     // A touch shell with the composer on screen: the composer is the only
-    // input, and nothing in a terminal takes focus.
+    // input, and nothing in a terminal takes focus. Not in a desktop window
+    // that is merely as narrow as a phone: its keyboard types into the
+    // terminal, and the composer has no Ctrl+C, Esc or arrows.
     composerOwnsTouchInput() {
-        if (!this.isTouchShell()) {
+        if (!this.isTouchShell()
+            || window.matchMedia('(pointer: fine) and (hover: hover)').matches) {
             return false;
         }
         const input = document.getElementById('mobileInput');
