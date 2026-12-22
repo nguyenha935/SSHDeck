@@ -174,30 +174,18 @@ def handle_connect():
     """Handle client connection - authenticate and restore sessions."""
     from flask import session as flask_session
 
-    user_id = flask_session.get('_user_id')
-    if not user_id:
-        # The Flask session is not the only credential the browser holds. A
-        # "remember me" login also leaves a signed remember cookie, and
-        # flask_login resolves it on first touch of current_user -- writing
-        # `_user_id` back into the session as it goes. Reading it here is the
-        # difference between a socket that heals itself and one that stays
-        # dead until the owner reloads the page by hand.
-        if current_user.is_authenticated:
-            user_id = flask_session.get('_user_id') or current_user.get_id()
-        else:
-            log_warning(f"Unauthenticated connection attempt", sid=request.sid,
-                        **_handshake_evidence(flask_session))
-            emit('connected', {'status': 'unauthenticated'})
-            disconnect()
-            return False
-
-    from .models import User
-    user = db.session.get(User, int(user_id))
-    if not user or user.is_locked:
-        log_warning(f"User not found during connect", user_id=user_id, sid=request.sid)
+    # The Flask session is not the only credential the browser holds. A
+    # "remember me" login also leaves a signed remember cookie, and flask_login
+    # resolves it on first touch of current_user. Reading it here is the
+    # difference between a socket that heals itself and one that stays dead
+    # until the owner reloads the page by hand. Both go through auth.load_user.
+    if not current_user.is_authenticated:
+        log_warning(f"Unauthenticated connection attempt", sid=request.sid,
+                    **_handshake_evidence(flask_session))
         emit('connected', {'status': 'unauthenticated'})
         disconnect()
         return False
+    user = current_user._get_current_object()
 
     from flask import g
     from .auth import BROWSER_ID_COOKIE, is_valid_browser_id

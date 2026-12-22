@@ -369,6 +369,28 @@
             line.className = 'sv-status' + (status ? ` ${status.ok ? 'is-ok' : 'is-error'}` : '');
         },
 
+        // Settings → Account: the server ends every login but this browser's.
+        async signOutOthers(event) {
+            const button = event.currentTarget;
+            button.disabled = true;
+            const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
+            // The page's own token ends with its 30-minute session, and a page
+            // stays open for hours: ask for a fresh one, as logging out does.
+            const fresh = await fetch(`${root}/api/auth/csrf`, { cache: 'no-store' })
+                .then(answer => answer.json()).catch(() => null);
+            const response = await fetch(`${root}/api/account/sign-out-others`, {
+                method: 'POST',
+                headers: { 'X-CSRFToken': fresh?.csrf_token
+                    || document.querySelector('meta[name="csrf-token"]')?.content || '' },
+            }).catch(() => null);
+            button.disabled = false;
+            if (response?.ok) {
+                window.showNotification?.(t('settings.signedOutOthers', 'Your other devices are signed out.'), 'success');
+            } else {
+                window.showNotification?.(t('settings.signOutOthersFailed', 'Could not sign out the other devices. Try again.'), 'error');
+            }
+        },
+
         async submitPassword(event) {
             event.preventDefault();
             const current = byId('currentPasswordInput');
@@ -490,6 +512,7 @@
             });
             byId('scrollbackInput')?.addEventListener('change', () => this.renderValues());
             byId('changePasswordForm')?.addEventListener('submit', event => this.submitPassword(event));
+            byId('signOutOthersBtn')?.addEventListener('click', event => this.signOutOthers(event));
 
             // A switch made elsewhere -- another tab, the keyboard log's own
             // deadline -- and a new language both show here at once.

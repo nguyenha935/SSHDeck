@@ -598,6 +598,10 @@
                                     <span class="sv-text"><span class="sv-label" data-i18n="settings.username">Username</span></span>
                                     <span class="sv-value" id="accountUsername">{{ current_user.username }}</span>
                                 </div>
+                                <div class="sv-row sv-row-wide">
+                                    <span class="sv-text"><span class="sv-label" data-i18n="settings.otherDevices">Other devices</span><span class="sv-hint" data-i18n="settings.otherDevicesHint">Signs this account out in every other browser, for example on a lost phone. Your SSH sessions keep running.</span></span>
+                                    <button type="button" class="sv-btn" id="signOutOthersBtn" data-i18n="settings.signOutOthers">Sign out other devices</button>
+                                </div>
                             </div>
                             <form class="sv-card sv-form" id="changePasswordForm" novalidate aria-labelledby="changePasswordTitle">
                                 <h4 class="sv-form-title" id="changePasswordTitle" data-i18n="auth.changePassword">Change Password</h4>

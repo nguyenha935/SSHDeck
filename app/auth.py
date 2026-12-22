@@ -1,3 +1,7 @@
+import hashlib
+import hmac
+import ipaddress
+import time
 import bcrypt
 import config
 from flask import request
@@ -7,6 +11,7 @@ from .models import db, User, SocketSession
 from .rate_limiter import create_rate_limiter
 
 login_manager = LoginManager()
+login_manager.id_attribute = 'login_token'
 
 # Precomputed bcrypt hash of a random value. Used to run a real verification
 # even when the supplied username does not exist, so login response timing does
@@ -73,10 +78,18 @@ def check_socket_rate_limit(user_id, endpoint, limit_str):
     return not _get_rate_limiter().allow(key, limit, window)
 
 @login_manager.user_loader
-def load_user(user_id):
-    """Load user by ID for Flask-Login."""
+def load_user(token):
+    """The account a login token (User.login_token) stands for, or None once
+    its logins were ended, the account is locked or gone, or it is too old."""
+    user_id, _, rest = str(token).partition('.')
+    epoch, _, issued = rest.partition('.')
+    if not (user_id.isdecimal() and epoch and issued.isdecimal()):
+        return None
+    if time.time() - int(issued) > config.REMEMBER_COOKIE_DURATION.total_seconds():
+        return None
     user = db.session.get(User, int(user_id))
-    if user is None or user.is_locked:
+    if (user is None or user.is_locked
+            or not hmac.compare_digest(user.login_epoch or '', epoch)):
         return None
     return user
 

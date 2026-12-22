@@ -116,7 +116,9 @@ configuration, logs, and — with the default Docker setup — the persisted
 Browser sessions use Flask-Login cookies signed with `SECRET_KEY`. Session and
 remember-me cookies are `HttpOnly`, `SameSite=Lax`, and secure by default outside
 debug mode unless explicitly overridden with `SESSION_COOKIE_SECURE`. Remember-me
-cookies last seven days. Logins without “Remember me” use browser-session
+cookies last seven days, and the server refuses a login older than that. Settings →
+Account → "Sign out other devices" ends every other login of the account at
+once; so do a lock and a deletion. A password change does not. Logins without “Remember me” use browser-session
 cookies; the application does not currently enforce a separate 30-minute HTTP
 idle timeout. Forms are protected by Flask-WTF CSRF tokens. Login attempts are
 rate-limited, unknown-user checks perform a dummy bcrypt verification, and new

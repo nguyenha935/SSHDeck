@@ -44,7 +44,7 @@ historical upstream repository.
 | Feature | Implementation |
 |---------|----------------|
 | Password Hashing | bcrypt with auto-generated salt |
-| Session Management | Flask-Login with secure cookies |
+| Session Management | Flask-Login with secure cookies; a login ends after seven days, with "Sign out other devices", with a lock, and with the account |
 | WebSocket Auth | Session-based with ownership verification |
 | CSRF Protection | Flask-WTF tokens on all forms |
 | Rate Limiting | 5 login attempts per minute per IP |

@@ -10,7 +10,7 @@ import config
 import os
 import secrets
 from datetime import timezone
-from .models import db
+from .models import db, User
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
                    check_rate_limit, password_exceeds_bcrypt_limit,
                    BROWSER_ID_COOKIE, BROWSER_ID_MAX_AGE, is_valid_browser_id)
@@ -675,8 +675,22 @@ def create_app():
         log_password_change(current_user.username, True, client_ip)
         return jsonify({'ok': True})
 
+    @app.route('/api/account/sign-out-others', methods=['POST'])
+    @login_required
+    def account_sign_out_others():
+        """End every login of the account but this browser's (Settings → Account)."""
+        from . import user_lifecycle
+
+        user = current_user._get_current_object()
+        user.end_logins()
+        db.session.commit()
+        login_user(user, remember=app.config['REMEMBER_COOKIE_NAME'] in request.cookies)
+        closed = user_lifecycle.disconnect_other_browsers(
+            user.id, _ensure_browser_id(), socketio)
+        log_info("Signed out other devices", user=user.username, sockets=closed)
+        return jsonify({'ok': True})
+
     from .decorators import admin_required
-    from .models import User
     from .audit_logger import read_audit_logs
 
     def _utc_iso(moment):
@@ -750,6 +764,7 @@ def create_app():
             if is_self:
                 return jsonify({'error': 'You cannot lock your own account'}), 400
             target.is_locked = True
+            target.end_logins()
             revoke_after_commit = True
         elif action == 'unlock':
             target.is_locked = False

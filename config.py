@@ -104,6 +104,10 @@ if not _secret_key or _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
 
 SECRET_KEY = _secret_key
 
+# Not the frameworks' default names: an image from before the login token
+# (User.login_token) fails on these cookies, and with its own names it asks for
+# the password instead.
+SESSION_COOKIE_NAME = 'sshdeck_session'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 _session_secure = os.environ.get('SESSION_COOKIE_SECURE', '').lower()
@@ -115,6 +119,7 @@ else:
     SESSION_COOKIE_SECURE = not DEBUG
 PERMANENT_SESSION_LIFETIME = timedelta(minutes=30)
 
+REMEMBER_COOKIE_NAME = 'sshdeck_remember'
 REMEMBER_COOKIE_HTTPONLY = True
 REMEMBER_COOKIE_SAMESITE = 'Lax'
 REMEMBER_COOKIE_SECURE = SESSION_COOKIE_SECURE

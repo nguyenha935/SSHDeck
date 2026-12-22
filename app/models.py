@@ -3,6 +3,8 @@ from flask_sqlalchemy import SQLAlchemy
 from flask_login import UserMixin
 from datetime import datetime, timezone
 import os
+import secrets
+import time
 import bcrypt
 from pathlib import Path
 
@@ -43,6 +45,10 @@ class User(db.Model, UserMixin):
     last_login = db.Column(db.DateTime)
     is_admin = db.Column(db.Boolean, nullable=False, default=False)
     is_locked = db.Column(db.Boolean, nullable=False, default=False)
+    # Part of every login this account has open (login_token): a new value ends
+    # them all. Nullable, so an image from before the column can still add
+    # accounts; ensure_user_columns fills the ones it left empty.
+    login_epoch = db.Column(db.String(32), default=lambda: secrets.token_hex(16))
 
     socket_sessions = db.relationship('SocketSession', backref='user', cascade='all, delete-orphan', lazy='dynamic')
     ssh_sessions = db.relationship('SSHSession', backref='user', cascade='all, delete-orphan', lazy='dynamic')
@@ -54,6 +60,16 @@ class User(db.Model, UserMixin):
     def check_password(self, password):
         """Verify password against stored hash."""
         return bcrypt.checkpw(password.encode('utf-8'), self.password_hash.encode('utf-8'))
+
+    def login_token(self):
+        """What a browser's cookies carry for a login made now; load_user reads
+        it. The id alone would outlive the account: SQLite gives a deleted
+        account's id to the next one created."""
+        return f'{self.id}.{self.login_epoch}.{int(time.time())}'
+
+    def end_logins(self):
+        """Make every login token issued so far invalid."""
+        self.login_epoch = secrets.token_hex(16)
 
     def get_data_dir(self):
         """Get user-specific data directory."""
@@ -86,6 +102,8 @@ def ensure_user_columns():
         additions.append("ALTER TABLE users ADD COLUMN is_admin BOOLEAN NOT NULL DEFAULT 0")
     if 'is_locked' not in existing:
         additions.append("ALTER TABLE users ADD COLUMN is_locked BOOLEAN NOT NULL DEFAULT 0")
+    if 'login_epoch' not in existing:
+        additions.append("ALTER TABLE users ADD COLUMN login_epoch VARCHAR(32)")
     for stmt in additions:
         db.session.execute(text(stmt))
     # First-time migration of an existing install: there was no role separation
@@ -104,8 +122,10 @@ def ensure_user_columns():
                      count=getattr(result, 'rowcount', None))
         except Exception:
             pass
-    if additions:
-        db.session.commit()
+    db.session.execute(text(
+        "UPDATE users SET login_epoch = lower(hex(randomblob(16))) "
+        "WHERE login_epoch IS NULL"))
+    db.session.commit()
 
 class SocketSession(db.Model):
     """Tracks SocketIO sessions for users (browser connections)."""

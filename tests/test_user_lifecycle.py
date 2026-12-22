@@ -38,7 +38,7 @@ class TestLockedUserRejection:
             user.is_locked = True
             db.session.commit()
 
-            assert load_user(str(user.id)) is None
+            assert load_user(user.login_token()) is None
             assert get_user_from_socket('locked-sid') is None
 
     def test_locked_user_cannot_open_new_socket_connection(self, app, monkeypatch):
@@ -46,7 +46,7 @@ class TestLockedUserRejection:
             from app.models import db
 
             user = _create_user('lockedsocket')
-            user_id = user.id
+            login_token = user.login_token()
             user.is_locked = True
             db.session.commit()
 
@@ -67,7 +67,7 @@ class TestLockedUserRejection:
         )
 
         with app.test_request_context('/socket.io'):
-            session['_user_id'] = str(user_id)
+            session['_user_id'] = login_token
             request.sid = 'locked-connect-sid'
 
             assert socket_events.handle_connect() is False
@@ -320,18 +320,18 @@ class TestUserAccessRevocation:
             'remember': 'on',
         })
         assert resp.status_code == 302
-        rem_cookie = client.get_cookie('remember_token')
+        rem_cookie = client.get_cookie('sshdeck_remember')
         bid_cookie = client.get_cookie('sshdeck_browser_id')
         assert rem_cookie is not None and bid_cookie is not None
         bid = bid_cookie.value
         remember = rem_cookie.value
 
         # Simulate expired Flask session: drop `session` cookie, keep remember_token + sshdeck_browser_id.
-        client.delete_cookie('session')
+        client.delete_cookie('sshdeck_session')
         monkeypatch.setattr(socket_events, 'emit', lambda *_a, **_k: None)
         monkeypatch.setattr(socket_events, 'join_room', lambda *_a, **_k: None)
         monkeypatch.setattr(socket_events, 'restore_user_sessions', lambda *_a, **_k: None)
-        cookie_hdr = f'remember_token={remember}; sshdeck_browser_id={bid}'
+        cookie_hdr = f'sshdeck_remember={remember}; sshdeck_browser_id={bid}'
         with app.test_request_context('/socket.io', headers={'Cookie': cookie_hdr}):
             request.sid = 'healed-sid-1'
             assert socket_events.handle_connect() is not False
@@ -434,7 +434,7 @@ class TestUserAccessRevocation:
         assert m_meta is not None, "Expected csrf-token meta tag on /"
         stale_csrf = m_meta.group(1)
 
-        rem_cookie = client.get_cookie('remember_token')
+        rem_cookie = client.get_cookie('sshdeck_remember')
         bid_cookie = client.get_cookie('sshdeck_browser_id')
         assert rem_cookie is not None and bid_cookie is not None
         remember = rem_cookie.value
@@ -442,16 +442,16 @@ class TestUserAccessRevocation:
 
         # Expire `session` cookie while keeping remember_token + sshdeck_browser_id.
         # Posting the stale meta CSRF token directly must fail with 400.
-        client.delete_cookie('session')
+        client.delete_cookie('sshdeck_session')
         stale_resp = client.post('/logout', data={'csrf_token': stale_csrf})
         assert stale_resp.status_code == 400
 
         # Reset expired-session state and self-heal a socket via remember_token.
-        client.delete_cookie('session')
+        client.delete_cookie('sshdeck_session')
         monkeypatch.setattr(socket_events, 'emit', lambda *_a, **_k: None)
         monkeypatch.setattr(socket_events, 'join_room', lambda *_a, **_k: None)
         monkeypatch.setattr(socket_events, 'restore_user_sessions', lambda *_a, **_k: None)
-        cookie_hdr = f'remember_token={remember}; sshdeck_browser_id={bid}'
+        cookie_hdr = f'sshdeck_remember={remember}; sshdeck_browser_id={bid}'
         with app.test_request_context('/socket.io', headers={'Cookie': cookie_hdr}):
             request.sid = 'healed-csrf-sid'
             assert socket_events.handle_connect() is not False
