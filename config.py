@@ -111,7 +111,10 @@ SESSION_COOKIE_NAME = 'sshdeck_session'
 SESSION_COOKIE_HTTPONLY = True
 SESSION_COOKIE_SAMESITE = 'Lax'
 _session_secure = os.environ.get('SESSION_COOKIE_SECURE', '').lower()
-if _session_secure == 'false':
+# 'auto' marks each cookie by the scheme of its own request
+# (app.SecureCookiesOverHttps), for a server used over HTTPS and plain HTTP.
+SESSION_COOKIE_AUTO_SECURE = _session_secure == 'auto'
+if _session_secure in ('false', 'auto'):
     SESSION_COOKIE_SECURE = False
 elif _session_secure == 'true':
     SESSION_COOKIE_SECURE = True

@@ -138,6 +138,26 @@ class SocketPollingSizeGuard:
         return self.wsgi_app(environ, start_response)
 
 
+class SecureCookiesOverHttps:
+    """SESSION_COOKIE_SECURE=auto: a cookie set over HTTPS is marked Secure, one
+    set over plain HTTP is not, so one server can be used both ways."""
+
+    def __init__(self, wsgi_app):
+        self.wsgi_app = wsgi_app
+
+    def __call__(self, environ, start_response):
+        if environ.get('wsgi.url_scheme') != 'https':
+            return self.wsgi_app(environ, start_response)
+
+        def start_secure(status, headers, exc_info=None):
+            return start_response(status, [
+                (name, f'{value}; Secure')
+                if name.lower() == 'set-cookie' and '; secure' not in value.lower()
+                else (name, value) for name, value in headers], exc_info)
+
+        return self.wsgi_app(environ, start_secure)
+
+
 def _safe_upload_error(error):
     """Filter SFTP upload errors so internal paths/tracebacks never leak."""
     text = str(error or '').strip()
@@ -321,12 +341,15 @@ def create_app():
     )
 
     # WSGI chain (inner -> outer):
-    # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard -> outer ProxyFix.
+    # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard
+    # (-> SecureCookiesOverHttps) -> outer ProxyFix.
     app.wsgi_app = SocketPollingSizeGuard(
         app.wsgi_app,
         max_unauth_bytes=config.SOCKETIO_UNAUTH_MAX_BODY,
         url_prefix=url_prefix,
     )
+    if config.SESSION_COOKIE_AUTO_SECURE:
+        app.wsgi_app = SecureCookiesOverHttps(app.wsgi_app)
     if trusted_proxies > 0:
         app.wsgi_app = ProxyFix(
             app.wsgi_app,

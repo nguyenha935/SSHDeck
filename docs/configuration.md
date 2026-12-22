@@ -29,7 +29,7 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 |----------|----------|---------|-------------|
 | `CORS_ORIGINS` | No | `http://localhost:5000`, `http://127.0.0.1:5000` | Allowed origins for CORS (comma-separated) |
 | `ALLOW_CORS_WILDCARD` | No | `false` | Set `true` to allow `*` as CORS origin (homelab use only) |
-| `SESSION_COOKIE_SECURE` | No | Auto | Set `true`/`false` to explicitly control secure cookies (auto-enabled in production) |
+| `SESSION_COOKIE_SECURE` | No | Auto | `true` (the default outside debug mode) marks every cookie Secure, `false` none. `auto` marks a cookie by the request it was set on, for a server used both over HTTPS and over plain HTTP on a private network; behind a proxy it needs a correct `TRUSTED_PROXIES` |
 
 #### Features
 | Variable | Required | Default | Description |
