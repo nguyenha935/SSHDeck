@@ -397,6 +397,39 @@ def test_delete_jump_host_cleans_profiles_and_session_jump_id_but_keeps_via_jump
                for ev, _, kw in room_emits)
 
 
+def test_the_list_after_a_jump_host_is_deleted_is_the_list_every_page_loads(app, monkeypatch):
+    """The broadcast had no ``tailscale_authorized``, which a page reads as "not
+    authorized": every Tailscale profile lost its one-tap connect until a reload."""
+    import config
+    from app import jump_host_manager
+    import app.socket_events as socket_events
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ENABLED', True)
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_SSHDECK_USERS', frozenset())
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_TARGETS', frozenset())
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_REMOTE_USERS', frozenset())
+
+    user_id, sid = create_socket_user(app, 'pw_del_jh_ts')
+    with app.app_context():
+        jump, _ = jump_host_manager.add_jump_host(
+            user_id, 'Bastion', 'bastion.example.com', 22, 'hop', 'password')
+    payload = profile_payload(auth_type='tailscale')
+    payload.pop('password', None)
+    save(app, monkeypatch, sid, payload)
+
+    room_emits = []
+    monkeypatch.setattr(socket_events.socketio, 'emit',
+                        lambda event, data=None, **kw: room_emits.append((event, data)))
+    call_socket_handler(app, monkeypatch, socket_events.handle_delete_jump_host, sid,
+                        {'jump_host_id': jump['id']})
+    _answer, listed = call_socket_handler(
+        app, monkeypatch, socket_events.handle_list_profiles, sid, {})
+
+    broadcast = [data for event, data in room_emits if event == 'profiles_list']
+    loaded = [data for event, data in listed if event == 'profiles_list']
+    assert broadcast == loaded
+    assert broadcast[0]['profiles'][0]['tailscale_authorized'] is True
+
+
 def test_duplicate_endpoint_picks_most_recently_updated_profile(app, monkeypatch):
     from app import profile_manager
 

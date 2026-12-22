@@ -2001,20 +2001,29 @@ def handle_candidate_reset(data, current_user=None):
               'session_id': data.get('session_id'),
               'request_id': request_id})
 
+def _profiles_payload(current_user):
+    """Every saved profile as a page needs it, for each event that lists them.
+
+    A page reads a missing ``tailscale_authorized`` as not authorized and opens
+    the form instead of connecting in one tap.
+    """
+    profiles = []
+    for stored_profile in profile_manager.load_profiles(current_user.id):
+        profile = profile_manager.public_profile(stored_profile)
+        if profile.get('auth_type') == 'tailscale':
+            profile['tailscale_authorized'] = (
+                profile_is_authorized_for_launch(current_user, profile)
+            )
+        profiles.append(profile)
+    return {'profiles': profiles}
+
+
 @socketio.on('list_profiles')
 @socket_login_required
 def handle_list_profiles(data=None, current_user=None):
     """Return list of saved connection profiles for this user."""
     try:
-        profiles = []
-        for stored_profile in profile_manager.load_profiles(current_user.id):
-            profile = profile_manager.public_profile(stored_profile)
-            if profile.get('auth_type') == 'tailscale':
-                profile['tailscale_authorized'] = (
-                    profile_is_authorized_for_launch(current_user, profile)
-                )
-            profiles.append(profile)
-        emit('profiles_list', {'profiles': profiles})
+        emit('profiles_list', _profiles_payload(current_user))
     except Exception as e:
         log_error("Failed to load profiles", error=str(e))
         emit('error', {'error': 'Failed to load profiles'})
@@ -2132,12 +2141,8 @@ def handle_delete_jump_host(data, current_user=None):
                         sess['jump_host_id'] = None
             emit('jump_host_deleted', {'jump_host_id': jump_host_id})
             handle_list_jump_hosts(current_user=current_user)
-            socketio.emit('profiles_list', {
-                'profiles': [
-                    profile_manager.public_profile(p)
-                    for p in profile_manager.load_profiles(current_user.id)
-                ]
-            }, room=f'user_{current_user.id}')
+            socketio.emit('profiles_list', _profiles_payload(current_user),
+                          room=f'user_{current_user.id}')
         else:
             emit('error', {'error': 'Failed to delete jump host'})
     except Exception as e:
