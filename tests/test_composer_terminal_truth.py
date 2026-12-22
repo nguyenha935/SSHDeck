@@ -131,11 +131,11 @@ def test_pending_line_reads_the_pane_over_the_control_channel():
 
     assert ok is True and error is None
     assert transport.opened == 2, 'exactly two control channels, no more'
-    assert state.command.startswith(f'tmux display-message -t {EXACT_TARGET} -p ')
+    assert f'; tmux display-message -t {EXACT_TARGET} -p ' in state.command
     for var in ('#{pane_in_mode}', '#{alternate_on}',
                 '#{cursor_y}', '#{cursor_x}'):
         assert var in state.command, var
-    assert line.command.startswith(f'tmux capture-pane -t {EXACT_TARGET} ')
+    assert f'; tmux capture-pane -t {EXACT_TARGET} ' in line.command
     assert ' -p ' in f'{line.command} '
     # Both channels are closed by the helper's finally block; a leaked exec
     # channel on every sample would accumulate for the life of the session.

@@ -722,7 +722,10 @@ def locate_tmux(transport):
         transport, 'sh -c ' + shlex.quote(TMUX_LOCATE_COMMAND), timeout=10.0)
     text = output.decode('utf-8', 'replace')
     platform, found, rest = text.partition(TMUX_LOCATE_SENTINEL)
-    platform = ' '.join(_PLATFORM_TEXT_RE.sub('', platform).split())[:40] if found else ''
+    # The last line before the sentinel: bash runs ~/.bashrc for an exec request
+    # too, and whatever that prints comes first.
+    platform = platform.strip().rpartition('\n')[2] if found else ''
+    platform = ' '.join(_PLATFORM_TEXT_RE.sub('', platform).split())[:40]
     index, _, banner = rest.strip().partition('\n')
     version = _parse_tmux_version(banner)
     if status == 0 and index.isdigit() and int(index) < len(TMUX_CANDIDATES) and version:
@@ -741,7 +744,7 @@ def install_tmux_package(transport):
     status, output = _exec_capture(
         transport, 'sh -c ' + shlex.quote(TMUX_PACKAGE_SCRIPT),
         timeout=TMUX_PACKAGE_WAIT_S + 15)
-    manager, _, banner = output.decode('utf-8', 'replace').strip().partition('\n')
+    manager, banner = (['', ''] + output.decode('utf-8', 'replace').strip().split('\n'))[-2:]
     version = re.search(r'(\d+\.\d+[a-z]?)', banner)
     if status == 0 and manager in TMUX_PACKAGE_MANAGERS and version:
         log_info("Installed tmux with the host's package manager", manager=manager,
@@ -3748,6 +3751,12 @@ def resize_terminal(session_id, rows, cols):
 # hijacked remote cannot stream unbounded data into this worker.
 _TMUX_CONTROL_MAX_OUTPUT = 64
 
+# Printed just before a captured command's own output. bash runs ~/.bashrc for an
+# exec request too, and a line that prints (a welcome message) would otherwise be
+# read as part of tmux's answer. What comes before it may add this much.
+_TMUX_ANSWER_MARK = '__SSHDECK_ANSWER__'
+_TMUX_PREAMBLE_MAX = 4096
+
 def _get_tmux_control_lock(session_id):
     """Per-session lock for multi-step control sequences (query -> act), so two
     concurrent requests cannot both read the same stale tmux state and then both
@@ -3899,6 +3908,10 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
             parts.extend(str(arg) for arg in extra_args)
         command = _tmux(' '.join(_quote_arg(part) for part in parts),
                         tmux_bin)
+        if capture_output:
+            command = f'echo {_TMUX_ANSWER_MARK}; {command}'
+            answer_max = max_output or _TMUX_CONTROL_MAX_OUTPUT
+            max_output = answer_max + _TMUX_PREAMBLE_MAX
 
         # Bound the channel open too: on a half-open TCP, open_session with no
         # timeout blocks this eventlet SocketIO worker forever — the same bug
@@ -3932,7 +3945,9 @@ def _exec_tmux_control(session_id, subcommand, extra_args=None,
         if capture_output:
             stdout = _drain_tmux_output(control_channel, stdout, final=True,
                                         max_output=max_output)
-            if stdout is None:
+            if stdout is not None:
+                stdout = stdout.split(_TMUX_ANSWER_MARK.encode() + b'\n', 1)[-1]
+            if stdout is None or len(stdout) > answer_max:
                 return False, "tmux command produced too much output", ''
             return True, None, stdout.decode('utf-8', 'replace')
         return True, None, ''

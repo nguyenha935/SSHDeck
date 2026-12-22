@@ -161,6 +161,7 @@ def test_list_sessions_sends_no_target_and_parses_rows():
     ok, err, rows = ssh_manager.list_tmux_sessions('s-list')
     assert (ok, err) == (True, None)
     assert _commands(transport) == [
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
         "tmux list-sessions -F '#{session_name} #{session_created} #{session_attached}'"]
     assert rows == [
         {'name': 'sshdeck_u_h_22_aaaa1111', 'created': 1700000000, 'attached': 1},

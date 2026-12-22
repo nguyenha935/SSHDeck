@@ -472,12 +472,14 @@ def test_exit_copy_mode_in_mode_keys_the_clients_then_clears():
     # a bare `=name`) and the tmux format string are quoted, so neither can be
     # reinterpreted by the shell.
     assert fx.query.command == (
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
         "tmux display-message -t '=sshdeck_alice_host_22_abcd1234:' "
         "-p '#{pane_in_mode}'"
     )
     # THE CLIENTS ARE DERIVED FROM THIS SESSION'S OWN NAME, never from user
     # input, so another tool's client on a shared host cannot be addressed.
     assert fx.clients.command == (
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
         "tmux list-clients -t '=sshdeck_alice_host_22_abcd1234:' "
         "-F '#{client_tty}'"
     )

@@ -248,3 +248,43 @@ def test_a_create_the_host_did_not_confirm_is_not_replaced_by_a_shell(host):
                                    or 'has-session' in command else healthy(command))
     result, error, _seconds = build(host, use_tmux=True)
     assert (result, error) == (None, 'Failed to create the tmux session')
+
+
+# ---- a start file that prints ------------------------------------------------
+
+WELCOME = b'Welcome to my server\n'
+
+
+def test_a_welcome_line_is_not_the_platform(host, monkeypatch):
+    """bash runs ~/.bashrc for an exec request too, so its output comes first."""
+    host.script = lambda command: (
+        WELCOME + b'Linux x86_64\n' + ssh_manager.TMUX_LOCATE_SENTINEL.encode() + b'\n', 127)
+    client = paramiko.SSHClient()
+    client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+    client.connect('127.0.0.1', host.port, 'u', 'pw', look_for_keys=False, allow_agent=False)
+    try:
+        transport = client.get_transport()
+        assert ssh_manager.locate_tmux(transport) == ('Linux x86_64', None, None)
+        host.script = lambda command: (WELCOME + b'apt\ntmux 3.4\n', 0)
+        assert ssh_manager.install_tmux_package(transport) == ('apt', '3.4')
+
+        def tmux_answer(command):
+            _, _, own = command.partition('echo ')
+            mark = own.partition(';')[0].encode() + b'\n' if own else b''
+            return WELCOME + mark + b'0\n', 0
+
+        host.script = tmux_answer
+        with ssh_manager.sessions_lock:
+            ssh_manager.sessions['noisy'] = {
+                'connected': True, 'client': client, 'use_tmux': True,
+                'tmux_session_name': NAME, 'tmux_bin': None}
+        assert ssh_manager.exit_tmux_copy_mode('noisy') == (True, None, False)
+        # The answer's own cap is not spent on what came before it, nor lifted.
+        host.script = lambda command: (WELCOME + b'x' * 5000, 0)
+        ok, error, _out = ssh_manager._exec_tmux_control(
+            'noisy', 'display-message', ['-p', '#{x}'], capture_output=True)
+        assert (ok, error) == (False, 'tmux command produced too much output')
+    finally:
+        with ssh_manager.sessions_lock:
+            ssh_manager.sessions.pop('noisy', None)
+        client.close()

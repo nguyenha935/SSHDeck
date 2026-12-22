@@ -342,7 +342,8 @@ def test_every_later_tmux_command_runs_the_same_tmux(monkeypatch):
     ok, error, _out = ssh_manager._exec_tmux_control(session_id, 'list-clients',
                                                      capture_output=True)
     assert ok, error
-    assert host.commands[-1].startswith(ssh_manager.SSHDECK_TMUX + ' list-clients')
+    assert host.commands[-1].startswith(
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; {ssh_manager.SSHDECK_TMUX} list-clients')
     attach = ssh_manager._tmux(ssh_manager.build_tmux_attach_command('s'),
                                _registered(session_id)['tmux_bin'])
     assert attach.startswith(ssh_manager.SSHDECK_TMUX + ' -u attach-session')

@@ -175,7 +175,7 @@ def test_history_read_asks_tmux_for_the_history_region_only():
     assert ok is True and error is None
     # shlex.quote leaves plain tokens unquoted, so assert on the argv tokens
     # rather than on quoted spelling: what matters is the exact flags and values.
-    argv = cap.command.split()
+    argv = cap.command.split('; ', 1)[1].split()
     assert argv[:3] == ['tmux', 'capture-pane', '-t']
     assert '-J' in argv
     assert argv[argv.index('-S') + 1] == '-356'
@@ -327,7 +327,7 @@ def test_copy_mode_still_reads_history():
     # The capture really ran -- a second exec channel, not a refusal that never
     # opened one. This is what the old assertion (opened == 1) was hiding.
     assert transport.opened == 2
-    argv = cap.command.split()
+    argv = cap.command.split('; ', 1)[1].split()
     assert argv[:3] == ['tmux', 'capture-pane', '-t']
     assert argv[argv.index('-E') + 1] == '-1'
     assert text.count('HX-1\r\n') == 1
