@@ -441,6 +441,114 @@ class TestFileLifecycleNeverUsesSFTP:
         assert (source.open_sftp_calls, destination.open_sftp_calls) == (0, 0)
 
 
+class TestWhatACopiedFileIs:
+    """The copy is the same kind of file as the original, and what it replaces
+    stays the file it was."""
+
+    @staticmethod
+    def copy(src, dst, **kwargs):
+        return sftp_handler.transfer_server_to_server(
+            'src', str(src), 'dst', str(dst), 'exec-mode', **kwargs)
+
+    @pytest.mark.parametrize('mode', [0o600, 0o750])
+    def test_a_new_file_has_the_mode_of_its_source(self, tmp_path, local_clients, mode):
+        src, dst = tmp_path / 'id_key', tmp_path / 'copy'
+        src.write_bytes(b'secret')
+        src.chmod(mode)
+        assert self.copy(src, dst) == (True, None)
+        assert oct(dst.stat().st_mode & 0o7777) == oct(mode)
+
+    def test_a_replaced_file_keeps_its_own_mode(self, tmp_path, local_clients):
+        src, dst = tmp_path / 'new.env', tmp_path / '.env'
+        src.write_bytes(b'new')
+        src.chmod(0o644)
+        dst.write_bytes(b'old')
+        dst.chmod(0o600)
+        assert self.copy(src, dst) == (True, None)
+        assert (dst.read_bytes(), oct(dst.stat().st_mode & 0o7777)) == (b'new', '0o600')
+
+    def test_nobody_else_can_read_it_while_it_streams(self, tmp_path, local_clients):
+        src, dst = tmp_path / 'id_key', tmp_path / 'copy'
+        src.write_bytes(os.urandom(300_000))
+        src.chmod(0o600)
+        seen = set()
+
+        class Watch:
+            def emit(self, event, data, room=None):
+                seen.update(oct(p.stat().st_mode & 0o777) for p in _temp_entries(tmp_path))
+
+        assert self.copy(src, dst, socketio_instance=Watch(), user_room='r',
+                         chunk_size=4096) == (True, None)
+        assert seen == {'0o600'}
+
+    def test_a_link_and_a_hard_link_at_the_destination_survive(self, tmp_path, local_clients):
+        src = tmp_path / 'new'
+        src.write_bytes(b'new')
+        target, second = tmp_path / 'target', tmp_path / 'second'
+        target.write_bytes(b'old')
+        os.link(target, second)
+        link = tmp_path / 'link'
+        link.symlink_to('target')
+        assert self.copy(src, link) == (True, None)
+        assert link.is_symlink()
+        assert (target.read_bytes(), second.read_bytes()) == (b'new', b'new')
+        assert _temp_entries(tmp_path) == []
+
+    def test_a_taken_name_is_refused_without_overwrite(self, tmp_path, local_clients):
+        src, dst = tmp_path / 'notes.txt', tmp_path / 'there.txt'
+        src.write_bytes(b'new')
+        dst.write_bytes(b'the only copy')
+        assert self.copy(src, dst, overwrite=False) == (False, 'there.txt already exists')
+        assert dst.read_bytes() == b'the only copy'
+        assert _temp_entries(tmp_path) == []
+
+    def test_a_link_is_copied_as_the_file_it_leads_to(self, tmp_path, local_clients):
+        (tmp_path / 'tool.sh').write_bytes(b'#!/bin/sh\necho a longer text than the link\n')
+        link, dst = tmp_path / 'flink', tmp_path / 'copy'
+        link.symlink_to('tool.sh')
+        assert self.copy(link, dst) == (True, None)
+        assert dst.read_bytes() == (tmp_path / 'tool.sh').read_bytes()
+
+    def test_a_name_as_long_as_a_name_can_be(self, tmp_path, local_clients):
+        src, dst = tmp_path / 'a', tmp_path / ('n' * 255)
+        src.write_bytes(b'x')
+        assert self.copy(src, dst) == (True, None)
+
+    def test_a_failure_says_why(self, tmp_path, local_clients):
+        folder = tmp_path / 'folder'
+        folder.mkdir()
+        (tmp_path / 'dlink').symlink_to('folder')
+        (tmp_path / 'broken').symlink_to('nowhere')
+        (tmp_path / 'file').write_bytes(b'x')
+
+        def reason(name, dst, **kwargs):
+            ok, error = self.copy(tmp_path / name, tmp_path / dst, **kwargs)
+            assert ok is False
+            return error
+
+        assert 'link to a folder' in reason('dlink', 'out')
+        assert 'Source file not found' in reason('broken', 'out')
+        assert 'a folder with this name' in reason('file', 'folder')
+        assert 'never replaced' in reason('folder', 'folder', is_dir=True)
+
+    def test_a_folder_reports_the_entries_it_leaves_out(self, tmp_path, local_clients):
+        src = tmp_path / 'tree'
+        src.mkdir()
+        (src / 'a').write_bytes(b'x')
+        (src / 'link').symlink_to('a')
+        os.mkfifo(src / 'pipe')
+        events = []
+
+        class Recorder:
+            def emit(self, event, data, room=None):
+                events.append((event, data))
+
+        assert self.copy(src, tmp_path / 'out', is_dir=True, socketio_instance=Recorder(),
+                         user_room='r') == (True, None)
+        assert os.listdir(tmp_path / 'out') == ['a']
+        assert events[-1][1]['skipped'] == 2
+
+
 class TestDirectoryTarTransport:
 
     def test_real_directory_lifecycle_uses_tar_not_sftp(

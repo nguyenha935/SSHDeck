@@ -414,6 +414,25 @@ def test_ssh_input_takes_its_turn_before_writing_and_ends_it_after(app, monkeypa
             socket_client.disconnect()
 
 
+@pytest.mark.parametrize('stem, outcome, ok', [
+    ('input_ack_user', (True, None), True),
+    ('input_ack_dead_user', (False, 'Session not connected'), False),
+])
+def test_ssh_input_acknowledges_what_it_wrote(app, monkeypatch, stem, outcome, ok):
+    # The composer empties its box on Send, so the ack is the only thing that
+    # tells it the bytes were written and not lost with the connection.
+    socket_client, user_id = _authenticated_socket(app, stem)
+    session_id = f'sess-{stem}'
+    _install_owned_session(session_id, user_id)
+    monkeypatch.setattr(ssh_manager, 'send_ssh_input', lambda *a, **k: outcome)
+    try:
+        assert socket_client.emit('ssh_input', {'session_id': session_id, 'data': '\r'},
+                                  callback=True) == {'ok': ok}
+    finally:
+        if socket_client.is_connected():
+            socket_client.disconnect()
+
+
 def test_ssh_input_ends_its_turn_when_the_session_is_not_owned(app, monkeypatch):
     socket_client, _user_id = _authenticated_socket(app, 'input_turn_refused_user')
     calls = _capture_turns(monkeypatch)
@@ -428,3 +447,58 @@ def test_ssh_input_ends_its_turn_when_the_session_is_not_owned(app, monkeypatch)
     finally:
         if socket_client.is_connected():
             socket_client.disconnect()
+
+
+def test_a_stalled_paste_is_reported_with_a_code_the_page_can_translate(
+        app, monkeypatch):
+    socket_client, user_id = _authenticated_socket(app, 'input_stalled_user')
+    session_id = 'sess-stalled'
+    _install_owned_session(session_id, user_id)
+    monkeypatch.setattr(ssh_manager, 'send_ssh_input',
+                        lambda *_a, **_k: (False, ssh_manager.INPUT_STALLED))
+    try:
+        socket_client.emit('ssh_input', {'session_id': session_id, 'data': 'x'})
+        events = _collect_until(socket_client, 'ssh_error', timeout=2)
+        assert [e['args'][0]['code'] for e in events
+                if e['name'] == 'ssh_error'] == ['input_stalled']
+    finally:
+        if socket_client.is_connected():
+            socket_client.disconnect()
+
+
+def test_input_from_one_device_tells_the_others_once(app, monkeypatch):
+    # An OSC 52 reaches every page that shows the session, and only the page in
+    # use may put it on its clipboard, so the others are told when that changes
+    # -- not on every keystroke -- and again once a page has attached, because
+    # that page has not been told.
+    first, user_id = _authenticated_socket(app, 'input_device_user')
+    http_client = app.test_client()
+    http_client.post('/login', data={'username': 'input_device_user',
+                                     'password': 'socket-password-123'})
+    second = socketio.test_client(app, flask_test_client=http_client)
+    session_id = 'sess-devices'
+    _install_owned_session(session_id, user_id)
+    monkeypatch.setattr(ssh_manager, 'send_ssh_input',
+                        lambda *_a, **_k: (True, None))
+    monkeypatch.setattr(ssh_manager, 'get_session', lambda _sid: {})
+
+    def told(*clients):
+        socketio.sleep(0.05)
+        return [[e['args'][0] for e in client.get_received()
+                 if e['name'] == 'session_used_elsewhere'] for client in clients]
+
+    here = [{'session_id': session_id}]
+    try:
+        told(first, second)
+        for data in 'ls':
+            first.emit('ssh_input', {'session_id': session_id, 'data': data})
+        assert told(first, second) == [[], here]
+        second.emit('ssh_input', {'session_id': session_id, 'data': 'x'})
+        assert told(first, second) == [here, []]
+        first.emit('view_attach', {'session_id': session_id})
+        second.emit('ssh_input', {'session_id': session_id, 'data': 'x'})
+        assert told(first, second) == [here, []]
+    finally:
+        for client in (first, second):
+            if client.is_connected():
+                client.disconnect()

@@ -18,15 +18,15 @@ const CommandLibrary = {
             });
 
             window.socket.on('command_added', (data) => {
-                window.showNotification('Command added successfully', 'success');
+                window.showNotification(i18n.t('commands.added'), 'success');
             });
 
             window.socket.on('command_updated', (data) => {
-                window.showNotification('Command updated successfully', 'success');
+                window.showNotification(i18n.t('commands.updated'), 'success');
             });
 
             window.socket.on('command_deleted', (data) => {
-                window.showNotification('Command deleted successfully', 'success');
+                window.showNotification(i18n.t('commands.deleted'), 'success');
             });
 
             window.socket.on('os_detection_started', (data) => {
@@ -456,18 +456,19 @@ const CommandLibrary = {
      *     sshdeck:active-session-changed, so text staged for one session can never
      *     be committed into another.
      *   - desktop normal: emitted as raw ssh_input with NO trailing '\r', so it
-     *     sits on the shell's editable command line awaiting the user's Enter.
+     *     sits on the shell's editable command line awaiting the user's Enter;
+     *     a command of several lines goes as a paste, for the same reason.
      *
      * Either way the rail deliberately stays open, so several commands can be
      * composed in sequence.
      */
-    insertCommand(commandId) {
+    async insertCommand(commandId) {
         const cmd = this.commands.find(c => c.id === commandId);
         if (!cmd) return;
 
         const activeSessionId = SessionManager.getActiveSession();
         if (!activeSessionId) {
-            window.showNotification('No active session', 'warning');
+            window.showNotification(i18n.t('session.noActive'), 'warning');
             return;
         }
 
@@ -495,17 +496,36 @@ const CommandLibrary = {
 
         if (!useSharedComposer) {
             if (!window.socket) return;
+            // A line break typed at a prompt runs the line before it. In a paste
+            // it is text, for a program that takes pastes (bash 5.1, zsh, Claude
+            // Code); any other would run the lines, so there nothing is inserted.
+            const multiline = text.includes('\n');
+            const terminal = TerminalManager.terminals[activeSessionId];
+            if (multiline && !(terminal
+                    && await TerminalManager.takesPastes(activeSessionId, terminal))) {
+                window.showNotification(window.i18n
+                    ? window.i18n.t('commands.multilineRefused')
+                    : 'Not inserted: this prompt would run the lines at once',
+                    'warning', 6000);
+                return;
+            }
             // The completion: one funnel for every byte-writing client
             // path, so an insert-at-prompt into a scrolled tmux pane is not
-            // silently discarded by copy mode. Guarded rather than reordered:
-            // this file loads at index.html:1698, app.js at :1704.
-            if (typeof window.emitTerminalInput === 'function') {
+            // silently discarded by copy mode (a paste reaches it by onData).
+            // Guarded rather than reordered: this file loads at
+            // index.html:1698, app.js at :1704.
+            if (multiline) {
+                terminal.paste(text);
+            } else if (typeof window.emitTerminalInput === 'function') {
                 window.emitTerminalInput(activeSessionId, text);
             } else {
                 window.socket.emit('ssh_input',
                                    { session_id: activeSessionId, data: text });
             }
-            window.showNotification(`Inserted at prompt, not sent: ${cmd.name}`, 'success');
+            // The next Enter is for the prompt, not for this button again.
+            SessionManager.focusActivePane();
+            window.showNotification(
+                i18n.t('commands.insertedPrompt').replace('{name}', cmd.name), 'success');
             return;
         }
 
@@ -528,13 +548,14 @@ const CommandLibrary = {
         composer.dispatchEvent(new Event('input', { bubbles: true }));
         // Selection must not summon the soft keyboard, so focus is NOT taken here.
 
-        window.showNotification(`Inserted, not sent: ${cmd.name}`, 'success');
+        window.showNotification(
+            i18n.t('commands.inserted').replace('{name}', cmd.name), 'success');
     },
 
     showAddCommandForm(options = {}) {
         this.editingCommandId = null;
         this.pendingSaveCallback = typeof options.onSaved === 'function' ? options.onSaved : null;
-        document.getElementById('commandFormTitle').textContent = 'Add New Command';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.addCommand');
         document.getElementById('commandFormName').value = options.name || '';
         document.getElementById('commandFormCommand').value = options.command || '';
         document.getElementById('commandFormParams').value = '';
@@ -556,7 +577,7 @@ const CommandLibrary = {
         if (!cmd) return;
 
         this.editingCommandId = null;
-        document.getElementById('commandFormTitle').textContent = 'Copy Command to My Library';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.copyCommand');
         document.getElementById('commandFormName').value = cmd.name;
         document.getElementById('commandFormCommand').value = cmd.command;
         document.getElementById('commandFormParams').value = cmd.parameters;
@@ -579,7 +600,7 @@ const CommandLibrary = {
         if (!cmd || cmd.isSystem) return;
 
         this.editingCommandId = commandId;
-        document.getElementById('commandFormTitle').textContent = 'Edit Command';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.editCommand');
         document.getElementById('commandFormName').value = cmd.name;
         document.getElementById('commandFormCommand').value = cmd.command;
         document.getElementById('commandFormParams').value = cmd.parameters;
@@ -610,12 +631,12 @@ const CommandLibrary = {
         });
 
         if (!name || !command || !description) {
-            window.showNotification('Name, command, and description are required', 'error');
+            window.showNotification(i18n.t('commands.needFields'), 'error');
             return;
         }
 
         if (osList.length === 0) {
-            window.showNotification('Select at least one OS', 'error');
+            window.showNotification(i18n.t('commands.needOs'), 'error');
             return;
         }
 
@@ -628,22 +649,23 @@ const CommandLibrary = {
             category
         };
 
+        // The form closes on success only: a refusal keeps what was typed.
+        const onAnswer = acknowledgement => {
+            if (!acknowledgement?.success) {
+                window.showNotification(
+                    acknowledgement?.error || i18n.t('commands.saveFailed'), 'error'
+                );
+                return;
+            }
+            const callback = this.pendingSaveCallback;
+            this.closeCommandForm();
+            callback?.(acknowledgement.command);
+        };
         if (this.editingCommandId) {
             data.command_id = this.editingCommandId;
-            window.socket.emit('update_command', data);
-            this.closeCommandForm();
+            window.socket.emit('update_command', data, onAnswer);
         } else {
-            window.socket.emit('add_command', data, acknowledgement => {
-                if (!acknowledgement?.success) {
-                    window.showNotification(
-                        acknowledgement?.error || 'Failed to add command', 'error'
-                    );
-                    return;
-                }
-                const callback = this.pendingSaveCallback;
-                this.closeCommandForm();
-                callback?.(acknowledgement.command);
-            });
+            window.socket.emit('add_command', data, onAnswer);
         }
     },
 
@@ -651,8 +673,14 @@ const CommandLibrary = {
         const cmd = this.commands.find(c => c.id === commandId);
         if (!cmd || cmd.isSystem) return;
 
-        if (confirm(`Delete command "${cmd.name}"?`)) {
-            window.socket.emit('delete_command', { command_id: commandId });
+        if (confirm(i18n.t('commands.confirmDelete').replace('{name}', cmd.name))) {
+            window.socket.emit('delete_command', { command_id: commandId }, acknowledgement => {
+                if (!acknowledgement?.success) {
+                    window.showNotification(
+                        acknowledgement?.error || i18n.t('commands.deleteFailed'), 'error'
+                    );
+                }
+            });
         }
     },
 
@@ -671,9 +699,7 @@ const CommandLibrary = {
     },
 
     escapeHtml(text) {
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
+        return window.escapeHtml(text);
     },
 
     spriteIcon(name) {

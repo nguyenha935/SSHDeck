@@ -8,26 +8,13 @@ encrypted jump_password_enc in profiles.json (never returned to the browser).
 import json
 import re
 import uuid
-import ipaddress
 from datetime import datetime
 from .audit_logger import log_error, log_info
-from .storage_utils import storage_lock, atomic_write_json
+from .ssh_target import is_valid_host
+from .storage_utils import (atomic_write_json, check_room, check_text,
+                            storage_lock)
 
-
-def _is_valid_host(host):
-    host = (host or '').strip()
-    if not host:
-        return False
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        pass
-    pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(pattern.match(host))
+MAX_JUMP_HOSTS = 100
 
 
 def _get_file(user_id):
@@ -71,7 +58,7 @@ def add_jump_host(user_id, name, host, port, username, auth_type, key_id=None):
             return None, "Missing required fields"
 
         host = str(host).strip()
-        if not _is_valid_host(host):
+        if not is_valid_host(host):
             return None, "Invalid host format"
 
         try:
@@ -89,6 +76,8 @@ def add_jump_host(user_id, name, host, port, username, auth_type, key_id=None):
             return None, "Invalid auth_type"
         if auth_type == 'key' and not key_id:
             return None, "key_id required for key authentication"
+        if auth_type == 'key':
+            check_text('SSH key id', key_id, 64)
 
         jump_host = {
             'id': str(uuid.uuid4()),
@@ -102,6 +91,7 @@ def add_jump_host(user_id, name, host, port, username, auth_type, key_id=None):
         }
         with storage_lock(f'jump_hosts:{user_id}'):
             jump_hosts = load_jump_hosts(user_id)
+            check_room(jump_hosts, 'jump hosts', MAX_JUMP_HOSTS)
             jump_hosts.append(jump_host)
             if save_jump_hosts(user_id, jump_hosts):
                 log_info("Jump host saved", user_id=user_id, name=name)

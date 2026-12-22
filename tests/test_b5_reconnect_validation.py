@@ -22,6 +22,7 @@ import pytest
 
 from app import socketio, ssh_manager
 from app.auth import register_user
+from tests.test_ssh_manager import has_session_question
 
 
 @pytest.fixture(scope='module')
@@ -316,11 +317,13 @@ def test_a_valid_reattach_claim_reaches_build_with_the_exact_name(
     monkeypatch.setattr(
         ssh_manager, 'create_ssh_connection',
         lambda **kw: build_calls.append(kw) or ('new-b5-session', None))
+    # Restated: nothing runs under the source's id until this connect does. A
+    # source that still ran would have its transport swapped instead.
     monkeypatch.setattr(
         ssh_manager, 'get_session',
         lambda _sid: {'tmux_session_name': 'sshdeck_b5_valid',
                       'legacy_tmux_locale': None,
-                      'auth_type': 'password'})
+                      'auth_type': 'password'} if build_calls else None)
     from app import socket_events
 
     try:
@@ -414,13 +417,22 @@ class _RuntimeChannel:
     def settimeout(self, _timeout):
         pass
 
-    def get_pty(self, *_args):
+    def get_pty(self, *_args, **_size):
         self.calls.append('get_pty')
 
     def exec_command(self, command):
         self.command = command
         self.calls.append('exec_command')
         self.host.commands.append(command)
+
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
+    def exit_status_ready(self):
+        return True
 
     def invoke_shell(self):
         self.calls.append('invoke_shell')
@@ -431,6 +443,9 @@ class _RuntimeChannel:
     def recv(self, _size):
         if self.command and 'show-environment' in self.command:
             return b'LC_CTYPE=C.utf8\n'
+        if self.command and 'has-session' in self.command:
+            return (b"can't find session\n" if self.host.has_session_status == 1
+                    else b'')
         if self.command == ssh_manager.TMUX_PROBE_COMMAND:
             return (b'C.utf8\n'
                     + ssh_manager.TMUX_PROBE_SENTINEL.encode() + b'\n'
@@ -455,7 +470,7 @@ class _RuntimeTransport:
     def set_keepalive(self, _seconds):
         pass
 
-    def open_session(self):
+    def open_session(self, timeout=None):
         channel = _RuntimeChannel(self.host)
         self.host.channels.append(channel)
         return channel
@@ -588,7 +603,7 @@ def test_the_same_claim_succeeds_and_attaches_when_the_session_is_alive(
         # The existence check ran, against the exact name, and nothing else:
         # no create verb (which would manufacture a replacement identity) and
         # no session-level attach either.
-        assert 'tmux has-session -t =sshdeck_b5_runtime_alive 2>/dev/null' in (
+        assert has_session_question('sshdeck_b5_runtime_alive') in (
             hosts[0].commands)
         assert not any('new-session' in c or 'attach-session' in c
                        for c in hosts[0].commands), hosts[0].commands
@@ -643,7 +658,7 @@ def test_the_live_swap_route_refuses_rather_than_downgrading_to_a_shell(
             return 127
 
     class _NoTmuxTransport(_RuntimeTransport):
-        def open_session(self):
+        def open_session(self, timeout=None):
             channel = _NoTmuxChannel(self.host)
             self.host.channels.append(channel)
             return channel

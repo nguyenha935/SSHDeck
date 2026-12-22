@@ -1,13 +1,46 @@
 """Central cleanup helpers for revoking a user's live access."""
 
+import json
 import os
+import shutil
 from uuid import uuid4
 
 import config
 
 from .audit_logger import log_error, log_info, log_warning
 from .models import db, SocketSession, SSHSession, WorkerClaim
+from .profile_manager import SECRET_FIELDS
+from .storage_utils import atomic_write_json
 from . import connection_pool, ssh_manager
+
+
+def disconnect_sockets(socket_sids, socketio_instance=None):
+    """Close browser sockets by sid. Returns one error text per failure."""
+    if socketio_instance is None:
+        from . import socketio as socketio_instance
+    from . import socket_events
+
+    server = getattr(socketio_instance, 'server', None)
+    errors = []
+    for sid in socket_sids:
+        socket_events.unmark_authenticated_socket(sid)
+        if server is None:
+            continue
+        try:
+            server.disconnect(sid, namespace='/')
+        except Exception as exc:
+            errors.append(f'socket:{sid}:{exc}')
+            log_warning("Failed to disconnect a Socket.IO session",
+                        sid=sid, error=str(exc))
+    return errors
+
+
+def _sockets_without_row(user_id, rows):
+    """Sockets in the account's room that are not in its SocketSession `rows`.
+    The room is what delivers events, so a socket is not gone because its row is."""
+    from .socket_events import _other_live_sids_for_user
+
+    return sorted(_other_live_sids_for_user(user_id) - {row.socket_sid for row in rows})
 
 
 def revoke_user_access(user_id, socketio_instance=None):
@@ -50,34 +83,13 @@ def revoke_user_access(user_id, socketio_instance=None):
             holder_boot_id=claim.boot_id, pid=os.getpid())
         return result
 
-    socket_sids = [
-        row.socket_sid
-        for row in SocketSession.query.filter_by(user_id=user_id).all()
-    ]
+    rows = SocketSession.query.filter_by(user_id=user_id).all()
+    socket_sids = [row.socket_sid for row in rows] + _sockets_without_row(user_id, rows)
     result['sockets'] = len(socket_sids)
-
-    if socketio_instance is None:
-        from . import socketio as socketio_instance
-
-    from . import socket_events as _socket_events
-    for socket_sid in socket_sids:
-        _socket_events.unmark_authenticated_socket(socket_sid)
-
-    server = getattr(socketio_instance, 'server', None)
-    if server is not None:
-        for socket_sid in socket_sids:
-            try:
-                server.disconnect(socket_sid, namespace='/')
-            except Exception as exc:
-                result['errors'].append(f'socket:{socket_sid}:{exc}')
-                log_warning(
-                    "Failed to disconnect revoked Socket.IO session",
-                    user_id=user_id,
-                    sid=socket_sid,
-                    error=str(exc),
-                )
+    result['errors'] += disconnect_sockets(socket_sids, socketio_instance)
 
     with ssh_manager.sessions_lock:
+        ssh_manager.note_revocation(user_id)
         # S2 step 4 (expected_session forwarding): capture the session OBJECT
         # inside the same lock as the id, so a concurrent re-registration under
         # a reused id cannot be closed by this revoke (R3-A window).
@@ -216,30 +228,21 @@ def logout_browser_session(user_id, browser_id=None, socket_sid=None,
             target_rows = list(all_rows)
             result['fail_closed'] = True
 
-    target_sids = [row.socket_sid for row in target_rows]
+    # A socket without a row cannot be tied to another browser: it goes too.
+    target_sids = ([row.socket_sid for row in target_rows]
+                   + _sockets_without_row(user_id, all_rows))
     result['sockets'] = len(target_sids)
 
     if socketio_instance is None:
         from . import socketio as socketio_instance
 
-    from . import socket_events as _socket_events
-    server = getattr(socketio_instance, 'server', None)
     for sid in target_sids:
-        _socket_events.unmark_authenticated_socket(sid)
         try:
             ssh_manager.close_views_for_socket(sid, socketio_instance=socketio_instance)
             ssh_manager.forget_input_turns(sid)
         except Exception as exc:
             result['errors'].append(f'view:{sid}:{exc}')
-        if server is not None:
-            try:
-                server.disconnect(sid, namespace='/')
-            except Exception as exc:
-                result['errors'].append(f'socket:{sid}:{exc}')
-                log_warning(
-                    "Failed to disconnect logged-out Socket.IO session",
-                    user_id=user_id, sid=sid, error=str(exc),
-                )
+    result['errors'] += disconnect_sockets(target_sids, socketio_instance)
 
     if target_sids:
         try:
@@ -307,6 +310,36 @@ def logout_browser_session(user_id, browser_id=None, socket_sid=None,
     return result
 
 
+def disconnect_other_browsers(user_id, browser_id, socketio_instance=None):
+    """Close every socket of the account outside ONE browser. Returns how many.
+
+    For "Sign out other devices": their SSH sessions belong to the account and
+    stay, their logins were ended by the caller.
+    """
+    rows = SocketSession.query.filter_by(user_id=int(user_id)).all()
+    socket_sids = ([row.socket_sid for row in rows if row.browser_id != browser_id]
+                   + _sockets_without_row(user_id, rows))
+    disconnect_sockets(socket_sids, socketio_instance)
+    SocketSession.query.filter(
+        SocketSession.socket_sid.in_(socket_sids)).delete(synchronize_session=False)
+    db.session.commit()
+    return len(socket_sids)
+
+
+def close_tailscale_sessions(user_id):
+    """Close the account's sessions on the server's shared Tailscale identity,
+    after the right to use it was taken away. The tmux work on the hosts stays."""
+    with ssh_manager.sessions_lock:
+        entries = [
+            (session_id, session)
+            for session_id, session in ssh_manager.sessions.items()
+            if str(session.get('user_id')) == str(user_id)
+            and session.get('auth_type') == 'tailscale'
+        ]
+    for session_id, session in entries:
+        ssh_manager.close_session(session_id, kill_tmux=False, expected_session=session)
+
+
 def quarantine_user_data(user_id):
     """Atomically move a user's files outside the active user namespace."""
     user_id = int(user_id)
@@ -327,6 +360,26 @@ def restore_quarantined_user_data(original, quarantined):
         return
     original.parent.mkdir(parents=True, exist_ok=True)
     quarantined.replace(original)
+
+
+def erase_quarantined_secrets(quarantined):
+    """Remove a deleted account's SSH keys and saved passwords. The rest of its
+    files stays for the operator; these would open the account's machines."""
+    if quarantined is None:
+        return
+    try:
+        if (quarantined / 'keys').exists():
+            shutil.rmtree(quarantined / 'keys')
+        profiles_file = quarantined / 'profiles.json'
+        if profiles_file.exists():
+            data = json.loads(profiles_file.read_text(encoding='utf-8'))
+            for profile in data['profiles']:
+                for stored in SECRET_FIELDS.values():
+                    profile.pop(stored, None)
+            atomic_write_json(profiles_file, data)
+    except Exception as exc:
+        log_error("Could not erase a deleted account's keys and passwords",
+                  path=str(quarantined), error=str(exc))
 
 
 def delete_user_account(user, socketio_instance=None):
@@ -368,6 +421,7 @@ def delete_user_account(user, socketio_instance=None):
             )
         raise
 
+    erase_quarantined_secrets(quarantined)
     from .key_encryption import clear_derived_key_cache
     clear_derived_key_cache()
 

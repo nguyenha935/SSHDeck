@@ -2650,6 +2650,17 @@ body[data-theme="obsidian"] {
     display: none;
 }
 
+/* The keypad button is its icon, or the Ctrl/Alt that waits for a letter. */
+#mobileKeypadBtn .btn-label {
+    font-family: var(--font-mono);
+    font-size: 13px;
+}
+
+#mobileKeypadBtn:not(.is-armed) .btn-label,
+#mobileKeypadBtn.is-armed .icon {
+    display: none;
+}
+
 .mobile-dock-btn .material-icons {
     font-size: 20px;
 }
@@ -3264,6 +3275,10 @@ body.broadcast-active .terminal-pane:has(.terminal-wrapper:not(.unassigned))::af
 .notepad-save-status.saved {
     opacity: 1;
     color: var(--success-color, #4caf50);
+}
+
+.notepad-save-status.failed {
+    opacity: 1;
 }
 
 .notepad-meta {
@@ -4053,6 +4068,17 @@ body.broadcast-active .terminal-pane:has(.terminal-wrapper:not(.unassigned))::af
     font-size: 12px;
 }
 
+.shortcuts-heading {
+    margin: var(--sp-8) 0 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.shortcuts-heading:first-child {
+    margin-top: 0;
+}
+
 .shortcut-row {
     display: flex;
     justify-content: space-between;
@@ -4584,6 +4610,7 @@ textarea.form-control {
     border-radius: 10px;
     box-shadow: var(--shadow-lg);
     max-width: 380px;
+    overflow-wrap: anywhere;
     font-size: 14px;
     font-weight: 500;
     animation: notificationSlideIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);
@@ -4615,6 +4642,18 @@ textarea.form-control {
     color: white;
     text-shadow: 0 1px 2px rgba(0,0,0,0.3);
     box-shadow: 0 4px 20px var(--error-glow);
+}
+
+/* The one button a notice can carry (showNotification's `action`). */
+.notification-action {
+    display: flex;
+    margin-top: var(--sp-12);
+}
+
+@media (pointer: coarse) and (hover: none), (max-width: 767px) {
+    .notification-action {
+        min-height: var(--touch-target-min);
+    }
 }
 
 .notification.fade-out {
@@ -6111,6 +6150,10 @@ body.keyboard-open.notepad-focused .notepad-panel {
     min-width: 50px;
 }
 
+.preview-line-numbers:empty {
+    display: none;
+}
+
 .preview-content pre {
     flex: 1;
     min-width: 0;
@@ -7344,7 +7387,8 @@ body.keyboard-open.notepad-focused .notepad-panel {
      * The inset ring makes the persistent state identifiable even where the
      * accent border and surrounding surface have similar luminance.
      */
-    .keypad-key.is-armed {
+    .keypad-key.is-armed,
+    #mobileKeypadBtn.is-armed {
         color: var(--text-primary);
         background: var(--bg-hover);
         border-color: var(--accent-primary);
@@ -7775,6 +7819,10 @@ body:has(.main-content) .command-rail {
    has no theme override. */
 .notepad-save-status.saved {
     color: var(--chrome-success);
+}
+
+.notepad-save-status.failed {
+    color: var(--chrome-danger);
 }
 
 .notepad-input::placeholder {

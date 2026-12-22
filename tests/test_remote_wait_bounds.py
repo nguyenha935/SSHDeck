@@ -214,8 +214,8 @@ def test_requests_queued_on_a_silent_server_hold_no_database_connection(app, mon
     silent = threading.Event()
 
     class Handle:
-        def listdir_attr(self, path):
-            return []
+        def entries(self, path):
+            yield from ()
 
     def silent_server(identifier):
         silent.wait(10)
@@ -291,13 +291,18 @@ def test_a_latency_probe_ends_and_never_piles_up(monkeypatch):
         assert finished and latency is None
         assert time.monotonic() - started < 0.2 + SLACK
 
-        # The first request is still out: a second poll sends nothing.
+        # The first request is still out: a second poll sends nothing. Restated:
+        # it waits for that answer, so two pages polling at once do not read
+        # each other's probe as a host that is silent.
         started = time.monotonic()
         assert ssh_manager.measure_session_latency('lat') is None
-        assert time.monotonic() - started < 0.1
+        assert time.monotonic() - started < 0.2 + SLACK
         assert transport.calls == 1
 
-        transport.answer.set()
+        monkeypatch.setattr(ssh_manager, 'LATENCY_PROBE_TIMEOUT_S', SLACK)
+        threading.Timer(0.1, transport.answer.set).start()
+        assert isinstance(ssh_manager.measure_session_latency('lat'), int)
+        assert transport.calls == 1
         deadline = time.monotonic() + SLACK
         while 'lat' in ssh_manager._latency_probes and time.monotonic() < deadline:
             time.sleep(0.01)

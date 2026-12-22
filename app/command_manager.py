@@ -8,7 +8,11 @@ from pathlib import Path
 from datetime import datetime
 import config
 from .audit_logger import log_error
-from .storage_utils import storage_lock, atomic_write_json
+from .startup_commands import MAX_STARTUP_COMMANDS_LENGTH
+from .storage_utils import (LimitExceeded, atomic_write_json, check_room,
+                            check_text, storage_lock)
+
+MAX_COMMANDS = 500
 
 
 def get_user_commands_file(user_id):
@@ -98,8 +102,20 @@ def get_all_commands(user_id, os_filter=None):
 
     return all_commands
 
+def _check_command(name, command, parameters, description, os_list, category):
+    check_text('Command name', name, 128)
+    check_text('Command', command, MAX_STARTUP_COMMANDS_LENGTH)
+    check_text('Command parameters', parameters or '', MAX_STARTUP_COMMANDS_LENGTH)
+    check_text('Command description', description, 1000)
+    check_text('Command category', category or '', 64)
+    if not isinstance(os_list, list) or len(os_list) > 16:
+        raise LimitExceeded('Command systems must be a short list')
+    for name_of_os in os_list:
+        check_text('Command system', name_of_os, 32)
+
 def add_user_command(user_id, name, command, parameters, description, os_list, category):
-    """Add a new user command."""
+    """Add a new user command. Raises LimitExceeded for one that may not be stored."""
+    _check_command(name, command, parameters, description, os_list, category)
     new_cmd = {
         'id': str(uuid.uuid4()),
         'name': name,
@@ -117,11 +133,13 @@ def add_user_command(user_id, name, command, parameters, description, os_list, c
         user_cmds, error = _load_user_commands_for_write(user_id)
         if error:
             return None
+        check_room(user_cmds, 'commands', MAX_COMMANDS)
         user_cmds.append(new_cmd)
         return new_cmd if save_user_commands(user_id, user_cmds) else None
 
 def update_user_command(user_id, command_id, name, command, parameters, description, os_list, category):
-    """Update an existing user command."""
+    """Update an existing user command. Raises LimitExceeded like add_user_command."""
+    _check_command(name, command, parameters, description, os_list, category)
     with storage_lock(f'commands:{user_id}'):
         user_cmds, error = _load_user_commands_for_write(user_id)
         if error:
@@ -136,9 +154,10 @@ def update_user_command(user_id, command_id, name, command, parameters, descript
                 cmd['os'] = os_list
                 cmd['category'] = category or 'custom'
                 break
+        else:
+            return False
 
-        save_user_commands(user_id, user_cmds)
-    return True
+        return save_user_commands(user_id, user_cmds)
 
 def delete_user_command(user_id, command_id):
     """Delete a user command."""

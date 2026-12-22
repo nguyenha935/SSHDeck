@@ -1248,6 +1248,159 @@ console.log('== §12 serial queue, §13 reopen reset, §14 tabs (desktop) ==');
     eq('§24 the batch marker is cleared by the reopen',
         batchFence.afterReopen.activeBatch, false);
 
+    /* ── §24b WHILE A BATCH RUNS ────────────────────────────────────────────
+     *
+     * The panes stay usable, so what the user looks at meanwhile must not
+     * become where the rest of the selection goes. A name that is taken is a
+     * question, one for the whole batch if they say so. A lost connection ends
+     * the batch: the server stops its transfers and cannot tell the new socket.
+     */
+    const running = await page.evaluate(async () => {
+        const fm = window.sftpFileManager;
+        const origEmit = window.socket.emit;
+        const tick = (ms = 30) => new Promise(r => setTimeout(r, ms));
+        const until = async (test) => { for (let k = 0; k < 100 && !test(); k++) await tick(); };
+        const taken = new Set(['/dst/b', '/dst/c']);
+        let sent = [];
+        let hold = false;
+        window.socket.emit = function (evt, payload, ack) {
+            if (evt === 'cancel_transfer') { ack({ success: false }); return this; }
+            if (evt !== 'transfer_server_to_server') return origEmit.call(this, evt, payload, ack);
+            const id = `run-${sent.length}-${payload.dest_path}`;
+            sent.push(`${payload.source_session_id}:${payload.source_path} > `
+                + `${payload.dest_session_id}:${payload.dest_path}${payload.overwrite ? ' !' : ''}`);
+            setTimeout(() => {
+                ack({ success: true, transfer_id: id });
+                if (hold) return;
+                const conflict = taken.has(payload.dest_path) && !payload.overwrite;
+                setTimeout(() => window.__socketFixture.__fire(
+                    conflict ? 's2s_transfer_error' : 's2s_transfer_complete',
+                    conflict ? { transfer_id: id, conflict, error: 'x already exists' }
+                        : { transfer_id: id, filename: payload.dest_path.split('/').pop() }), 20);
+            }, 0);
+            return this;
+        };
+        const start = (names) => {
+            sent = [];
+            fm.transferQueue = [];
+            Object.assign(fm.panes.left, { type: 'ssh', sessionId: 's1', path: '/src',
+                files: names.map(name => ({ name, is_dir: false, size: 1 })),
+                selected: new Set(names.keys()) });
+            Object.assign(fm.panes.right, { type: 'ssh', sessionId: 's2', path: '/dst', files: [] });
+            document.querySelectorAll('.notification').forEach(n => n.remove());
+            return fm.executeTransfer();
+        };
+        const said = () => [...document.querySelectorAll('.notification-error')].map(n => n.textContent);
+        const answer = async (choice, all) => {
+            await until(() => document.querySelector('.fm-conflict-dialog'));
+            if (all) document.querySelector('.fm-conflict-dialog input').click();
+            document.querySelector(`.fm-conflict-dialog [data-answer="${choice}"]`).click();
+        };
+        const out = {};
+
+        let batch = start(['x', 'y', 'z']);
+        fm.panes.right.path = '/looked/at';
+        fm.panes.right.sessionId = 's3';
+        fm.panes.left.path = '/elsewhere';
+        await batch;
+        out.navigated = sent;
+
+        batch = start(['a', 'b', 'c']);
+        await answer('replace', true);
+        await batch;
+        out.replaced = [sent, fm.transferQueue.map(t => t.status), said()];
+
+        batch = start(['b', 'a']);
+        await answer('skip');
+        await batch;
+        out.skipped = [sent, fm.transferQueue.map(t => `${t.filename} ${t.status}`)];
+
+        hold = true;
+        batch = start(['a', 'x', 'y']);
+        await until(() => fm.transferQueue.length);
+        fm.cancelQueuedTransfer(fm.transferQueue[0].id);
+        out.cancelRefused = said();
+        document.querySelectorAll('.notification').forEach(n => n.remove());
+        window.__socketFixture.__fire('disconnect', 'transport close');
+        await Promise.race([batch, tick(2000)]);
+        out.cut = [sent.length, fm.transferQueue.map(t => t.status), fm.activeBatch,
+            said().filter(text => text !== 'Disconnected from server')];
+        window.socket.emit = origEmit;
+        return out;
+    });
+    eq('§24b looking into another folder or host does not redirect the batch', running.navigated,
+        ['x', 'y', 'z'].map(n => `s1:/src/${n} > s2:/dst/${n}`));
+    eq('§24b a taken name asks once for the batch, then replaces', running.replaced,
+        [['s1:/src/a > s2:/dst/a', 's1:/src/b > s2:/dst/b', 's1:/src/b > s2:/dst/b !',
+            's1:/src/c > s2:/dst/c !'], ['complete', 'complete', 'complete'], []]);
+    eq('§24b skipping one goes on with the next and leaves no row behind', running.skipped,
+        [['s1:/src/b > s2:/dst/b', 's1:/src/a > s2:/dst/a'], ['a complete']]);
+    eq('§24b a cancel the server refuses says so', running.cancelRefused,
+        ['The copy could not be cancelled']);
+    eq('§24b a lost connection fails the row, says why once, and ends the batch', running.cut,
+        [1, ['error'], null, ['The connection was lost, so the copy was stopped']]);
+
+    /* ── §24c A PANE THAT CHANGES HOST STARTS CLEAN; QUICK CONNECTIONS MAKE ROOM */
+    const hosts = await page.evaluate(async () => {
+        const fm = window.sftpFileManager;
+        const origEmit = window.socket.emit;
+        const sent = [];
+        window.socket.emit = function (evt, payload, ack) {
+            sent.push([evt, payload?.connection_id || payload?.host || payload?.remote_path]);
+            if (evt === 'quick_disconnect') ack();
+            return this;
+        };
+        const out = {};
+        fm.availableSessions = [{ id: 's1', host: 'one', username: 'u', connected: true },
+            { id: 's2', host: 'two', username: 'u', connected: true }];
+        await fm.onSourceChange('left', 'ssh:s1');
+        window.__socketFixture.__fire('home_directory', { session_id: 's1', path: '/home/one' });
+        window.__socketFixture.__fire('directory_listing', { session_id: 's1', path: '/home/one', files: [] });
+        await fm.onSourceChange('left', 'ssh:s2');
+        out.clean = [fm.panes.left.path, fm.panes.left.homePath];
+        window.__socketFixture.__fire('home_directory', { session_id: 's2', path: '/home/two' });
+        out.home = [fm.panes.left.homePath, fm.panes.left.pendingPath];
+
+        const connected = (id) => window.__socketFixture.__fire('quick_connect_success',
+            { connection_id: id, host: id, port: 22, username: 'u' });
+        fm.quickConnections = [];
+        for (const [pane, id] of [['left', 'q1'], ['right', 'q2'], ['left', 'q3']]) {
+            fm.pendingQuickConnectPane = pane;
+            connected(id);
+        }
+        out.selects = ['Left', 'Right'].map(side => document.getElementById(`fm${side}Source`).value);
+        sent.length = 0;
+        document.getElementById('fmQcHost').value = 'q4';
+        document.getElementById('fmQcUsername').value = 'u';
+        document.getElementById('fmQcPassword').value = 'x';
+        await fm.submitQuickConnect();
+        out.room = [[...sent], fm.quickConnections.map(q => q.connectionId)];
+        // q2 is on no pane any more, but a download is still reading from it.
+        connected('q4');
+        fm.panes.right.connectionId = null;
+        fm.trackDownload('q2', '/srv/big.iso', 'big.iso');
+        sent.length = 0;
+        await fm.makeRoomForQuickConnection();
+        out.reading = [sent.filter(([evt]) => evt === 'quick_disconnect'), fm.panes.left.connectionId];
+        out.typed = ['proj', '../x', '/a//b/', '~/c', '~', './d/..'].map(p => {
+            Object.assign(fm.panes.left, { type: 'ssh', path: '/srv/demo', homePath: '/home/u' });
+            return fm.resolveTypedPath('left', p);
+        });
+        window.socket.emit = origEmit;
+        fm.quickConnections = [];
+        fm.transferQueue = [];
+        return out;
+    });
+    eq('§24c a new host starts at its own root, without the old one\'s home', hosts.clean, ['/', null]);
+    eq('§24c ...and lands in its own home', hosts.home, ['/home/two', '/home/two']);
+    eq('§24c each end still names its connection after another is added', hosts.selects, ['qc:q3', 'qc:q2']);
+    eq('§24c a fourth quick connection closes the one nothing uses, first', hosts.room,
+        [[['quick_disconnect', 'q1'], ['quick_connect', 'q4']], ['q2', 'q3']]);
+    eq('§24c a connection a download reads from is not the one closed',
+        hosts.reading[0].some(([, id]) => id === 'q2'), false);
+    eq('§24c a typed path is read from the folder on screen', hosts.typed,
+        ['/srv/demo/proj', '/srv/x', '/a/b', '/home/u/c', '/home/u', '/srv/demo']);
+
     /* ── §25 ACTIVE-BATCH REOPEN LIFECYCLE (blockers B4/B6) ─────────────────
      *
      * §24 proved the reopen STOPS the loop and keeps the row alive. Blocker

@@ -35,14 +35,14 @@
 
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/material-icons/material-icons.css') }}?v=1">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=77">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=78">
     <!-- deck.css owns the v5 shell and MUST load after style.css: it supersedes
          rather than merges, and the cascade order is what lets it win without
          !important. Superseded rules are deleted from style.css as each region
          lands, so the two files never both own the same property. -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deck-tokens.css') }}?v=1">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/deck.css') }}?v=45">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/sftp-file-manager.css') }}?v=9">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/deck.css') }}?v=46">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/sftp-file-manager.css') }}?v=10">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/files-browser.css') }}?v=2">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=2">
 </head>
@@ -186,6 +186,10 @@
                                 data-i18n-title="files.fileTransfer"
                                 aria-label="File Transfer"
                                 data-i18n-aria-label="files.fileTransfer"><span class="account-item-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-arrow-right-left"></use></svg></span> <span data-i18n="files.fileTransfer">File Transfer</span></button>
+                        <!-- [INF] The search bar is the mockup's (line 185);
+                             it draws no control that opens it, so it had only
+                             a key that the terminal swallowed. -->
+                        <button id="searchTerminalBtn" class="account-item account-action" type="button"><span class="account-item-icon" aria-hidden="true"><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-search"></use></svg></span> <span data-i18n="shortcuts.searchTerminal">Search in Terminal</span></button>
 
                         <div class="account-divider" role="separator"></div>
 
@@ -376,8 +380,8 @@
                     <div class="terminal-grid split-1" id="terminalGrid"></div>
                     <div class="drop-overlay hidden" id="dropOverlay">
                         <div class="drop-overlay-content">
-                            <div class="drop-title">Drop file to upload</div>
-                            <div class="drop-subtitle">Release to choose destination path</div>
+                            <div class="drop-title" data-i18n="files.dropTitle">Drop file to upload</div>
+                            <div class="drop-subtitle" data-i18n="files.dropSubtitle">Release to choose destination path</div>
                         </div>
                     </div>
                     <div class="terminal-search-bar hidden" id="terminalSearchBar">
@@ -495,7 +499,7 @@
                          carry five columns without truncating the primary action. -->
                     <div class="commands-card-list" id="commandsList"></div>
                     <div class="command-help">
-                        <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-highlighter"></use></svg> <strong data-i18n="common.tip">Tip</strong>: <span data-i18n="commands.helpTip">Press F1 to open the library anytime. Clicking ⤵ inserts the command into your editable draft — nothing runs until you press Send or Ctrl+Enter.</span></p>
+                        <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-highlighter"></use></svg> <strong data-i18n="common.tip">Tip</strong>: <span data-i18n="commands.helpTip">Press Ctrl+Shift+L to open the library anytime. Clicking ⤵ inserts the command into your editable draft — nothing runs until you press Send or Ctrl+Enter.</span></p>
                         <p><svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-lock"></use></svg> <span data-i18n="commands.helpSystem">System commands (gray background) are read-only. User commands can be edited or deleted.</span></p>
                     </div>
                 </section>
@@ -577,7 +581,7 @@
                             <p class="sv-scope" data-i18n="settings.thisDevice">These settings apply to this device only.</p>
                             <div class="sv-card">
                                 <div class="sv-row sv-row-wide">
-                                    <span class="sv-text"><label class="sv-label" for="scrollbackInput" data-i18n="settings.scrollback">Scrollback</label><span class="sv-hint" data-i18n="settings.scrollbackHint">From 50 to 10000 lines.</span></span>
+                                    <span class="sv-text"><label class="sv-label" for="scrollbackInput" data-i18n="settings.scrollback">Scrollback</label><span class="sv-hint" data-i18n="settings.scrollbackHint">From 50 to 10000 lines. In a tmux session the host keeps the history, and tmux there sets the limit.</span></span>
                                     <span class="sv-control">
                                         <input type="number" class="sv-input sv-number" id="scrollbackInput" min="50" max="10000" step="50">
                                         <span class="sv-unit" data-i18n="settings.lines">lines</span>
@@ -597,6 +601,10 @@
                                 <div class="sv-row">
                                     <span class="sv-text"><span class="sv-label" data-i18n="settings.username">Username</span></span>
                                     <span class="sv-value" id="accountUsername">{{ current_user.username }}</span>
+                                </div>
+                                <div class="sv-row sv-row-wide">
+                                    <span class="sv-text"><span class="sv-label" data-i18n="settings.otherDevices">Other devices</span><span class="sv-hint" data-i18n="settings.otherDevicesHint">Signs this account out in every other browser, for example on a lost phone. Your SSH sessions keep running.</span></span>
+                                    <button type="button" class="sv-btn" id="signOutOthersBtn" data-i18n="settings.signOutOthers">Sign out other devices</button>
                                 </div>
                             </div>
                             <form class="sv-card sv-form" id="changePasswordForm" novalidate aria-labelledby="changePasswordTitle">
@@ -852,13 +860,15 @@
             <div class="mobile-composer">
                 <textarea id="mobileInput" rows="1" data-i18n-placeholder="terminal.mobileInputPlaceholder" placeholder="Command…"
                           aria-label="Command input" data-i18n-aria-label="terminal.mobileInputLabel"
-                          maxlength="4096" autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
+                          autocomplete="off" autocorrect="off" autocapitalize="off" spellcheck="false"></textarea>
                 <span class="mobile-composer-help" role="note" data-i18n="terminal.composerHelp">Edit, then Send.</span>
             </div>
             <button class="btn btn-secondary mobile-dock-btn" id="mobileKeypadBtn" type="button"
                     aria-label="Function keys" data-i18n-aria-label="terminal.keypad"
                     aria-controls="mobileKeypad" aria-expanded="false">
                 <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-keyboard"></use></svg>
+                <!-- The armed Ctrl or Alt, in the icon's place (app.js). -->
+                <span class="btn-label"></span>
             </button>
             <button class="btn btn-secondary mobile-dock-btn mobile-exit-scroll-btn" id="exitScrollBtn" type="button"
                     aria-label="Exit scroll" data-i18n-aria-label="tmux.exitScroll"
@@ -973,9 +983,9 @@
 
                     <!-- Ctrl and Alt are STICKY MODIFIERS, not one-shot bytes. They
                          replace the four hardcoded ^C/^D/^Z/^L keys the v5 inventory
-                         removed: arming Ctrl and then tapping C still sends 0x03, so
-                         interrupting a running command stays one two-tap gesture and
-                         is not lost. aria-pressed carries the armed state. -->
+                         removed: arming Ctrl, tapping the box and typing c sends
+                         0x03. aria-pressed carries the armed state, and the dock's
+                         keypad button once this sheet is closed. -->
                     <button type="button" class="keypad-key" data-keypad-modifier="ctrl"
                             aria-pressed="false" aria-label="Control">Ctrl</button>
                     <button type="button" class="keypad-key" data-keypad-modifier="alt"
@@ -1747,7 +1757,7 @@
                 </div>
                 <div class="preview-truncated hidden" id="previewTruncated">
                     <svg class="icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-info"></use></svg>
-                    <span>File truncated - showing first <span id="previewTruncatedSize"></span> of <span id="previewTotalSize"></span></span>
+                    <span id="previewTruncatedText"></span>
                 </div>
                 <div class="file-editor hidden" id="fileEditor">
                     <div class="editor-toolbar">
@@ -1922,55 +1932,48 @@
          gates render this template with a plain substitution that cannot
          evaluate Jinja expressions, and a computed src would reach them as an
          empty one. -->
-    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=13"></script>
-{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=13"></script>
-{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=13"></script>
-{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=13"></script>
-{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=13"></script>
-{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=13"></script>
-{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="13"></script>
+    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=14"></script>
+{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=14"></script>
+{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=14"></script>
+{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=14"></script>
+{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=14"></script>
+{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=14"></script>
+{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="14"></script>
 
+    <!-- Data, not code: the policy (app/__init__.py) runs no inline script. app.js shows them. -->
+    <script type="application/json" id="flashedMessages">{{ get_flashed_messages(with_categories=true) | tojson }}</script>
+    <script src="{{ url_for('static', filename='js/escape-html.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/command-set-utils.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/profile-launcher-utils.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/command-workspace.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/command-workspace.js') }}?v=5"></script>
 
     <script src="{{ url_for('static', filename='js/device-settings.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/terminal-manager.js') }}?v=112"></script>
-    <script src="{{ url_for('static', filename='js/session-manager.js') }}?v=74"></script>
-    <script src="{{ url_for('static', filename='js/broadcast-input.js') }}?v=9"></script>
-    <script src="{{ url_for('static', filename='js/profile-manager.js') }}?v=7"></script>
+    <script src="{{ url_for('static', filename='js/terminal-manager.js') }}?v=113"></script>
+    <script src="{{ url_for('static', filename='js/session-manager.js') }}?v=75"></script>
+    <script src="{{ url_for('static', filename='js/broadcast-input.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='js/profile-manager.js') }}?v=8"></script>
     <script src="{{ url_for('static', filename='js/jump-host-manager.js') }}?v=4"></script>
-    <script src="{{ url_for('static', filename='js/command-library.js') }}?v=14"></script>
-    <script src="{{ url_for('static', filename='js/command-set-manager.js') }}?v=2"></script>
+    <script src="{{ url_for('static', filename='js/command-library.js') }}?v=15"></script>
+    <script src="{{ url_for('static', filename='js/command-set-manager.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/connection-command-manager.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/file-transfer.js') }}?v=3"></script>
-    <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=3"></script>
-    <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=22"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=112"></script>
+    <script src="{{ url_for('static', filename='js/file-transfer.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=3"></script>
+    <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=23"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=113"></script>
     <script src="{{ url_for('static', filename='js/perf-probe.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/header-menus.js') }}?v=14"></script>
     <!-- After header-menus.js and app.js: Settings opens from the account menu
          and reads the scrollback app.js has set (settings-view.js). -->
-    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=2"></script>
+    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=3"></script>
     <!-- The administration sections: an administrator's page only, after the
          view whose events they follow. The server refuses /admin/api/* to
          anyone else regardless. -->
-{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=1"></script>
+{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=2"></script>
 {% endif %}    <!-- After header-menus.js: it owns #mobileMoreBtn's listeners, and this
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->
-    <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=9"></script>
-    <script>
-        const flashedMessages = {{ get_flashed_messages(with_categories=true) | tojson }};
-        flashedMessages.forEach(([category, message]) => {
-            if (!window.showNotification) {
-                return;
-            }
-            const type = category === 'error' ? 'error' : (category === 'success' ? 'success' : 'info');
-            showNotification(message, type);
-        });
-    </script>
+    <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=10"></script>
 
 </body>
 </html>

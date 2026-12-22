@@ -426,7 +426,8 @@ def test_tmux_reconnect_does_not_pass_startup_commands_to_ssh_manager(app, monke
     monkeypatch.setattr(
         ssh_manager,
         'get_session',
-        lambda _session_id: {'tmux_session_name': 'sshdeck_tiny_root'},
+        # Nothing runs under the saved id before this connect: it is an offer.
+        lambda _session_id: {'tmux_session_name': 'sshdeck_tiny_root'} if calls else None,
     )
     monkeypatch.setattr(config, 'TMUX_ENABLED', True)
     monkeypatch.setattr(socket_events, 'emit', lambda *_args, **_kwargs: None)
@@ -454,6 +455,7 @@ def test_socket_rejects_invalid_startup_commands_without_dns_lookup(app, monkeyp
     from app.auth import register_socket_session, register_user
     from app.models import db
     import app.socket_events as socket_events
+    from app import ssh_target
 
     with app.app_context():
         user, error = register_user('startupnodns', 'socket-password-123')
@@ -469,7 +471,7 @@ def test_socket_rejects_invalid_startup_commands_without_dns_lookup(app, monkeyp
     )
     monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
     monkeypatch.setattr(
-        socket_events.socket,
+        ssh_target.socket,
         'getaddrinfo',
         lambda *_args, **_kwargs: (_ for _ in ()).throw(
             AssertionError('DNS must not be queried')
@@ -549,7 +551,7 @@ def test_socket_save_profile_rejects_invalid_startup_commands(app, monkeypatch):
 
     with app.test_request_context('/socket.io'):
         request.sid = 'startup-profile-invalid-socket'
-        socket_events.handle_save_profile({
+        answer = socket_events.handle_save_profile({
             'name': 'Production',
             'host': 'example.com',
             'port': 22,
@@ -558,7 +560,9 @@ def test_socket_save_profile_rejects_invalid_startup_commands(app, monkeypatch):
             'startup_commands': ['echo unsafe'],
         })
 
-    assert emitted == [('error', {'error': 'Startup commands must be text'})]
+    # In the ack alone: an `error` event beside it showed the refusal twice.
+    assert answer == {'success': False, 'error': 'Startup commands must be text'}
+    assert emitted == []
     with app.app_context():
         assert profile_manager.load_profiles(user_id) == []
 

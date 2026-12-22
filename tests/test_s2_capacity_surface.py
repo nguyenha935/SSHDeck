@@ -296,14 +296,75 @@ def test_admin_force_close_defaults_to_detach(app, client, monkeypatch):
     assert client.post('/admin/api/sessions/force-me/close',
                        json={}).status_code == 404
 
-    # Hard kill when explicitly requested.
+    # Hard kill when explicitly requested. Restated: the tmux session is killed
+    # before anything is closed, so a host that refuses leaves the session as it
+    # was instead of reporting an end that did not happen.
     sess2 = _seed_registry('force-hard', user_id=99, use_tmux=True)
+    kills = []
+    monkeypatch.setattr(ssh_manager, 'kill_tmux_session',
+                        lambda sid: kills.append(sid) or (False, 'timed out'))
+    response = client.post('/admin/api/sessions/force-hard/close',
+                           json={'kill_tmux': True})
+    assert response.status_code == 502 and 'timed out' in response.get_json()['error']
+    assert len(close_calls) == 1 and 'force-hard' in ssh_manager.sessions
+
+    monkeypatch.setattr(ssh_manager, 'kill_tmux_session',
+                        lambda sid: kills.append(sid) or (True, None))
     response = client.post('/admin/api/sessions/force-hard/close',
                            json={'kill_tmux': True})
     assert response.status_code == 200
     assert response.get_json()['kill_tmux'] is True
-    assert close_calls[-1]['kill_tmux'] is True
+    assert kills == ['force-hard', 'force-hard']
     assert close_calls[-1]['expected_session'] is sess2
+
+
+@pytest.mark.parametrize('use_tmux, kill, removed', [
+    (True, False, False), (True, True, True), (False, False, False)])
+def test_admin_force_close_tells_the_pages_that_show_the_session(
+        app, client, monkeypatch, use_tmux, kill, removed):
+    """It used to close in silence: the owner's pages kept a green chip, and an
+    ended session was offered again on every load."""
+    import app as app_package
+    from app.auth import register_user
+    from app.models import SSHSession, db
+
+    name = f'closetell{int(use_tmux)}{int(kill)}'
+    with app.app_context():
+        admin, err = register_user(name, 'pw-123456789')
+        assert err is None
+        admin.is_admin = True
+        db.session.add(SSHSession(
+            session_id='told', user_id=admin.id, host='h', port=22, username='u',
+            connected=True, is_persistent=use_tmux,
+            tmux_session_name='tmux_told' if use_tmux else None))
+        db.session.commit()
+        owner = admin.id
+    _seed_registry('told', user_id=owner, use_tmux=use_tmux,
+                   tmux_session_name='tmux_told' if use_tmux else None)
+    monkeypatch.setattr(ssh_manager, 'close_session',
+                        lambda sid, **_kw: bool(ssh_manager.sessions.pop(sid, None)))
+    monkeypatch.setattr(ssh_manager, 'kill_tmux_session', lambda _sid: (True, None))
+    emitted = []
+    monkeypatch.setattr(app_package.socketio, 'emit',
+                        lambda event, payload=None, **kw: emitted.append((event, payload, kw)))
+
+    assert client.post('/login', data={
+        'username': name, 'password': 'pw-123456789'}).status_code == 302
+    assert client.post('/admin/api/sessions/told/close',
+                       json={'kill_tmux': kill}).status_code == 200
+    room = {'room': f'user_{owner}'}
+    expected = [('ssh_disconnected', {
+        'session_id': 'told', 'reason': 'Closed by an administrator',
+        'code': 'admin'}, room)]
+    if removed:
+        expected.append(('ssh_session_removed', {'session_id': 'told'}, room))
+    assert emitted == expected
+    with app.app_context():
+        row = SSHSession.query.filter_by(session_id='told').first()
+        assert (row is None) is removed
+        assert removed or row.connected is False
+        SSHSession.query.filter_by(session_id='told').delete()
+        db.session.commit()
 
 
 def test_admin_force_close_requires_admin(app, client):

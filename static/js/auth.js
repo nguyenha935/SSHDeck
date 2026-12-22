@@ -45,12 +45,12 @@
 
         username.addEventListener('input', () => {
             const value = username.value.trim();
-            setFieldState(username, usernameHint, value ? '✓ Looks good' : 'Username required', Boolean(value));
+            setFieldState(username, usernameHint, i18n.t(value ? 'field.accountOk' : 'field.accountRequired'), Boolean(value));
         });
 
         password.addEventListener('input', () => {
             const value = password.value;
-            setFieldState(password, passwordHint, value ? '✓ Ready' : 'Password required', Boolean(value));
+            setFieldState(password, passwordHint, i18n.t(value ? 'field.ready' : 'field.passwordRequired'), Boolean(value));
         });
     }
 
@@ -72,7 +72,7 @@
             setFieldState(
                 username,
                 usernameHint,
-                value ? (isValid ? '✓ Valid username' : '3-32 chars, letters/numbers/_') : 'Username required',
+                i18n.t(!value ? 'field.accountRequired' : (isValid ? 'field.userOk' : 'field.accountBad')),
                 value ? isValid : false
             );
         });
@@ -80,12 +80,12 @@
         password.addEventListener('input', () => {
             const value = password.value;
             const isValid = value.length >= 8;
-            setFieldState(password, passwordHint, isValid ? '✓ Strong enough' : 'Minimum 8 characters', isValid);
+            setFieldState(password, passwordHint, i18n.t(isValid ? 'field.passwordOk' : 'auth.passwordHint'), isValid);
         });
 
         const checkMatch = () => {
             const match = confirm.value && confirm.value === password.value;
-            setFieldState(confirm, confirmHint, match ? '✓ Passwords match' : 'Passwords do not match', match);
+            setFieldState(confirm, confirmHint, match ? `✓ ${i18n.t('auth.passwordsMatch')}` : i18n.t('auth.passwordsNoMatch'), match);
         };
 
         confirm.addEventListener('input', checkMatch);

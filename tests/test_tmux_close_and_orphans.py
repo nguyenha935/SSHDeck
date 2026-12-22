@@ -16,6 +16,7 @@ import time
 import pytest
 
 from app import socketio, ssh_manager
+from tests.test_ssh_manager import has_session_question
 
 
 @pytest.fixture(scope='module')
@@ -73,6 +74,12 @@ class FakeExecChannel:
             return b''
         self._drained = True
         return self.output[:n]
+
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
 
     def exit_status_ready(self):
         return True
@@ -133,7 +140,7 @@ def test_kill_targets_the_exact_session_name():
     transport = _install_live('s-kill', 1, 'sshdeck_u_h_22_aaaa1111', [FakeExecChannel(0)])
     ok, err = ssh_manager.kill_tmux_session('s-kill')
     assert (ok, err) == (True, None)
-    assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_aaaa1111']
+    assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_aaaa1111'"]
 
 
 def test_kill_by_name_refuses_a_name_that_is_not_an_identifier():
@@ -161,6 +168,7 @@ def test_list_sessions_sends_no_target_and_parses_rows():
     ok, err, rows = ssh_manager.list_tmux_sessions('s-list')
     assert (ok, err) == (True, None)
     assert _commands(transport) == [
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
         "tmux list-sessions -F '#{session_name} #{session_created} #{session_attached}'"]
     assert rows == [
         {'name': 'sshdeck_u_h_22_aaaa1111', 'created': 1700000000, 'attached': 1},
@@ -221,7 +229,7 @@ def test_closing_a_live_session_kills_its_tmux_then_deletes_the_row(app):
                                   [FakeExecChannel(0)])
         client.emit('ssh_disconnect', {'session_id': 'live-ok'})
         events = _collect(client)
-        assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_cccc3333']
+        assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_cccc3333'"]
         assert _row(app, 'live-ok') is None
         assert ssh_manager.get_session('live-ok') is None
         names = [e['name'] for e in events]
@@ -240,7 +248,10 @@ def test_a_failed_kill_keeps_the_row_as_a_saved_session_and_offers_it(app):
                                   [FakeExecChannel(1)])
         client.emit('ssh_disconnect', {'session_id': 'live-kept'})
         events = _collect(client)
-        assert len(_commands(transport)) == 1
+        # Restated: a refused kill asks once whether the session is still there.
+        assert _commands(transport) == [
+            "tmux kill-session -t '=sshdeck_u_h_22_dddd4444'",
+            has_session_question('sshdeck_u_h_22_dddd4444')]
         assert _row(app, 'live-kept') == {'connected': False,
                                           'tmux': 'sshdeck_u_h_22_dddd4444'}
         assert ssh_manager.get_session('live-kept') is None
@@ -313,7 +324,7 @@ def test_orphan_kill_runs_the_exact_kill_and_acks(app):
         client.emit('tmux_orphan_kill', {'session_id': 'k2-live',
                                          'name': 'sshdeck_u_h_22_dead0000'})
         events = {e['name']: e for e in _collect(client)}
-        assert _commands(transport) == ['tmux kill-session -t =sshdeck_u_h_22_dead0000']
+        assert _commands(transport) == ["tmux kill-session -t '=sshdeck_u_h_22_dead0000'"]
         assert events['tmux_orphan_killed']['args'][0]['name'] == 'sshdeck_u_h_22_dead0000'
     finally:
         client.disconnect()
@@ -341,3 +352,107 @@ def test_boot_marks_every_connected_row_disconnected(app, monkeypatch):
         # Both rows survive: the persistent one as a saved session.
         assert SSHSession.query.filter_by(session_id='boot-1').first().is_persistent
         assert worker_guard.reconcile_ssh_sessions() == 0
+
+
+# ---- the tmux session ends by itself ------------------------------------------
+# `exit` in the last shell. The page used to attach again three times a second
+# to a session that no longer existed, under a green chip.
+
+GONE = b"can't find session: gone\n"
+
+
+class RecordingSocketIO:
+    def __init__(self):
+        self.emits = []
+
+    def emit(self, event, payload=None, **kwargs):
+        self.emits.append((event, payload, kwargs))
+
+
+def _end_a_view(app, session_id, user_id, answer, name='sshdeck_u_h_22_exit0001'):
+    """One view whose attach has just exited, and what the host then answers."""
+    _seed_row(app, user_id, session_id, name)
+    transport = _install_live(session_id, user_id, name, [answer])
+    channel = FakeExecChannel()
+    session = ssh_manager.sessions[session_id]
+    session['views']['sid-A'] = {'channel': channel, 'cols': 80, 'rows': 24}
+    recorder = RecordingSocketIO()
+    ssh_manager._retire_view(session_id, 'sid-A', channel, 0, recorder, app,
+                             'attach ended')
+    return transport, recorder.emits
+
+
+def test_a_session_whose_shell_exited_ends_for_every_page(app):
+    client, user_id = _authenticated_socket(app, 'shell_exited')
+    try:
+        _transport, emits = _end_a_view(
+            app, 'exited', user_id, FakeExecChannel(1, GONE))
+        room = {'room': f'user_{user_id}'}
+        assert emits == [
+            ('ssh_disconnected', {'session_id': 'exited',
+                                  'reason': 'The shell exited', 'code': 'exited'}, room),
+            ('ssh_session_removed', {'session_id': 'exited'}, room)]
+        assert ssh_manager.get_session('exited') is None
+        assert _row(app, 'exited') is None
+    finally:
+        client.disconnect()
+
+
+@pytest.mark.parametrize('answer', [
+    FakeExecChannel(0), FakeExecChannel(1, b'server exited unexpectedly\n'),
+    FakeExecChannel(-1)], ids=['alive', 'unclear', 'no answer'])
+def test_only_tmux_saying_so_ends_a_session(app, request, answer):
+    client, user_id = _authenticated_socket(
+        app, f'shell_kept_{request.node.callspec.id.replace(" ", "_")}')
+    try:
+        _transport, emits = _end_a_view(app, f'kept-{user_id}', user_id, answer)
+        assert [(event, kw) for event, _payload, kw in emits] == [
+            ('view_closed', {'to': 'sid-A'})]
+        assert ssh_manager.get_session(f'kept-{user_id}') is not None
+        assert _row(app, f'kept-{user_id}')['connected'] is True
+    finally:
+        client.disconnect()
+
+
+def test_a_close_reports_its_own_end(app):
+    """Killing the tmux session ends the views too; the reader that notices
+    first must not announce a shell that exited."""
+    client, user_id = _authenticated_socket(app, 'close_reports')
+    try:
+        _install_live('closing', user_id, 'sshdeck_u_h_22_exit0002', [FakeExecChannel(0)])
+        assert ssh_manager.kill_tmux_session('closing') == (True, None)
+        assert ssh_manager.report_tmux_exit('closing', RecordingSocketIO(), app) is False
+    finally:
+        client.disconnect()
+
+
+def test_an_attach_tmux_refused_is_not_reported_as_attached(app, monkeypatch):
+    client, user_id = _authenticated_socket(app, 'attach_refused')
+    try:
+        _seed_row(app, user_id, 'refused', 'sshdeck_u_h_22_exit0003')
+        _install_live('refused', user_id, 'sshdeck_u_h_22_exit0003', [])
+        monkeypatch.setattr(ssh_manager, 'ensure_tmux_window_options', lambda _sid: (True, None))
+        monkeypatch.setattr(ssh_manager, '_list_client_ttys', lambda _sid: None)
+        monkeypatch.setattr(ssh_manager, 'tmux_session_exists', lambda *_a: None)
+        monkeypatch.setattr(FakeExecChannel, 'get_pty', lambda *_a, **_kw: None, raising=False)
+        assert ssh_manager.open_session_view(
+            'refused', 'sid-A', 80, 24, RecordingSocketIO(), app) == (
+                False, 'The tmux attach ended')
+        assert ssh_manager.sessions['refused']['views'] == {}
+    finally:
+        client.disconnect()
+
+
+def test_closing_a_session_whose_tmux_is_gone_keeps_nothing(app):
+    client, user_id = _authenticated_socket(app, 'close_gone')
+    try:
+        _seed_row(app, user_id, 'gone', 'sshdeck_u_h_22_exit0004')
+        _install_live('gone', user_id, 'sshdeck_u_h_22_exit0004',
+                      [FakeExecChannel(1), FakeExecChannel(1, GONE)])
+        client.emit('ssh_disconnect', {'session_id': 'gone'})
+        names = [e['name'] for e in _collect(client)]
+        assert 'ssh_disconnected' in names
+        assert not {'ssh_session_kept', 'persistent_session_available'} & set(names)
+        assert _row(app, 'gone') is None
+    finally:
+        client.disconnect()

@@ -8,121 +8,42 @@ from .auth import register_socket_session, get_user_from_socket, check_socket_ra
 from .models import db, SSHSession, SocketSession, release_db_connection
 from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
                             get_notepad, save_notepad_revision,
-                            effective_notepad_mode, stored_notepad_mode)
+                            effective_notepad_mode, stored_notepad_mode,
+                            adopt_server_notes)
 from .audit_logger import (log_info, log_warning, log_error, log_debug,
                               log_ssh_connection, log_ssh_disconnect,
-                              log_file_upload, log_file_download,
+                              log_file_upload,
                               log_key_upload, log_key_delete,
                               log_tailscale_ssh_usage)
 from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
-from .storage_utils import storage_lock
+from .ssh_target import (INTERNAL_ADDRESS_ERROR,
+                         is_internal_address as _is_internal_address,
+                         is_valid_host as _is_valid_host)
+from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
-from . import binary_transfer, connection_pool
-import base64
+from . import connection_pool, downloads
 import json
 import os
 import posixpath
 import re
-import socket
 import threading
-import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 import config
 
 
-class DownloadSizeLimitExceeded(Exception):
-    """Raised before a download writes more than its configured byte cap."""
-
-
-def _copy_file_with_limit(source, destination, max_bytes):
-    """Copy a binary stream while enforcing a hard maximum byte count."""
-    copied = 0
-    while True:
-        chunk = source.read(65536)
-        if not chunk:
-            return copied
-        next_size = copied + len(chunk)
-        if next_size > max_bytes:
-            raise DownloadSizeLimitExceeded(
-                f'download exceeds configured limit of {max_bytes} bytes'
-            )
-        destination.write(chunk)
-        copied = next_size
-
-def _is_valid_host(host_str):
-    """Validate host is a valid hostname or IP address."""
-    try:
-        ipaddress.ip_address(host_str)
-        return True
-    except ValueError:
-        pass
-    hostname_pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(hostname_pattern.match(host_str))
-
-def _ip_is_internal(addr):
-    """True if an IP address is non-public and therefore off-limits when
-    BLOCK_INTERNAL_SSH is enabled.
-
-    Covers loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16 incl. the
-    cloud metadata address 169.254.169.254, fe80::/10), RFC1918 / ULA private
-    ranges, and other reserved/multicast/unspecified space.
-    """
-    return (addr.is_loopback or addr.is_link_local or addr.is_private
-            or addr.is_reserved or addr.is_multicast or addr.is_unspecified)
-
-def _is_internal_address(host_str):
-    """Check whether a host points at an internal address (SSRF protection).
-
-    When BLOCK_INTERNAL_SSH is enabled, prevents SSH connections to internal
-    addresses. Hostnames are resolved and EVERY address they map to is checked,
-    so a name that resolves to 127.0.0.1 / a private IP / the metadata address
-    cannot be used to bypass the guard (a literal-IP-only check could).
-
-    Note: DNS is resolved here and again by paramiko at connect time, so a host
-    under attacker DNS control could still rebind in between (TOCTOU). Closing
-    that fully would require pinning the connection to the validated IP.
-    """
-    host_str = (host_str or '').strip()
-    if not host_str:
-        return False
-
-    # Literal IP address: check it directly.
-    try:
-        return _ip_is_internal(ipaddress.ip_address(host_str))
-    except ValueError:
-        pass
-
-    if host_str.lower() in ('localhost', 'localhost.localdomain', 'ip6-localhost'):
-        return True
-
-    # Hostname: resolve and reject if ANY resolved address is internal.
-    try:
-        infos = socket.getaddrinfo(host_str, None)
-    except socket.gaierror:
-        # Unresolvable name cannot reach an internal service; let the connect fail.
-        return False
-    for info in infos:
-        try:
-            if _ip_is_internal(ipaddress.ip_address(info[4][0])):
-                return True
-        except ValueError:
-            continue
-    return False
-
-def _validate_ssh_params(host, port, username, allow_internal=False):
+def _validate_ssh_params(host, port, username, allow_internal=False,
+                         allow_tailnet=False):
     """Validate SSH connection parameters. Returns (clean_host, clean_port, clean_username, error).
 
     allow_internal: skip the internal-address block. Used for the *target* of a
     ProxyJump connection — it is reached from the bastion, not from this server,
     so internal targets behind a bastion are legitimate. The bastion itself is
     always validated without this flag (it is reached directly by the server).
+    allow_tailnet: a Tailscale login, whose targets have their own allowlist.
     """
     host = (host or '').strip()
     if not host:
@@ -130,9 +51,10 @@ def _validate_ssh_params(host, port, username, allow_internal=False):
     if not _is_valid_host(host):
         return None, None, None, 'Invalid host format'
 
-    if config.BLOCK_INTERNAL_SSH and not allow_internal and _is_internal_address(host):
+    if (config.BLOCK_INTERNAL_SSH and not allow_internal
+            and _is_internal_address(host, allow_tailnet)):
         log_warning(f"SECURITY: SSH to internal address blocked", host=host)
-        return None, None, None, 'Connections to internal addresses are not allowed'
+        return None, None, None, INTERNAL_ADDRESS_ERROR
 
     try:
         port = int(port)
@@ -148,6 +70,11 @@ def _validate_ssh_params(host, port, username, allow_internal=False):
         return None, None, None, 'Invalid username format'
 
     return host, port, username, None
+
+def _audit_host_key(error, username, host, port, ip_address):
+    """A connection refused over its host key goes on the audit log."""
+    if isinstance(error, ssh_manager.HostKeyChanged):
+        log_ssh_connection(username, host, port, False, ip_address, error=error)
 
 def _handshake_evidence(flask_session):
     """What the handshake actually carried, by NAME only.
@@ -228,30 +155,18 @@ def handle_connect():
     """Handle client connection - authenticate and restore sessions."""
     from flask import session as flask_session
 
-    user_id = flask_session.get('_user_id')
-    if not user_id:
-        # The Flask session is not the only credential the browser holds. A
-        # "remember me" login also leaves a signed remember cookie, and
-        # flask_login resolves it on first touch of current_user -- writing
-        # `_user_id` back into the session as it goes. Reading it here is the
-        # difference between a socket that heals itself and one that stays
-        # dead until the owner reloads the page by hand.
-        if current_user.is_authenticated:
-            user_id = flask_session.get('_user_id') or current_user.get_id()
-        else:
-            log_warning(f"Unauthenticated connection attempt", sid=request.sid,
-                        **_handshake_evidence(flask_session))
-            emit('connected', {'status': 'unauthenticated'})
-            disconnect()
-            return False
-
-    from .models import User
-    user = db.session.get(User, int(user_id))
-    if not user or user.is_locked:
-        log_warning(f"User not found during connect", user_id=user_id, sid=request.sid)
+    # The Flask session is not the only credential the browser holds. A
+    # "remember me" login also leaves a signed remember cookie, and flask_login
+    # resolves it on first touch of current_user. Reading it here is the
+    # difference between a socket that heals itself and one that stays dead
+    # until the owner reloads the page by hand. Both go through auth.load_user.
+    if not current_user.is_authenticated:
+        log_warning(f"Unauthenticated connection attempt", sid=request.sid,
+                    **_handshake_evidence(flask_session))
         emit('connected', {'status': 'unauthenticated'})
         disconnect()
         return False
+    user = current_user._get_current_object()
 
     from flask import g
     from .auth import BROWSER_ID_COOKIE, is_valid_browser_id
@@ -673,9 +588,11 @@ def handle_ssh_connect(data, current_user=None):
     key_content = None
     bastion_password = None
     bastion_key_content = None
-    # The saved session this connect reattaches under its own id, once its
-    # reconnect claim is held; released in the finally block.
+    # The session this connect comes back to under its own id, once its
+    # reconnect claim is held; released in the finally block. `swap_live` when
+    # it is still running, so its transport is replaced underneath it.
     reattach_session_id = None
+    swap_live = False
     # Session_id is pre-bound BEFORE client_request_id, and the order
     # matters. The except block drops this session's announce gate, and an
     # exception BEFORE create_ssh_connection returns would otherwise raise
@@ -703,7 +620,8 @@ def handle_ssh_connect(data, current_user=None):
         auth_type = data.get('auth_type') or ('key' if key_id else 'password')
 
         def emit_error(message, code=None):
-            payload = {'error': message, 'client_request_id': client_request_id}
+            payload = {'error': message, 'client_request_id': client_request_id,
+                       **getattr(message, 'details', {})}
             if code:
                 payload['code'] = code
             emit('ssh_error', payload)
@@ -728,7 +646,8 @@ def handle_ssh_connect(data, current_user=None):
         # The target may be internal when reached via a bastion (legitimate).
         host, port, username, error = _validate_ssh_params(
             data.get('host'), data.get('port', 22), data.get('username'),
-            allow_internal=bool(proxy_jump)
+            allow_internal=bool(proxy_jump),
+            allow_tailnet=auth_type == 'tailscale'
         )
         if error:
             emit_error(error)
@@ -890,40 +809,59 @@ def handle_ssh_connect(data, current_user=None):
             # in tab_order, the remembered selection, other devices' copies of
             # the chip -- stays valid. It used to be retired and re-inserted
             # under a fresh id, which lost the pane and replaced every chip.
-            if (not existing.connected
-                    and ssh_manager.get_session(source_session_id) is None):
-                if not ssh_manager.begin_reconnect(source_session_id):
-                    emit_error('This session is already being reconnected',
-                               code='in_flight')
-                    return
-                reattach_session_id = source_session_id
-            elif data.get('from_candidate') is True:
+            reattach_session_id = source_session_id
+            swap_live = ssh_manager.get_session(source_session_id) is not None
+            if swap_live and data.get('from_candidate') is True:
                 # Another device reattached this offer first: its announcement
                 # has turned (or is turning) the chip live here, so there is
                 # nothing to do -- and a second transport would duplicate it.
+                reattach_session_id = None
                 emit_error('This session has already been reconnected',
                            code='already_live')
                 return
+        elif data.get('session_id'):
+            # Reconnect of a plain shell. While it still runs, its connection
+            # is replaced too; once it has died there is nothing to go back to
+            # and this is an ordinary connect.
+            existing = SSHSession.query.filter_by(
+                session_id=str(data['session_id']), user_id=current_user.id,
+                host=host, port=port, username=username).first()
+            live = (ssh_manager.get_session(existing.session_id)
+                    if existing is not None else None)
+            if live and not live.get('use_tmux'):
+                reattach_session_id = existing.session_id
+                swap_live = True
+                use_tmux = False
+
+        if reattach_session_id and not ssh_manager.begin_reconnect(
+                reattach_session_id):
+            reattach_session_id = None
+            emit_error('This session is already being reconnected',
+                       code='in_flight')
+            return
 
         # Display name is normalized BEFORE the transport is created so the
         # in-RAM session record and the DB row share the exact same value.
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
+        if reattach_session_id:
+            # The saved row's name, not the page's copy of it: another device
+            # may have renamed the session since this page read it.
+            display_name = existing.display_name
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
-        # check took goes back first (models.release_db_connection).
+        # check took goes back first. The id is read before that: a read after
+        # it takes a connection again (models.release_db_connection).
+        user_id = current_user.id
         release_db_connection()
-        session_id, error = ssh_manager.create_ssh_connection(
+        transport_params = dict(
             host=host,
             port=int(port),
             username=username,
             password=password,
             key_content=key_content,
-            socketio_instance=socketio,
-            app=current_app._get_current_object(),
-            user_id=current_user.id,
             proxy_jump_host=bastion_host,
             proxy_jump_port=bastion_port,
             proxy_jump_username=bastion_username,
@@ -932,14 +870,26 @@ def handle_ssh_connect(data, current_user=None):
             use_tmux=use_tmux,
             reconnect_tmux_name=reconnect_tmux_name,
             auth_type=auth_type,
-            startup_commands='' if reconnect_tmux_name else startup_commands,
-            display_name=display_name,
-            session_id=reattach_session_id,
-            # A host without tmux may get one first, which can take a while;
-            # the page shows that instead of a bare connect counter.
-            on_progress=lambda stage: emit('ssh_connect_progress', {
-                'client_request_id': client_request_id, 'stage': stage}),
         )
+        if swap_live:
+            session_id = reattach_session_id
+            _swapped, error = ssh_manager.reconnect_live_session(
+                session_id, socketio, current_app._get_current_object(),
+                **transport_params)
+        else:
+            session_id, error = ssh_manager.create_ssh_connection(
+                **transport_params,
+                socketio_instance=socketio,
+                app=current_app._get_current_object(),
+                user_id=user_id,
+                startup_commands='' if reconnect_tmux_name else startup_commands,
+                display_name=display_name,
+                session_id=reattach_session_id,
+                # A host without tmux may get one first, which can take a while;
+                # the page shows that instead of a bare connect counter.
+                on_progress=lambda stage: emit('ssh_connect_progress', {
+                    'client_request_id': client_request_id, 'stage': stage}),
+            )
 
         if password:
             password = None
@@ -947,6 +897,7 @@ def handle_ssh_connect(data, current_user=None):
             key_content = None
 
         if error:
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
             emit_error(error)
         else:
             created_session = ssh_manager.get_session(session_id)
@@ -985,8 +936,6 @@ def handle_ssh_connect(data, current_user=None):
                     ssh_session.tmux_session_name = created_tmux_name
                     ssh_session.via_jump = bastion_host
                     ssh_session.jump_host_id = resolved_jump_host_id
-                    if display_name:
-                        ssh_session.display_name = display_name
                     ssh_session.snapshot_version = 1
                     log_info("Reattached a saved session under its own id",
                              user=current_user.username, host=host,
@@ -1138,8 +1087,7 @@ def handle_ssh_reconnect(data, current_user=None):
             })
 
         if not verify_session_ownership(session_id, current_user.id):
-            emit('ssh_error', {'error': 'Unauthorized access to session',
-                               'session_id': session_id})
+            emit_failure('Unauthorized access to session', 'unauthorized')
             return
 
         if check_socket_rate_limit(current_user.id, 'ssh_connect',
@@ -1238,18 +1186,19 @@ def handle_ssh_reconnect(data, current_user=None):
         use_tmux = bool(live.get('use_tmux') or tmux_name)
 
         client_sid = request.sid
+        client_ip = request.remote_addr
+        account_name = current_user.username
         app = current_app._get_current_object()
         pending_key_content = key_content
         pending_password = password
         key_content = password = None
 
         def _run_reconnect():
-            transport_result = None
             local_key_content = pending_key_content
             local_password = pending_password
             try:
-                transport_result, build_error = ssh_manager._build_transport(
-                    host, port, username,
+                swapped, swap_error = ssh_manager.reconnect_live_session(
+                    session_id, socketio, app, host, port, username,
                     password=local_password,
                     key_content=local_key_content,
                     use_tmux=use_tmux,
@@ -1261,33 +1210,17 @@ def handle_ssh_reconnect(data, current_user=None):
                     login_shell=live.get('login_shell'),
                 )
                 local_key_content = local_password = None
-                if build_error:
+                if not swapped:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
+                    _audit_host_key(swap_error, account_name, host, port, client_ip)
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
-                        'error': build_error,
+                        'error': swap_error,
                         'code': 'failed',
+                        **getattr(swap_error, 'details', {}),
                     }, to=client_sid)
                     return
-
-                swapped, swap_error = ssh_manager.swap_session_transport(
-                    session_id, transport_result,
-                    socketio_instance=socketio, app=app)
-                if not swapped:
-                    # The session died while the replacement was connecting.
-                    # Close the orphan so the new transport is not leaked.
-                    ssh_manager._close_transport_parts(
-                        transport_result.get('client'),
-                        transport_result.get('channel'),
-                        transport_result.get('bastion_client'))
-                    socketio.emit('ssh_reconnect_failed', {
-                        'session_id': session_id,
-                        'error': swap_error or 'Reconnect failed',
-                        'code': 'failed',
-                    }, to=client_sid)
-                    return
-                transport_result = None
 
                 with app.app_context():
                     row = SSHSession.query.filter_by(session_id=session_id).first()
@@ -1328,11 +1261,6 @@ def handle_ssh_reconnect(data, current_user=None):
             except Exception as task_err:
                 log_error("Reconnect task failed", error=str(task_err),
                           session_id=session_id)
-                if transport_result is not None:
-                    ssh_manager._close_transport_parts(
-                        transport_result.get('client'),
-                        transport_result.get('channel'),
-                        transport_result.get('bastion_client'))
                 socketio.emit('ssh_reconnect_failed', {
                     'session_id': session_id,
                     'error': 'Reconnect failed',
@@ -1356,6 +1284,10 @@ def handle_ssh_reconnect(data, current_user=None):
         key_content = None
         if claimed and session_id:
             ssh_manager.end_reconnect(session_id)
+
+# One `ssh_input` event. A paste is one event, so this is also the largest paste.
+SSH_INPUT_MAX_CHARS = 1024 * 1024
+
 
 @socketio.on('ssh_input')
 def handle_ssh_input(data=None):
@@ -1410,15 +1342,25 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         input_data = data.get('data')
 
         if not session_id or input_data is None:
-            return
+            return {'ok': False}
 
         if not verify_session_ownership(session_id, current_user.id):
             emit('ssh_error', {'error': 'Unauthorized access to session', 'session_id': session_id})
-            return
+            return {'ok': False}
 
         if not isinstance(input_data, str):
-            return
+            return {'ok': False}
 
+        if len(input_data) > SSH_INPUT_MAX_CHARS:
+            emit('ssh_error', {
+                'error': 'Too much text at once (at most 1 MB)',
+                'code': 'input_too_large', 'session_id': session_id})
+            return {'ok': False}
+
+        # The id is read before the release: a read after it takes a connection
+        # again (models.release_db_connection).
+        user_room = f'user_{current_user.id}'
+        release_db_connection()
         if data.get('leave_scroll') is True:
             try:
                 ssh_manager.exit_tmux_copy_mode(session_id)
@@ -1426,6 +1368,13 @@ def _handle_ssh_input_in_turn(data, current_user=None):
                 # An advisory step must never cost the user their keystroke.
                 log_warning("leave_scroll exit copy-mode failed",
                             session_id=session_id, error=str(exit_err))
+
+        # Told before the write: the program's answer can be an OSC 52, which
+        # reaches every page showing the session, and only the page in use may
+        # put it on its clipboard.
+        if ssh_manager.note_input_device(session_id, request.sid):
+            emit('session_used_elsewhere', {'session_id': session_id},
+                 room=user_room, include_self=False)
 
         # The bytes go to THIS socket's own tmux client when it has one, so a
         # keystroke reaches the pane as a keystroke from that device's terminal.
@@ -1436,12 +1385,18 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         success, error = ssh_manager.send_ssh_input(
             session_id, input_data, socket_sid=request.sid)
         if error:
-            emit('ssh_error', {'error': error, 'session_id': session_id})
-            return
+            emit('ssh_error', {
+                'error': error, 'session_id': session_id,
+                **({'code': 'input_stalled'}
+                   if error == ssh_manager.INPUT_STALLED else {}),
+            })
+        # The ack of a composer's write: its text is given back without one.
+        return {'ok': not error}
 
     except Exception as e:
         log_error(f"SSH input error", error=str(e))
         emit('ssh_error', {'error': 'Input error'})
+        return {'ok': False}
 
 @socketio.on('tmux_exit_copy_mode')
 @socket_login_required
@@ -1558,6 +1513,7 @@ def handle_ssh_resize(data, current_user=None):
         if not verify_session_ownership(session_id, current_user.id):
             return
 
+        release_db_connection()
         ok, error = ssh_manager.resize_session_view(
             session_id, request.sid, cols, rows, socketio_instance=socketio)
         if not ok:
@@ -1608,6 +1564,9 @@ def handle_view_attach(data, current_user=None):
             emit('view_error', {'session_id': session_id,
                                 'error': 'Session is not connected'})
             return
+        # This page has not been told which device is in use: the next input
+        # from any of them is announced again.
+        ssh_manager.note_input_device(session_id, None)
         use_tmux = bool(session.get('use_tmux'))
         if not use_tmux:
             # A plain shell has one PTY that every tab already receives through
@@ -1616,6 +1575,7 @@ def handle_view_attach(data, current_user=None):
                                    'shared': True})
             return
 
+        release_db_connection()
         if data.get('history'):
             chunks, meta = prepare_attach_replay(session_id, True)
             if chunks:
@@ -1666,6 +1626,7 @@ def handle_view_detach(data, current_user=None):
                 continue
             if not verify_session_ownership(session_id, current_user.id):
                 continue
+            release_db_connection()
             ssh_manager.close_session_view(session_id, request.sid,
                                            reason='client detached',
                                            socketio_instance=socketio)
@@ -1709,6 +1670,7 @@ def handle_ssh_disconnect(data, current_user=None):
         live = ssh_manager.get_session(session_id) is not None
         killed, kill_error = False, None
         if persistent and live:
+            release_db_connection()
             killed, kill_error = ssh_manager.kill_tmux_session(session_id)
         keep_row = persistent and live and not killed
         if ssh_session:
@@ -1842,6 +1804,7 @@ def handle_tmux_orphans_list(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id,
                                     'error': 'Session is not a live tmux session'})
         return
+    release_db_connection()
     ok, error, rows = ssh_manager.list_tmux_sessions(session_id)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'error': error})
@@ -1881,6 +1844,7 @@ def handle_tmux_orphan_kill(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
                                     'error': 'That tmux session belongs to a saved session'})
         return
+    release_db_connection()
     ok, error = ssh_manager.kill_tmux_session(session_id, name)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
@@ -1998,20 +1962,29 @@ def handle_candidate_reset(data, current_user=None):
               'session_id': data.get('session_id'),
               'request_id': request_id})
 
+def _profiles_payload(current_user):
+    """Every saved profile as a page needs it, for each event that lists them.
+
+    A page reads a missing ``tailscale_authorized`` as not authorized and opens
+    the form instead of connecting in one tap.
+    """
+    profiles = []
+    for stored_profile in profile_manager.load_profiles(current_user.id):
+        profile = profile_manager.public_profile(stored_profile)
+        if profile.get('auth_type') == 'tailscale':
+            profile['tailscale_authorized'] = (
+                profile_is_authorized_for_launch(current_user, profile)
+            )
+        profiles.append(profile)
+    return {'profiles': profiles}
+
+
 @socketio.on('list_profiles')
 @socket_login_required
 def handle_list_profiles(data=None, current_user=None):
     """Return list of saved connection profiles for this user."""
     try:
-        profiles = []
-        for stored_profile in profile_manager.load_profiles(current_user.id):
-            profile = profile_manager.public_profile(stored_profile)
-            if profile.get('auth_type') == 'tailscale':
-                profile['tailscale_authorized'] = (
-                    profile_is_authorized_for_launch(current_user, profile)
-                )
-            profiles.append(profile)
-        emit('profiles_list', {'profiles': profiles})
+        emit('profiles_list', _profiles_payload(current_user))
     except Exception as e:
         log_error("Failed to load profiles", error=str(e))
         emit('error', {'error': 'Failed to load profiles'})
@@ -2019,7 +1992,10 @@ def handle_list_profiles(data=None, current_user=None):
 @socketio.on('save_profile')
 @socket_login_required
 def handle_save_profile(data, current_user=None):
-    """Create or update a connection profile without starting SSH."""
+    """Create or update a connection profile without starting SSH.
+
+    A refusal is the ack's alone: an `error` event beside it showed it twice.
+    """
     try:
         data = data if isinstance(data, dict) else {}
         auth_type = data.get('auth_type')
@@ -2029,13 +2005,11 @@ def handle_save_profile(data, current_user=None):
         if auth_type == 'tailscale':
             access_error = validate_tailscale_ssh_access(current_user, host, username)
             if access_error:
-                emit('error', {'error': access_error})
                 return {'success': False, 'error': access_error}
 
         profile, error = profile_manager.upsert_profile(current_user.id, data)
 
         if error:
-            emit('error', {'error': error})
             return {'success': False, 'error': error}
         else:
             payload = {'success': True,
@@ -2046,7 +2020,6 @@ def handle_save_profile(data, current_user=None):
 
     except Exception as e:
         log_error("Failed to save profile", error=str(e))
-        emit('error', {'error': 'Failed to save profile'})
         return {'success': False, 'error': 'Failed to save profile'}
 
 @socketio.on('delete_profile')
@@ -2129,12 +2102,8 @@ def handle_delete_jump_host(data, current_user=None):
                         sess['jump_host_id'] = None
             emit('jump_host_deleted', {'jump_host_id': jump_host_id})
             handle_list_jump_hosts(current_user=current_user)
-            socketio.emit('profiles_list', {
-                'profiles': [
-                    profile_manager.public_profile(p)
-                    for p in profile_manager.load_profiles(current_user.id)
-                ]
-            }, room=f'user_{current_user.id}')
+            socketio.emit('profiles_list', _profiles_payload(current_user),
+                          room=f'user_{current_user.id}')
         else:
             emit('error', {'error': 'Failed to delete jump host'})
     except Exception as e:
@@ -2162,15 +2131,6 @@ def handle_upload_key(data, current_user=None):
 
         if not all([name, key_content]):
             emit('error', {'error': 'Name and key content required'})
-            return
-
-        # SSH private keys are a few KB at most; reject oversized input outright
-        # so a client cannot force large writes to disk.
-        if len(name) > 128:
-            emit('error', {'error': 'Key name too long (max 128 characters)'})
-            return
-        if len(key_content) > 64 * 1024:
-            emit('error', {'error': 'Key content too large (max 64KB)'})
             return
 
         key_meta, error = key_manager.save_key(current_user.id, name, key_content)
@@ -2205,48 +2165,6 @@ def handle_delete_key(data, current_user=None):
 
     except Exception as e:
         emit('error', {'error': 'Failed to delete key'})
-
-@socketio.on('download_file')
-@socket_login_required
-def handle_download_file(data, current_user=None):
-    """Handle file download via SFTP."""
-    try:
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for file download'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session'})
-                return
-
-        result, error = sftp_handler.download_file_chunked(
-            session_id=session_id,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            emit('error', {'error': f'Download failed: {error}'})
-        else:
-            file_bytes = b''.join(result['chunks'])
-            file_data = base64.b64encode(file_bytes).decode('utf-8')
-
-            emit('file_download_ready', {
-                'filename': result['filename'],
-                'file_data': file_data,
-                'size': result['size']
-            })
-            log_file_download(current_user.username, target_host='via-sftp', filename=result['filename'],
-                            size=result['size'], success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        emit('error', {'error': 'Download failed'})
 
 @socketio.on('list_directory')
 @socket_login_required
@@ -2284,6 +2202,7 @@ def handle_list_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             files, error = sftp_handler.list_directory_exec(
                 session_id, remote_path)
         else:
@@ -2300,7 +2219,8 @@ def handle_list_directory(data, current_user=None):
             emit('directory_listing', {
                 'session_id': session_id,
                 'path': remote_path,
-                'files': files
+                'files': files,
+                'truncated': len(files) == config.MAX_LISTING_ENTRIES,
             })
 
     except Exception as e:
@@ -2375,6 +2295,7 @@ def handle_get_notepad(data=None, current_user=None):
         # Absent key means "no preference"; an explicit value still wins.
         requested_mode = payload.get('mode')
         target_id = payload.get('target_id')
+        adopt_server_notes(current_user.id)
         stored_mode = stored_notepad_mode(current_user.id)
         mode = effective_notepad_mode(requested_mode, stored_mode, target_id)
         text, revision = get_notepad(current_user.id, mode=mode, target_id=target_id)
@@ -2418,8 +2339,7 @@ def handle_save_notepad(data, current_user=None):
     """
     try:
         text = data.get('text', '')
-        if len(text) > 100000:
-            return {'error': 'Notepad content too large (max 100KB)'}
+        check_text('Notepad content', text, 100000)
 
         base_revision = data.get('base_revision')
         mode = data.get('mode', 'global')
@@ -2442,6 +2362,8 @@ def handle_save_notepad(data, current_user=None):
                  skip_sid=request.sid)
         # The saver gets the result -- applied or stale -- through the ack.
         return payload
+    except LimitExceeded as e:
+        return {'error': str(e)}
     except Exception as e:
         log_error("Failed to save notepad", error=str(e))
         return {'error': 'Failed to save notepad'}
@@ -2475,6 +2397,7 @@ def handle_get_terminal_line(data, current_user=None):
         emit('error', {'error': 'Unauthorized access to session'})
         return
 
+    release_db_connection()
     ok, reason, pending = ssh_manager.read_tmux_pending_line(session_id)
     if not ok:
         emit('terminal_line_unavailable',
@@ -2485,7 +2408,21 @@ def handle_get_terminal_line(data, current_user=None):
         'line': pending['line'],
         'cursor_x': pending['cursor_x'],
         'cursor_y': pending['cursor_y'],
+        'pane_width': pending['pane_width'],
     })
+
+
+@socketio.on('get_paste_mode')
+@socket_login_required
+def handle_get_paste_mode(data, current_user=None):
+    """Ack whether the program in an owned session takes a bracketed paste."""
+    session_id = data.get('session_id') if isinstance(data, dict) else None
+    if not isinstance(session_id, str) \
+            or not verify_session_ownership(session_id, current_user.id):
+        return {'bracketed': None}
+    release_db_connection()
+    return {'bracketed': ssh_manager.read_tmux_bracketed_paste(session_id)}
+
 
 @socketio.on('kbdebug_log')
 @socket_login_required
@@ -2664,6 +2601,7 @@ def handle_screen_diagnostic(data, current_user=None):
     tail = tail[-SCREEN_DIAGNOSTIC_TAIL_MAX:] if isinstance(tail, str) else ''
     engine = data.get('engine')
     engine = _bounded_engine_report(engine if isinstance(engine, dict) else {})
+    release_db_connection()
     host = ssh_manager.capture_screen_for_diagnostic(session_id)
     record = {
         'version': 1,
@@ -2724,23 +2662,23 @@ def handle_add_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([name, command, description]):
-            emit('error', {'error': 'Name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Name, command, and description are required'}
 
         new_cmd = command_manager.add_user_command(
             current_user.id, name, command, parameters, description, os_list, category
         )
         if not new_cmd:
-            emit('error', {'error': 'Failed to add command'})
             return {'success': False, 'error': 'Failed to add command'}
 
         emit('command_added', {'command': new_cmd})
         handle_list_commands({}, current_user=current_user)
         return {'success': True, 'command': new_cmd}
 
+    except LimitExceeded as e:
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to add command", error=str(e))
-        emit('error', {'error': 'Failed to add command'})
         return {'success': False, 'error': 'Failed to add command'}
 
 @socketio.on('update_command')
@@ -2759,8 +2697,8 @@ def handle_update_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([command_id, name, command, description]):
-            emit('error', {'error': 'Command ID, name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Command ID, name, command, and description are required'}
 
         success = command_manager.update_user_command(
             current_user.id, command_id, name, command, parameters, description, os_list, category
@@ -2769,12 +2707,14 @@ def handle_update_command(data, current_user=None):
         if success:
             emit('command_updated', {'command_id': command_id})
             handle_list_commands({}, current_user=current_user)
-        else:
-            emit('error', {'error': 'Failed to update command'})
+            return {'success': True, 'command_id': command_id}
+        return {'success': False, 'error': 'Failed to update command'}
 
+    except LimitExceeded as e:
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to update command", error=str(e))
-        emit('error', {'error': 'Failed to update command'})
+        return {'success': False, 'error': 'Failed to update command'}
 
 @socketio.on('delete_command')
 @socket_login_required
@@ -2785,8 +2725,7 @@ def handle_delete_command(data, current_user=None):
 
         command_id = data.get('command_id')
         if not command_id:
-            emit('error', {'error': 'Command ID required'})
-            return
+            return {'success': False, 'error': 'Command ID required'}
 
         success, error, usages = command_manager.delete_user_command(current_user.id, command_id)
         if success:
@@ -2801,15 +2740,15 @@ def handle_delete_command(data, current_user=None):
             }
             if usages:
                 payload['usages'] = usages
-            emit('error', payload)
             return payload
 
     except Exception as e:
         log_error("Failed to delete command", error=str(e))
-        emit('error', {'error': 'Failed to delete command'})
+        return {'success': False, 'error': 'Failed to delete command'}
 
 
 def _command_set_error(error, usages=None):
+    """The refusal as the ack carries it; the page shows it from there."""
     if usages:
         code = 'in_use'
     elif error in ('Command set not found', 'Profile not found'):
@@ -2821,7 +2760,6 @@ def _command_set_error(error, usages=None):
     payload = {'success': False, 'error': error, 'code': code}
     if usages:
         payload['usages'] = usages
-    emit('error', payload)
     return payload
 
 
@@ -2835,7 +2773,9 @@ def handle_list_command_sets(data=None, current_user=None):
         current_user.id
     )
     if error:
-        return _command_set_error(error)
+        payload = _command_set_error(error)
+        emit('error', payload)  # the page asks for the list without an ack
+        return payload
     payload = {'success': True, 'command_sets': command_sets}
     emit('command_sets_list', payload)
     return payload
@@ -2942,23 +2882,35 @@ def handle_detect_os(data, current_user=None):
 @socketio.on('save_session_name')
 @socket_login_required
 def handle_save_session_name(data, current_user=None):
-    """Save session display name to database."""
+    """Give a session its display name, for every page of the account.
+
+    The live record carries a copy of the row's name (the snapshot and the
+    admin list read it), so both change together.
+    """
     try:
         session_id = data.get('session_id')
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
-        if not session_id:
-            return
         ssh_session = SSHSession.query.filter_by(
             session_id=session_id, user_id=current_user.id
         ).first()
-        if ssh_session:
-            ssh_session.display_name = display_name if display_name else None
-            db.session.commit()
+        if not ssh_session:
+            return {'success': False, 'error': 'Session not found'}
+        ssh_session.display_name = display_name or None
+        db.session.commit()
+        with ssh_manager.sessions_lock:
+            live = ssh_manager.sessions.get(session_id)
+            if live is not None:
+                live['display_name'] = display_name or None
+        emit('session_renamed',
+             {'session_id': session_id, 'display_name': display_name or None},
+             room=f'user_{current_user.id}', include_self=False)
+        return {'success': True}
     except Exception as e:
         db.session.rollback()
         log_error("Failed to save session name", error=str(e))
+        return {'success': False, 'error': 'Failed to save session name'}
 
 @socketio.on('session_latency')
 @socket_login_required
@@ -3014,330 +2966,40 @@ def verify_session_ownership(session_id, user_id):
 
     return False
 
-@socketio.on('download_file_binary')
+@socketio.on('request_download')
 @socket_login_required
-def handle_download_file_binary(data, current_user=None):
-    """Handle binary file download (no base64 encoding)."""
+def handle_request_download(data, current_user=None):
+    """Prepare one download of a file, or of a folder as a ZIP.
+
+    The reply carries the single-use token for GET
+    /api/files/download/<token>, or the reason there is no download: being the
+    reply, it can only reach the request it belongs to.
+    """
+    session_id = data.get('session_id')
+    remote_path = data.get('remote_path')
+    if not all([session_id, remote_path]):
+        return {'success': False, 'error': 'Missing required fields for download'}
+    if not _owns_files_session(session_id, current_user):
+        return {'success': False, 'error': 'Unauthorized access to session/connection'}
     try:
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-        for_preview = data.get('for_preview', False)
+        download = downloads.prepare(
+            session_id, remote_path, user_id=current_user.id,
+            username=current_user.username, to_sid=request.sid,
+            ip_address=request.remote_addr)
+    except (downloads.DownloadRefused, sftp_handler.SFTPOperationError) as exc:
+        return {'success': False, 'error': str(exc)}
+    except Exception as exc:
+        log_error("Download could not be prepared", error=str(exc))
+        return {'success': False, 'error': 'Download failed'}
+    return {'success': True, 'token': download.token,
+            'filename': download.filename, 'size': download.size}
 
-        if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for binary download'})
-            return
 
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session/connection'})
-                return
-
-        binary_data, error = binary_transfer.handle_binary_download(
-            session_id=session_id,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            emit('error', {'error': f'Download failed: {error}'})
-        else:
-            import os
-            import base64
-            filename = os.path.basename(remote_path)
-
-            if for_preview:
-                encoded_data = base64.b64encode(binary_data).decode('ascii')
-                emit('file_download_ready_binary', {
-                    'session_id': session_id,
-                    'filename': filename,
-                    'file_data': encoded_data,
-                    'size': len(binary_data),
-                    'for_preview': True,
-                    'encoding': 'base64'
-                })
-            else:
-                emit('file_download_ready_binary', {
-                    'session_id': session_id,
-                    'filename': filename,
-                    'file_data': binary_data,
-                    'size': len(binary_data),
-                    'for_preview': False
-                })
-            log_file_download(current_user.username, target_host='via-sftp', filename=filename,
-                            size=len(binary_data), success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        emit('error', {'error': 'Download failed'})
-
-@socketio.on('download_folder_binary')
+@socketio.on('follow_downloads')
 @socket_login_required
-def handle_download_folder_binary(data, current_user=None):
-    """Handle folder download as ZIP archive."""
-    try:
-        import zipfile
-        import tempfile
-        import os
-
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for folder download'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session/connection'})
-                return
-
-        release_db_connection()
-        _sftp_lock = sftp_handler._get_sftp_lock(session_id)
-        _sftp_lock.acquire()
-        try:
-            sftp, error, source_type = sftp_handler.get_any_sftp_client(session_id)
-        except Exception as e:
-            _sftp_lock.release()
-            log_error("SFTP client error", error=str(e))
-            emit('error', {'error': 'SFTP operation failed'})
-            return
-        if error:
-            _sftp_lock.release()
-            emit('error', {'error': error})
-            return
-
-        safe_path = sftp_handler.sanitize_path(remote_path)
-        if safe_path is None:
-            _sftp_lock.release()
-            emit('error', {'error': 'Invalid remote path'})
-            return
-
-        try:
-            file_stat = sftp.stat(safe_path)
-            import stat
-            if not stat.S_ISDIR(file_stat.st_mode):
-                _sftp_lock.release()
-                emit('error', {'error': 'Path is not a directory'})
-                return
-        except FileNotFoundError:
-            _sftp_lock.release()
-            emit('error', {'error': 'Remote directory not found'})
-            return
-        except Exception as e:
-            # Any other stat failure (permission, broken channel) must still
-            # release the held per-session Lock or every later SFTP operation
-            # on this session deadlocks.
-            _sftp_lock.release()
-            log_error("Folder download stat failed", error=str(e))
-            emit('error', {'error': 'Folder download failed'})
-            return
-
-        folder_name = os.path.basename(safe_path.rstrip('/'))
-
-        def is_safe_for_shell(path):
-            """Validate path is safe for shell command use (defense in depth)."""
-            if not path:
-                return False
-            dangerous_chars = ['\n', '\r', '\x00', '`', '$', '|', ';', '&']
-            return not any(c in path for c in dangerous_chars)
-
-        remote_zip_path = f"/tmp/{folder_name}_{os.urandom(8).hex()}.zip"
-
-        try:
-            ssh_client = sftp._client if hasattr(sftp, '_client') else None
-            if ssh_client and is_safe_for_shell(safe_path):
-                import shlex
-                parent_dir = os.path.dirname(safe_path)
-                base_name = os.path.basename(safe_path)
-
-                if not (is_safe_for_shell(parent_dir) and is_safe_for_shell(base_name)):
-                    raise ValueError("Path contains unsafe characters")
-
-                zip_command = f"cd {shlex.quote(parent_dir)} && zip -r -q {shlex.quote(remote_zip_path)} {shlex.quote(base_name)}"
-
-                stdin, stdout, stderr = ssh_client.exec_command(zip_command)
-                stdout.channel.settimeout(300)
-                exit_code = stdout.channel.recv_exit_status()
-
-                if exit_code == 0:
-                    log_debug(f"Remote ZIP created: {remote_zip_path}")
-
-                    zip_path = None
-                    remote_completed = False
-                    try:
-                        remote_zip_stat = sftp.stat(remote_zip_path)
-                        remote_zip_size = getattr(remote_zip_stat, 'st_size', None)
-                        if (remote_zip_size is not None and
-                                remote_zip_size > config.MAX_ZIP_DOWNLOAD_SIZE):
-                            raise DownloadSizeLimitExceeded(
-                                'remote ZIP exceeds configured size limit'
-                            )
-
-                        with tempfile.NamedTemporaryFile(suffix='.zip', delete=False, mode='wb') as tmp_zip:
-                            zip_path = tmp_zip.name
-                            os.chmod(zip_path, 0o600)
-                            with sftp.file(remote_zip_path, 'rb') as remote_file:
-                                _copy_file_with_limit(
-                                    remote_file,
-                                    tmp_zip,
-                                    config.MAX_ZIP_DOWNLOAD_SIZE,
-                                )
-
-                        with open(zip_path, 'rb') as f:
-                            zip_data = f.read()
-
-                        emit('file_download_ready_binary', {
-                            'session_id': session_id,
-                            'filename': f"{folder_name}.zip",
-                            'file_data': zip_data,
-                            'size': len(zip_data),
-                            'for_preview': False
-                        })
-
-                        log_info(f"Folder download (remote): {folder_name}.zip", user=current_user.username)
-                        remote_completed = True
-                    except DownloadSizeLimitExceeded:
-                        remote_completed = True
-                        log_warning(
-                            "Remote ZIP download rejected by size limit",
-                            user=current_user.username,
-                            path=safe_path,
-                            max_size=config.MAX_ZIP_DOWNLOAD_SIZE,
-                        )
-                        emit('error', {
-                            'error': 'ZIP archive exceeds the maximum allowed download size'
-                        })
-                    finally:
-                        if zip_path and os.path.exists(zip_path):
-                            try:
-                                os.unlink(zip_path)
-                            except Exception as cleanup_err:
-                                log_warning(f"Failed to cleanup temp file", path=zip_path, error=str(cleanup_err))
-
-                        try:
-                            sftp.remove(remote_zip_path)
-                        except Exception as remote_cleanup_err:
-                            log_warning(f"Failed to cleanup remote ZIP", path=remote_zip_path, error=str(remote_cleanup_err))
-
-                        if remote_completed and source_type == 'pool':
-                            sftp.close()
-
-                    if remote_completed:
-                        _sftp_lock.release()
-                        return
-                else:
-                    log_debug(f"Remote zip command failed, falling back to SFTP method")
-
-        except Exception as e:
-            log_debug(f"Remote ZIP creation failed, falling back to SFTP method", error=str(e))
-
-        zip_path = None
-        try:
-            with tempfile.NamedTemporaryFile(suffix='.zip', delete=False, mode='wb') as tmp_zip:
-                zip_path = tmp_zip.name
-            os.chmod(zip_path, 0o600)
-
-            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zipf:
-                file_count = 0
-                error_count = 0
-
-                cumulative_size = 0
-                max_zip_size = config.MAX_ZIP_DOWNLOAD_SIZE
-
-                def add_folder_to_zip(sftp_client, remote_folder, zip_prefix='', depth=0):
-                    """Recursively add folder contents to ZIP."""
-                    nonlocal file_count, error_count, cumulative_size
-
-                    if depth > 50:
-                        log_warning(f"Maximum recursion depth exceeded in folder download: {remote_folder}")
-                        error_count += 1
-                        return
-
-                    try:
-                        items = sftp_client.listdir_attr(remote_folder)
-
-                        if not items and zip_prefix:
-                            zipf.writestr(zip_prefix + '/', '')
-
-                        for item in items:
-                            item_path = f"{remote_folder}/{item.filename}"
-                            zip_item_path = f"{zip_prefix}/{item.filename}" if zip_prefix else item.filename
-
-                            try:
-                                try:
-                                    item_lstat = sftp_client.lstat(item_path)
-                                except Exception:
-                                    item_lstat = item
-
-                                if stat.S_ISLNK(item_lstat.st_mode):
-                                    log_debug(f"Skipping symlink in ZIP download: {item_path}")
-                                    continue
-
-                                if stat.S_ISDIR(item_lstat.st_mode):
-                                    zipf.writestr(zip_item_path + '/', '')
-                                    add_folder_to_zip(sftp_client, item_path, zip_item_path, depth + 1)
-                                else:
-                                    # Enforce the size limit using the file's stat
-                                    # size BEFORE reading it, so a single huge file
-                                    # cannot be pulled entirely into memory first.
-                                    file_size = item_lstat.st_size or 0
-                                    if cumulative_size + file_size > max_zip_size:
-                                        max_mb = max_zip_size // (1024 * 1024)
-                                        raise ValueError(f"Folder exceeds maximum download size ({max_mb}MB)")
-                                    with sftp_client.file(item_path, 'rb') as remote_file:
-                                        file_data = remote_file.read()
-                                        cumulative_size += len(file_data)
-                                        if cumulative_size > max_zip_size:
-                                            max_mb = max_zip_size // (1024 * 1024)
-                                            raise ValueError(f"Folder exceeds maximum download size ({max_mb}MB)")
-                                        zipf.writestr(zip_item_path, file_data)
-                                    file_count += 1
-                            except ValueError:
-                                raise
-                            except Exception as item_error:
-                                error_count += 1
-                                log_debug(f"Error adding {item_path}", error=str(item_error))
-
-                    except ValueError:
-                        raise
-                    except Exception as e:
-                        log_error(f"Error reading directory {remote_folder}", error=str(e))
-                        raise
-
-                log_debug(f"Starting folder download: {folder_name} from {safe_path}")
-                add_folder_to_zip(sftp, safe_path, folder_name)
-                log_debug(f"Added {file_count} files to ZIP ({error_count} errors)")
-
-            with open(zip_path, 'rb') as f:
-                zip_data = f.read()
-
-            emit('file_download_ready_binary', {
-                'session_id': session_id,
-                'filename': f"{folder_name}.zip",
-                'file_data': zip_data,
-                'size': len(zip_data),
-                'for_preview': False
-            })
-
-            log_info(f"Folder download: {folder_name}.zip", user=current_user.username)
-
-        finally:
-            if zip_path and os.path.exists(zip_path):
-                try:
-                    os.unlink(zip_path)
-                except Exception as cleanup_err:
-                    log_warning(f"Failed to cleanup temp file", path=zip_path, error=str(cleanup_err))
-
-            if source_type == 'pool':
-                sftp.close()
-
-            _sftp_lock.release()
-
-    except Exception as e:
-        log_error("Folder download failed", error=str(e))
-        emit('error', {'error': 'Folder download failed'})
+def handle_follow_downloads(data, current_user=None):
+    """The page's socket came back under a new id: send it its downloads' events."""
+    downloads.follow(data.get('tokens'), current_user.id, request.sid)
 
 @socketio.on('quick_connect')
 @socket_login_required
@@ -3370,13 +3032,15 @@ def handle_quick_connect(data, current_user=None):
                 emit('quick_connect_error', {'error': f'SSH key error: {key_error}'})
                 return
 
+        user_id = str(current_user.id)
+        release_db_connection()
         connection_id, error = connection_pool.temp_connection_pool.create_connection(
             host=host,
             port=port,
             username=username,
             password=password,
             key_content=key_content,
-            user_id=str(current_user.id)
+            user_id=user_id
         )
 
         if password:
@@ -3385,7 +3049,8 @@ def handle_quick_connect(data, current_user=None):
             key_content = None
 
         if error:
-            emit('quick_connect_error', {'error': error})
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
+            emit('quick_connect_error', {'error': error, **getattr(error, 'details', {})})
         else:
             emit('quick_connect_success', {
                 'connection_id': connection_id,
@@ -3414,7 +3079,11 @@ def handle_quick_disconnect(data, current_user=None):
             return
 
         conn_info = connection_pool.temp_connection_pool.get_connection_info(connection_id)
-        if not conn_info or conn_info['user_id'] != str(current_user.id):
+        if not conn_info:
+            # The idle timeout closed it first: what was asked for is done.
+            emit('quick_disconnect_success', {'connection_id': connection_id})
+            return
+        if conn_info['user_id'] != str(current_user.id):
             emit('error', {'error': 'Unauthorized access to connection'})
             return
 
@@ -3650,6 +3319,7 @@ def handle_get_home_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             home_path, error = sftp_handler.get_home_directory_exec(session_id)
         else:
             home_path, error = sftp_handler.get_home_directory(session_id)
@@ -3702,16 +3372,19 @@ def handle_preview_file(data, current_user=None):
         )
 
         if error:
-            emit('preview_error', {'error': f'Failed to read file: {error}', 'path': path})
+            emit('preview_error', {'error': f'Failed to read file: {error}',
+                                   'path': path, 'session_id': session_id})
         else:
             import os
             result['filename'] = os.path.basename(path)
             result['path'] = path
+            result['session_id'] = session_id
             emit('preview_data', result)
 
     except Exception as e:
         log_error("Preview failed", error=str(e))
-        emit('preview_error', {'error': 'Preview failed', 'path': data.get('path', '')})
+        emit('preview_error', {'error': 'Preview failed', 'path': data.get('path', ''),
+                               'session_id': data.get('session_id')})
 
 @socketio.on('open_file_for_edit')
 @socket_login_required
@@ -3722,33 +3395,48 @@ def handle_open_file_for_edit(data, current_user=None):
         path = data.get('path')
 
         if not all([session_id, path]):
-            emit('edit_error', {'error': 'Missing required fields', 'path': path or ''})
+            emit('edit_error', {'error': 'Missing required fields', 'path': path or '',
+                                'session_id': session_id})
             return
 
         if not verify_session_ownership(session_id, current_user.id):
             conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
             if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('edit_error', {'error': 'Unauthorized access', 'path': path})
+                emit('edit_error', {'error': 'Unauthorized access', 'path': path,
+                                    'session_id': session_id})
                 return
 
         result, error = sftp_handler.read_file_for_edit(session_id=session_id, path=path)
 
         if error:
-            emit('edit_error', {'error': f'Failed to open file: {error}', 'path': path})
+            emit('edit_error', {'error': f'Failed to open file: {error}', 'path': path,
+                                'session_id': session_id})
         else:
             import os
             result['filename'] = os.path.basename(path)
             result['path'] = path
+            result['session_id'] = session_id
             emit('edit_data', result)
 
     except Exception as e:
         log_error("Open for edit failed", error=str(e))
-        emit('edit_error', {'error': 'Failed to open file for editing', 'path': data.get('path', '')})
+        emit('edit_error', {'error': 'Failed to open file for editing',
+                            'path': data.get('path', ''),
+                            'session_id': data.get('session_id')})
 
 @socketio.on('save_file')
 @socket_login_required
 def handle_save_file(data, current_user=None):
-    """Save edited text content back to a remote file via SFTP."""
+    """Save edited text content back to a remote file via SFTP.
+
+    Answered by file_saved, or by save_error with the path: the editor is
+    waiting for one of them. ``changed`` in save_error means the file is not
+    the one the editor opened; the same save without ``version`` replaces it.
+    """
+    def refuse(message, **extra):
+        emit('save_error', {'error': message, 'path': data.get('path'),
+                            'session_id': data.get('session_id'), **extra})
+
     try:
         session_id = data.get('session_id')
         path = data.get('path')
@@ -3757,42 +3445,45 @@ def handle_save_file(data, current_user=None):
         newline = data.get('newline', 'lf')
 
         if session_id is None or path is None or content is None:
-            emit('error', {'error': 'Missing required fields for save'})
+            refuse('Missing required fields for save')
             return
 
         content_bytes = content.encode('utf-8', errors='ignore')
         max_size = config.MAX_EDITOR_FILE_SIZE
         if len(content_bytes) > max_size:
             max_mb = max_size // (1024 * 1024)
-            emit('error', {'error': f'File too large to save. Maximum size: {max_mb}MB'})
+            refuse(f'File too large to save. Maximum size: {max_mb}MB')
             return
 
         if not verify_session_ownership(session_id, current_user.id):
             conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
             if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session'})
+                refuse('Unauthorized access to session')
                 return
 
-        success, error = sftp_handler.write_file_text(
+        version, error = sftp_handler.write_file_text(
             session_id=session_id,
             path=path,
             content_str=content,
             encoding=encoding,
-            newline=newline
+            newline=newline,
+            version=data.get('version')
         )
 
         if error:
-            emit('error', {'error': f'Save failed: {error}'})
+            refuse(f'Save failed: {error}',
+                   changed=error == sftp_handler.CHANGED_ON_SERVER)
         else:
             import os
             log_file_upload(current_user.username, target_host='via-sftp-edit',
                             filename=os.path.basename(path), size=len(content_bytes),
                             success=True, ip_address=request.remote_addr)
-            emit('file_saved', {'path': path})
+            emit('file_saved', {'path': path, 'session_id': session_id,
+                                'version': version})
 
     except Exception as e:
         log_error("Save failed", error=str(e))
-        emit('error', {'error': 'Save failed'})
+        refuse('Save failed')
 
 @socketio.on('transfer_server_to_server')
 @socket_login_required
@@ -3921,7 +3612,8 @@ def handle_transfer_server_to_server(data, current_user=None):
                     socketio_instance=socketio,
                     is_dir=is_dir,
                     user_room=user_room,
-                    cancel_event=cancel_event
+                    cancel_event=cancel_event,
+                    overwrite=bool(data.get('overwrite'))
                 )
 
                 # Exactly one terminal event per transfer. The registry boolean is
@@ -3947,7 +3639,10 @@ def handle_transfer_server_to_server(data, current_user=None):
                 elif transfer_registry.fail(transfer_id, user_id):
                     socketio.emit('s2s_transfer_error', {
                         'transfer_id': transfer_id,
-                        'error': error or 'Transfer failed'
+                        'error': error or 'Transfer failed',
+                        # A file of that name is there: the client asks, and
+                        # sends the transfer again with `overwrite`.
+                        'conflict': str(error).endswith(' already exists')
                     }, room=user_room)
             except Exception as error:
                 # A crash in the worker is still a terminal outcome, and still

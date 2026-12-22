@@ -69,6 +69,10 @@ const SessionManager = {
                 this.tabOrder = Array.isArray(data && data.order) ? data.order.slice() : [];
                 this.applyTabOrder();
             });
+            // Another page of this account renamed a session.
+            window.socket.on('session_renamed', (data) => {
+                if (data) this.applySessionName(data.session_id, data.display_name);
+            });
             // Another page of this account moved a session between panes.
             window.socket.on('session_pane_index', (data) => {
                 if (data && typeof data.session_id === 'string') {
@@ -188,14 +192,44 @@ const SessionManager = {
         this.updateSessionMeta(null);
     },
 
+    /*
+     * Sessions held when the socket dropped that the server has not named since.
+     * Its restore names every session this account still has, live or offered,
+     * so what is left when it is done ended while this page was away.
+     */
+    unrestored: new Set(),
+
+    awaitRestore() {
+        this.unrestored = new Set(Object.keys(this.sessions));
+    },
+
+    settleRestore() {
+        this.unrestored.forEach(sessionId => {
+            const session = this.sessions[sessionId];
+            if (!session) return;
+            if (session.tmuxSessionName) {
+                // No row and no offer: closed on another device, or its shell exited.
+                this.removeSessionUI(sessionId);
+            } else if (session.connected) {
+                this.updateSessionStatus(sessionId, 'disconnected');
+            }
+        });
+        this.unrestored.clear();
+    },
+
     restoreSession(data) {
         const sessionId = data.session_id;
+        this.unrestored.delete(sessionId);
 
         // A session this page already holds is skipped -- unless it holds it as
         // an offer and the snapshot is live: the server reattaches under the
         // same id, so this is that offer back, promoted in place by
         // createSession below.
         const known = this.sessions[sessionId];
+        if (known) {
+            // It may have been renamed while this page had no connection.
+            this.applySessionName(sessionId, data.display_name);
+        }
         if (known && (known.connected || data.connected !== true)) {
             return;
         }
@@ -440,6 +474,7 @@ const SessionManager = {
             session_id, host, port, username, key_id, auth_type,
             tmux_session_name, display_name
         } = data;
+        this.unrestored.delete(session_id);
 
         /*
          * AN OFFER ABOUT A SESSION WE ALREADY HOLD IS NEWS, NOT A NO-OP.
@@ -472,6 +507,7 @@ const SessionManager = {
         this.paneMemory[session_id] = Number.isInteger(data.pane_index) ? data.pane_index : null;
         const existing = this.sessions[session_id];
         if (existing) {
+            this.applySessionName(session_id, display_name);
             if (existing.connected || !existing.isPersistentCandidate) {
                 existing.connected = false;
                 existing.isPersistentCandidate = true;
@@ -545,16 +581,6 @@ const SessionManager = {
         // Whether it SHOULD be is maybeAutoRestore's decision, not this one.
         this.maybeAutoRestore(session_id, auth_type);
 
-        // Save display name to localStorage by host:port:user key
-        if (display_name) {
-            try {
-                const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-                const hostKey = `${host}:${port}:${username}`;
-                stored[hostKey] = display_name;
-                localStorage.setItem('sessionDisplayNames', JSON.stringify(stored));
-            } catch (e) {}
-        }
-
         this.createSessionTab(session_id, host, username);
         this.updateSessionStatus(session_id, 'disconnected');
 
@@ -627,11 +653,9 @@ const SessionManager = {
          * consult (`pendingDisplayName`, `pendingDisplayNames`) were shared
          * mutable state: with two connections in flight the second consumed the
          * first's name, and a cancelled reconnect left a name behind that the
-         * next unrelated connect adopted. The per-host localStorage fallback
-         * stays -- it is keyed by endpoint, not by whoever connected last.
+         * next unrelated connect adopted.
          */
-        const storedName = display_name || (pending && pending.displayName)
-            || this.getStoredDisplayName(session_id);
+        const storedName = display_name || (pending && pending.displayName);
         this.sessions[session_id] = {
             id: session_id,
             host,
@@ -739,6 +763,8 @@ const SessionManager = {
         if (!(TerminalManager.sessionTerminals[sessionId] || []).length) {
             this.buildTerminal(sessionId, session.terminalId);
         }
+        // Its tmux client went with the transport this one replaces.
+        TerminalManager.noteViewDropped?.(sessionId);
         Object.assign(session, {
             host: sessionData.host ?? session.host,
             port: sessionData.port ?? session.port,
@@ -1058,6 +1084,16 @@ const SessionManager = {
         } else {
             strip.appendChild(tab);
         }
+        this.revealActiveTab();
+    },
+
+    // The strip scrolls when the chips do not fit. The active one stays in
+    // sight when it changes and when chips arrive or move around it -- except
+    // while one is being dragged, when the strip belongs to the pointer.
+    revealActiveTab() {
+        if (this.tabDragging) return;
+        document.querySelector('#sessionTabs .session-tab.active')
+            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     },
 
     applyTabOrder() {
@@ -1067,6 +1103,7 @@ const SessionManager = {
         const sorted = tabs.map((tab, i) => ({ tab, i, key: this.orderIndex(tab.id.replace(/^tab-/, '')) }))
             .sort((a, b) => (a.key - b.key) || (a.i - b.i));
         sorted.forEach(({ tab }) => strip.appendChild(tab));
+        this.revealActiveTab();
     },
 
     persistTabOrder() {
@@ -1228,6 +1265,7 @@ const SessionManager = {
             }
             if (typeof suppressClick === 'function') suppressClick();
             if (snapshot() !== before) this.persistTabOrder();
+            this.focusActivePane();
         };
         const begin = (touch, clientX, clientY) => {
             cleanup();
@@ -1375,10 +1413,6 @@ const SessionManager = {
                 return;
             }
             this.switchSession(ids[next]);
-            const tab = document.getElementById(`tab-${ids[next]}`);
-            if (tab && tab.scrollIntoView) {
-                tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            }
         }, { passive: true });
     },
 
@@ -1447,6 +1481,7 @@ const SessionManager = {
         // preserves it. Captured before the delete, re-applied after the tail's
         // setActivePane (which writes the target for its own pane via J3 --
         // correct for every other caller, wrong as a selection override here).
+        const wasDisplayed = this.activeSessionId === sessionId;
         const targetWasRemoved = this.lifecycleActionTargetId === sessionId;
         const intendedTargetId = targetWasRemoved ? null : this.lifecycleActionTargetId;
         if (targetWasRemoved) {
@@ -1486,11 +1521,15 @@ const SessionManager = {
 
         const remainingSessions = Object.keys(this.sessions);
         if (remainingSessions.length > 0) {
-            const assignedIndex = this.paneAssignments.findIndex(id => id);
-            if (assignedIndex !== -1) {
-                this.setActivePane(assignedIndex, { preserveLifecycleTarget: true });
-            } else {
-                this.setActivePane(this.activePaneIndex, { preserveLifecycleTarget: true });
+            // Only the session being worked in leaves a selection to make: the
+            // active pane again (it was shown full screen), else the first pane
+            // that holds one. Any other session goes without moving the view or
+            // the keyboard.
+            if (wasDisplayed) {
+                const assignedIndex = this.paneAssignments[this.activePaneIndex]
+                    ? this.activePaneIndex : this.paneAssignments.findIndex(id => id);
+                this.setActivePane(assignedIndex !== -1 ? assignedIndex : this.activePaneIndex,
+                    { preserveLifecycleTarget: true });
             }
             // Pane state has been synchronized without re-deciding deliberate
             // lifecycle selection. The target removed above therefore stays null;
@@ -1693,7 +1732,29 @@ const SessionManager = {
         this.reconnectingSessions = this.reconnectingSessions || {};
         this.reconnectingSessions[sessionId] = requestId;
         if (ownsModal) this.activeReconnectRequestId = requestId;
+        if (ownsModal && this.pendingResetMeta) {
+            // The form serves this reconnect now: a Reset left armed on it
+            // would win at submit and close the session it was armed for.
+            this.releaseInFlightCandidateReset(this.pendingResetMeta.sessionId);
+            this.pendingResetMeta = null;
+        }
         return intent;
+    },
+
+    /*
+     * The socket went away: no reconnect on the wire can be answered any more,
+     * and a claim left behind would refuse every later press. A form still
+     * being filled in has sent nothing, so it keeps its own.
+     */
+    abortReconnects() {
+        const open = this.activeReconnectIntent();
+        Object.values(this.reconnectIntents).forEach(intent => {
+            if (intent !== open) {
+                this.cancelReconnectIntent(intent.requestId);
+                this.setChipConnecting(intent.sessionId, false);
+            }
+        });
+        this.reconnectingSessions = open ? { [open.sessionId]: open.requestId } : {};
     },
 
     /*
@@ -2214,7 +2275,7 @@ const SessionManager = {
         const message = window.i18n
             ? i18n.t('session.reconnectFailed').replace('{label}', label)
             : `Reconnect failed for ${label}`;
-        window.showNotification(`${message}: ${data.error || ''}`.trim(), 'error');
+        window.showConnectError(message, data);
     },
 
     /*
@@ -2324,7 +2385,7 @@ const SessionManager = {
     },
 
     /*
-     * MODAL DISMISSAL cleanup: the X button, Cancel, the outside-click dismiss,
+     * MODAL DISMISSAL cleanup: X, Cancel, Escape, the outside-click dismiss,
      * and immediately before an ordinary New Connection opens the form. It means
      * "the user closed this form", so it clears everything the form was serving.
      *
@@ -2481,7 +2542,7 @@ const SessionManager = {
 
             const dot = tab.querySelector('.status-dot');
             if (dot) {
-                dot.classList.remove('connected', 'disconnected', 'connecting');
+                dot.classList.remove('connected', 'disconnected', 'connecting', 'unanswered');
                 dot.classList.add(status);
             }
         }
@@ -2492,6 +2553,7 @@ const SessionManager = {
             // measured figure from outliving the connection it described.
             if (status !== 'connected') {
                 this.sessions[sessionId].latencyMs = null;
+                this.sessions[sessionId].missedProbes = 0;
             }
 
             /*
@@ -2647,10 +2709,18 @@ const SessionManager = {
             iconEl.setAttribute('href', `${base}#icon-${icon || 'circle-alert'}`);
         }
 
+        const opener = document.activeElement;
         const close = () => {
             dialog.hidden = true;
             dialog.setAttribute('inert', '');
             backdrop.hidden = true;
+            // The focus was on a button that is hidden now. A question asked
+            // in Settings hands it back there; any other, to the terminal.
+            if (window.SettingsView?.isOpen) {
+                opener?.focus({ preventScroll: true });
+            } else {
+                this.focusActivePane();
+            }
             cancelBtn.removeEventListener('click', onCancel);
             acceptBtn.removeEventListener('click', onOk);
             backdrop.removeEventListener('click', onCancel);
@@ -3650,6 +3720,9 @@ const SessionManager = {
         if (!session.connected) {
             return window.i18n ? i18n.t('session.disconnectedShort') : 'Đã ngắt';
         }
+        if (this.isUnanswered(session)) {
+            return window.i18n ? i18n.t('session.notAnswering') : 'Not answering';
+        }
         const user = session.username || '';
         const fine = !(window.TerminalManager
             && typeof TerminalManager.isTouchShell === 'function'
@@ -3688,7 +3761,6 @@ const SessionManager = {
 
     renderTabLabelContent(labelEl, sessionId) {
         const session = this.sessions[sessionId];
-        labelEl.innerHTML = '';
         if (!session) return;
         // <strong> + <small>, exactly the mockup's two-line chip body. The
         // display name wins over host when the user has set one; otherwise the
@@ -3698,12 +3770,15 @@ const SessionManager = {
         nameEl.className = session.displayName
             ? 'tab-display-name' : 'tab-host-name';
         nameEl.textContent = session.displayName || session.host;
-        labelEl.appendChild(nameEl);
 
         const smallEl = document.createElement('small');
         smallEl.className = 'tab-user-name';
         smallEl.textContent = this.chipSecondaryText(session);
-        labelEl.appendChild(smallEl);
+
+        // A latency reply every 15 s usually brings the figure already shown.
+        if (labelEl.innerHTML !== nameEl.outerHTML + smallEl.outerHTML) {
+            labelEl.replaceChildren(nameEl, smallEl);
+        }
     },
 
     /*
@@ -3781,12 +3856,25 @@ const SessionManager = {
     applySessionLatency(sessionId, latencyMs) {
         const session = this.sessions[sessionId];
         if (!session) return;
-        session.latencyMs = session.connected && typeof latencyMs === 'number'
-            ? latencyMs : null;
+        const answered = typeof latencyMs === 'number';
+        session.latencyMs = session.connected && answered ? latencyMs : null;
+        session.missedProbes = session.connected && !answered
+            ? (session.missedProbes || 0) + 1 : 0;
+        document.getElementById(`tab-${sessionId}`)?.querySelector('.status-dot')
+            ?.classList.toggle('unanswered', this.isUnanswered(session));
+        if (answered) {
+            TerminalManager.retryViewNow(sessionId);
+        }
         this.updateSessionLabel(sessionId);
         document.dispatchEvent(new CustomEvent('sshdeck:session-latency-changed', {
             detail: { sessionId, latencyMs: session.latencyMs },
         }));
+    },
+
+    // Two probes in a row without an answer: the host is silent, so what is
+    // typed waits for it. The connection itself is left alone.
+    isUnanswered(session) {
+        return session.connected && session.missedProbes >= 2;
     },
 
     updateSessionLabel(sessionId) {
@@ -3799,9 +3887,33 @@ const SessionManager = {
             return;
         }
         const label = tab.querySelector('.tab-label');
-        if (label) {
+        // An open rename box belongs to the person typing in it: repainting
+        // the label would remove it mid-word. finishRename repaints after.
+        if (label && !label.querySelector('.tab-rename-input')) {
             this.renderTabLabelContent(label, sessionId);
         }
+    },
+
+    /*
+     * A session has a new name, given here or on another device: the record and
+     * every surface that shows it.
+     */
+    applySessionName(sessionId, displayName) {
+        const session = this.sessions[sessionId];
+        if (!session) return;
+        session.displayName = displayName || null;
+        this.updateSessionLabel(sessionId);
+        const paneName = document.querySelector(
+            `.terminal-pane[data-pane-index="${this.paneAssignments.indexOf(sessionId)}"] .pane-name`);
+        if (paneName) {
+            paneName.textContent = this.getDisplayLabel(sessionId, session.username, session.host);
+        }
+        if (this.activeSessionId === sessionId) {
+            this.updateSessionMeta(sessionId);
+        }
+        document.dispatchEvent(new CustomEvent('sshdeck:session-renamed', {
+            detail: { sessionId },
+        }));
     },
 
     startRenameSession(sessionId, labelElement) {
@@ -3832,24 +3944,21 @@ const SessionManager = {
             const newName = input.value.trim();
             input.remove();
 
-            if (save && newName && newName !== `${session.username}@${session.host}`) {
-                session.displayName = newName;
-                this.saveSessionDisplayName(sessionId, newName);
-            } else if (save && !newName) {
-                session.displayName = null;
-                this.saveSessionDisplayName(sessionId, null);
+            if (save && newName !== `${session.username}@${session.host}`) {
+                this.saveSessionDisplayName(sessionId, newName || null);
             }
-            this.renderTabLabelContent(labelElement, sessionId);
-            this.updateSessionMeta(sessionId);
+            this.updateSessionLabel(sessionId);
         };
 
         input.addEventListener('keydown', (e) => {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 finishRename(true);
+                this.focusActivePane();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
                 finishRename(false);
+                this.focusActivePane();
             }
         });
 
@@ -3888,51 +3997,16 @@ const SessionManager = {
     },
 
     saveSessionDisplayName(sessionId, displayName) {
-        const session = this.sessions[sessionId];
-        // Save to localStorage by session ID
-        try {
-            const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-            if (displayName) {
-                stored[sessionId] = displayName;
-            } else {
-                delete stored[sessionId];
-            }
-            /*
-             * NOT under `host:port:username`. That key was here so a name would
-             * survive a session id change, but every pane on the same server
-             * shares it: renaming one chip renamed every NEW connection to that
-             * server, which is the owner's report. The server already keeps
-             * display_name on the session row and a reattach keeps that row, so
-             * the endpoint key bought nothing. Old ones are swept as they are
-             * met, so a browser that has them stops answering with them.
-             */
-            if (session) {
-                delete stored[`${session.host}:${session.port}:${session.username}`];
-            }
-            localStorage.setItem('sessionDisplayNames', JSON.stringify(stored));
-        } catch (e) {
-            console.error('Failed to save session display name:', e);
-        }
-        // Save to server DB
-        if (window.socket) {
-            window.socket.emit('save_session_name', {
-                session_id: sessionId,
-                display_name: displayName
-            });
-        }
-    },
-
-    getStoredDisplayName(sessionId) {
-        try {
-            const stored = JSON.parse(localStorage.getItem('sessionDisplayNames') || '{}');
-            // By session id, and by nothing else. The `host:port:username`
-            // fallback that used to live here handed a new connection the name
-            // of whichever chip on that server was renamed last; see
-            // saveSessionDisplayName.
-            return stored[sessionId] || null;
-        } catch (e) {
-            return null;
-        }
+        const previous = this.sessions[sessionId]?.displayName || null;
+        this.applySessionName(sessionId, displayName);
+        window.socket?.emit('save_session_name', {
+            session_id: sessionId,
+            display_name: displayName,
+        }, (response) => {
+            if (response?.success === true) return;
+            this.applySessionName(sessionId, previous);
+            window.showNotification(i18n.t('session.renameFailed'), 'error');
+        });
     },
 
     updateSessionMeta(sessionId) {
@@ -4655,6 +4729,7 @@ const SessionManager = {
                 if (tab.getAttribute('role') === 'tab') {
                     tab.setAttribute('aria-selected', 'true');
                 }
+                this.revealActiveTab();
             }
         }
         this.notifyActiveSessionChanged(previousSessionId, sessionId);
@@ -4711,6 +4786,13 @@ const SessionManager = {
          * function, and the fit is requested by setActivePane after it returns.
          */
         if (TerminalManager.notepadOwnsKeyboard()) {
+            return;
+        }
+        // Nor from an open dialog or a name being typed: the rest of it -- the
+        // rest of a password -- would go to the shell.
+        const confirm = document.getElementById('sessionConfirm');
+        if (document.querySelector('.modal.show') || (confirm && !confirm.hidden)
+                || document.activeElement?.matches('.tab-rename-input')) {
             return;
         }
         /*
@@ -4906,6 +4988,13 @@ const SessionManager = {
         if (!session) {
             return;
         }
+        // requestCandidateReconnect has armed the intent already. A form opened
+        // without one of its own would submit whichever reconnect owns it.
+        const owner = this.activeReconnectIntent();
+        if (owner?.sessionId !== sessionId && !this.beginReconnectIntent(
+            sessionId, { ownsModal: true, retireOnSuccess: true })) {
+            return;
+        }
 
         const authType = session.authType || (session.keyId ? 'key' : 'password');
 
@@ -5000,37 +5089,8 @@ const SessionManager = {
          * connection -- the retirement rule applies only to sessions this
          * function was asked to restore.
          */
-        const hasTmuxIdentity = !!(session.useTmux || session.tmuxSessionName
-            || session.isPersistentCandidate);
-        const alreadyClaimed = !!(this.reconnectingSessions
-            && this.reconnectingSessions[sessionId]);
-        if (hasTmuxIdentity && !alreadyClaimed) {
-            const tmuxCheck = document.getElementById('useTmuxCheck');
-            if (tmuxCheck) {
-                tmuxCheck.checked = true;
-            }
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (!alreadyClaimed) {
-            /*
-             * D2a second half: a DISCONNECTED session with no tmux identity
-             * (the ordinary Retry surface) used to arm NO intent at all, which
-             * is what left its dead chip in place on success -- the reply found
-             * no intent and did nothing. It now arms the same request-keyed
-             * intent, so success retires its chip and adopts its transcript via
-             * the exact completePendingReconnect path. It carries no tmux name,
-             * so the submit gate adds none: the payload stays a plain
-             * ssh_connect that restores the logical session, unchanged.
-             *
-             * The one-owner guards all still hold: a session already mid-
-             * reconnect refuses a second arm, and ownsModal refuses while
-             * another request holds the credential form.
-             */
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (hasTmuxIdentity) {
+        if (session.useTmux || session.tmuxSessionName
+            || session.isPersistentCandidate) {
             const tmuxCheck = document.getElementById('useTmuxCheck');
             if (tmuxCheck) {
                 tmuxCheck.checked = true;
@@ -5519,7 +5579,7 @@ const SessionManager = {
     dispatchLifecycleAction(action) {
         if (this.lifecyclePendingTargetId) {
             if (action === 'close') {
-                this.clearPendingConnection(this.lifecyclePendingTargetId);
+                window.cancelConnect(this.lifecyclePendingTargetId);
             }
             return;
         }
@@ -5777,11 +5837,8 @@ const SessionManager = {
                 chosen.push(value === '__empty__' || value === '__new__' ? null : value);
             }
             this.applyPaneAssignments(targetLayout, chosen, targetVariant);
-            newPanes.forEach(i => {
-                if (window.openConnectionModalForPane) {
-                    setTimeout(() => window.openConnectionModalForPane(i), 100);
-                }
-            });
+            // One form at a time: each opens when the one before has connected.
+            setTimeout(() => newPanes.forEach(i => window.queuePaneConnection(i)), 100);
             closeHandler();
         };
         closeBtn.onclick = closeHandler;

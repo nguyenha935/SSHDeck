@@ -369,14 +369,16 @@ try {
     await clearEmits();
     await page.locator('#connectBtn').click();
 
-    await page.waitForFunction(prev => Object.keys(SessionManager.sessions)
-        .some(id => !prev.includes(id) && SessionManager.sessions[id]?.connected),
-    [sid1], { timeout: 40000 });
-    const sid2 = await page.evaluate(prev => Object.keys(SessionManager.sessions)
-        .find(id => !prev.includes(id)), [sid1]);
-    noteSession(sid2);
-    await page.waitForFunction(id => TerminalManager.terminalReady[id] === true,
-        sid2, { timeout: 30000 });
+    /*
+     * Restated: this used to wait for a NEW session id, which is what left the
+     * old connection running on the server and a second chip after a reload.
+     * The connection is replaced under the session's own id.
+     */
+    await page.locator('#connectionModal').waitFor({ state: 'hidden', timeout: 40000 });
+    check('§1 the session is reconnected under its own id, and is the only one',
+        await page.evaluate(() => Object.entries(SessionManager.sessions)
+            .map(([id, s]) => [id, s.connected])), [[sid1, true]]);
+    const sid2 = sid1;
 
     const rcEmits = await emits();
     const rcConnect = rcEmits.filter(e => e.ev === 'ssh_connect');

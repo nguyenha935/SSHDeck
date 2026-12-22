@@ -233,6 +233,9 @@ async function installNotifyRecorder(clipboardMode){
         ? {}
         : { writeText: () => Promise.resolve() };
     Object.defineProperty(navigator, 'clipboard', { configurable: true, get: () => impl });
+    // The copy command is tried when the API refuses or is missing: these cases
+    // are the browser refusing both.
+    document.execCommand = () => false;
   }, clipboardMode);
 }
 const notes = () => page.evaluate(()=>{ const n=window.__notes.slice(); window.__notes.length=0; return n; });

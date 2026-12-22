@@ -105,6 +105,7 @@ function serverEnv(w) {
         SESSION_COOKIE_SECURE: 'false', CORS_ORIGINS: w.base,
         // The gates log in and register many times from one address.
         RATELIMIT_LOGIN_LIMIT: '600 per minute',
+        RATELIMIT_LOGIN_NAME_LIMIT: '600 per minute',
         REGISTRATION_ENABLED: 'True', TAILSCALE_SSH_ENABLED: 'false',
     };
 }

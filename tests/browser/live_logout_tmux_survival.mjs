@@ -78,7 +78,7 @@ try {
 
     // QA #1: expire flask.session on Device A (keeping remember_token + sshdeck_browser_id)
     // and force socket reconnect so it self-heals via remember_token.
-    await devA.ctx.clearCookies({ name: 'session' });
+    await devA.ctx.clearCookies({ name: 'sshdeck_session' });
     await devA.page.evaluate(() => { window.socket.disconnect(); window.socket.connect(); });
     await devA.page.waitForFunction(() => window.socket && window.socket.connected,
         null, { timeout: 20000 });

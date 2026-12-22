@@ -3,7 +3,9 @@
  * Live gate: verifies streaming HTTP POST /api/upload (0-byte file and >2 MB
  * file matching SHA-256 on the real OpenSSH target container) AND WebSocket
  * inline editor `save_file` of a 1.6 MB file (>1 MB, <5 MB MAX_EDITOR_FILE_SIZE)
- * under the 10 MB Engine.IO buffer ceiling.
+ * under the 10 MB Engine.IO buffer ceiling. §5 does both the way a person does,
+ * through the page: what is on the host keeps its mode and its links, and is
+ * not replaced unasked.
  */
 import crypto from 'node:crypto';
 import { launch, login, check, summary, W, C, BASE, onTarget } from './harness_live.mjs';
@@ -84,13 +86,13 @@ try {
         const done = (okFlag) => (data) => {
             if (okFlag && data?.path !== path) return;
             window.socket.off('file_saved', onOk);
-            window.socket.off('error', onErr);
+            window.socket.off('save_error', onErr);
             resolve({ ok: okFlag, data });
         };
         const onOk = done(true);
         const onErr = done(false);
         window.socket.on('file_saved', onOk);
-        window.socket.on('error', onErr);
+        window.socket.on('save_error', onErr);
         window.socket.emit('save_file', { session_id: sessionId, path, content });
     }), [sid, `${remoteDir}/editor_1_6mb.txt`, editText]);
     const remoteEditSha = saveRes.ok
@@ -98,6 +100,57 @@ try {
         : '';
     ok('§4 inline editor save_file (1.6 MB) succeeds under 10 MB Engine.IO cap',
         [saveRes.ok, remoteEditSha === expectedEditSha], [true, true]);
+
+    // §5 Through the page
+    onTarget(W, `cd ${remoteDir} && printf 'one\\n' > run.sh && chmod 750 run.sh && ln run.sh twin.sh`
+        + ` && printf 'KEY=1\\n' > real.env && chmod 600 real.env && ln -s real.env link.env`
+        + ` && printf 'the only copy' > report.txt && chmod 640 report.txt`);
+    const modes = () => onTarget(W, `cd ${remoteDir} && stat -c '%n %a %h' run.sh real.env report.txt`
+        + ` && readlink link.env`).trim().split('\n');
+    const modesBefore = modes();
+    const edit = async (name, text, meanwhile = null) => {
+        await page.evaluate(([s, p]) => window.FilePreview.open(s, p, p.split('/').pop()),
+            [sid, `${remoteDir}/${name}`]);
+        await page.click('#previewEditBtn:not(.hidden)');
+        await page.waitForSelector('#fileEditor:not(.hidden)');
+        await page.focus('#editorContent');
+        await page.keyboard.press('Control+End');
+        await page.keyboard.type(text);
+        if (meanwhile) onTarget(W, meanwhile);
+        await page.click('#editorSaveBtn');
+    };
+    const editorClosed = () => page.waitForSelector('#fileEditor.hidden', { state: 'attached' });
+    await edit('run.sh', 'two');
+    await editorClosed();
+    await edit('link.env', 'KEY=2');
+    await editorClosed();
+    ok('§5 an edited file keeps its mode, its hard link and the link to it',
+        [modes(), onTarget(W, `cd ${remoteDir} && cat twin.sh real.env`)],
+        [modesBefore, 'one\ntwoKEY=1\nKEY=2']);
+    await edit('real.env', 'mine', `echo theirs >> ${remoteDir}/real.env`);
+    await page.click('.fm-conflict-dialog [data-answer="skip"]');
+    ok('§5 a change made on the host meanwhile is not overwritten unasked',
+        onTarget(W, `cat ${remoteDir}/real.env`), 'KEY=1\nKEY=2theirs\n');
+    await page.click('#editorSaveBtn');
+    await page.click('.fm-conflict-dialog [data-answer="replace"]');
+    await editorClosed();
+    ok('§5 ...and is when the answer is to overwrite',
+        onTarget(W, `cat ${remoteDir}/real.env`), 'KEY=1\nKEY=2mine');
+    await page.click('#closeFilePreviewModal');
+
+    const upload = () => page.evaluate(([s, dir]) => {
+        ensureFileManager().uploadFilesTo([new File(['new local'], 'report.txt')], dir, s, 'inline');
+    }, [sid, remoteDir]);
+    await upload();
+    await page.click('.fm-conflict-dialog [data-answer="skip"]');
+    const kept = onTarget(W, `cat ${remoteDir}/report.txt`);
+    await upload();
+    await page.click('.fm-conflict-dialog [data-answer="replace"]');
+    await page.waitForFunction(() => !window.sftpFileManager._uploadQueues.size);
+    ok('§5 an upload asks before it replaces a file, and keeps its mode',
+        [kept, onTarget(W, `cat ${remoteDir}/report.txt`), modes(),
+            onTarget(W, `ls -A ${remoteDir} | grep -c sshdeck-tmp || true`).trim()],
+        ['the only copy', 'new local', modesBefore, '0']);
 } catch (e) {
     console.log(`PROBE ERROR: ${String(e).slice(0, 400)}`);
     state.fail++;

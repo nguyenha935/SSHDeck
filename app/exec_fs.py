@@ -55,6 +55,14 @@ class TransferMemberLimitExceeded(ExecFSError):
     """A recursive transfer exceeded its entry-count limit (preflight walker)."""
 
 
+class RemoteSilent(ExecFSError):
+    """No byte moved for _RELAY_SILENCE_S: one of the two hosts stopped answering."""
+
+
+class DestinationExists(ExecFSError):
+    """The destination name is taken and the caller did not ask to replace it."""
+
+
 class UnsupportedRemote(ExecFSError):
     """Remote host lacks a required capability (python3, tar, cat)."""
 
@@ -64,6 +72,9 @@ class UnsupportedRemote(ExecFSError):
 _EXEC_TIMEOUT_S = 300.0
 _PROBE_TIMEOUT_S = 8.0
 _LIST_TIMEOUT_S = 30.0
+# Longer than the Files pane's 20 s (sftp_handler.SFTP_IO_TIMEOUT_S): tar may
+# be waiting for a sleeping disk, or the destination for a slow one to flush.
+_RELAY_SILENCE_S = 60.0
 _MAX_LIST_BYTES = 8 * 1024 * 1024
 _MAX_PROBE_BYTES = 64 * 1024
 _MAX_WALK_DEPTH = 50
@@ -114,7 +125,7 @@ _REMOTE_STAT_PY = _ARGV_HEAD + r'''
 import os, json, stat
 path = _args[0]
 try:
-    st = os.lstat(path)
+    st = os.stat(path) if _args[1:] == ['follow'] else os.lstat(path)
 except FileNotFoundError:
     sys.stdout.write(json.dumps({'exists': False})); sys.exit(0)
 except PermissionError:
@@ -138,13 +149,14 @@ sys.stdout.write(os.path.expanduser('~'))
 '''
 
 # Destination receiver: file bytes arrive on stdin, target path in argv.
-# Prints exactly "SIZE HEXDIGEST" on success.
+# Prints exactly "SIZE HEXDIGEST" on success. The file is its owner's alone
+# while it streams; _REMOTE_PUBLISH_PY gives it its real mode.
 _REMOTE_RECV_PY = _ARGV_HEAD + r'''
-import hashlib
+import hashlib, os
 path = _args[0]
 h = hashlib.sha256()
 n = 0
-with open(path, 'wb') as f:
+with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as f:
     while True:
         chunk = sys.stdin.buffer.read(65536)
         if not chunk:
@@ -156,12 +168,38 @@ sys.stdout.write('%d %s\n' % (n, h.hexdigest()))
 '''
 
 # Atomic publish: os.replace is atomic on POSIX (one rename syscall).
+# A file takes the mode of the source (argv 3); one that replaces another takes
+# that one's mode and owner instead, and goes to where a link points. Where a
+# rename would lose the owner or a second hard link, it is copied in place.
 _REMOTE_PUBLISH_PY = _ARGV_HEAD + r'''
-import os
+import os, shutil, stat
 src, dst = _args[0], _args[1]
 if not os.path.lexists(src):
     sys.stderr.write('ENOENT\n'); sys.exit(2)
-os.replace(src, dst)
+if len(_args) > 2:
+    dst = os.path.realpath(dst)
+    try:
+        old = os.stat(dst)
+    except FileNotFoundError:
+        old = None
+    try:
+        if old is None:
+            os.chmod(src, int(_args[2], 8))
+        else:
+            if old.st_nlink > 1:
+                raise OSError('hard link')
+            new = os.stat(src)
+            if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+                os.chown(src, old.st_uid, old.st_gid)
+            os.chmod(src, stat.S_IMODE(old.st_mode))
+        os.replace(src, dst)
+    except OSError:
+        if old is None or not stat.S_ISREG(old.st_mode):
+            raise
+        shutil.copyfile(src, dst)
+        os.unlink(src)
+else:
+    os.replace(src, dst)
 '''
 
 _REMOTE_UNLINK_PY = _ARGV_HEAD + r'''
@@ -233,7 +271,8 @@ sys.exit(p.wait())
 
 # Bounded preflight walker: sums regular-file sizes and counts entries without
 # following symlinks. Enforces the member ceiling and the byte ceiling BEFORE
-# any tar stream starts. Prints "TOTAL COUNT".
+# any tar stream starts. Prints "TOTAL COUNT SKIPPED"; what is skipped is what
+# _REMOTE_TAR_SOURCE_PY leaves out.
 _REMOTE_WALK_PY = _ARGV_HEAD + r'''
 import os, stat
 root = _args[0]
@@ -242,8 +281,9 @@ max_bytes = int(_args[2])
 max_depth = int(_args[3])
 total = 0
 count = 0
+skipped = 0
 def walk(path, depth):
-    global total, count
+    global total, count, skipped
     if depth > max_depth:
         sys.stderr.write('EDEPTH\n'); sys.exit(6)
     with os.scandir(path) as it:
@@ -256,10 +296,10 @@ def walk(path, depth):
             except OSError:
                 continue
             m = st.st_mode
-            if stat.S_ISLNK(m):
-                continue
             if stat.S_ISDIR(m):
                 walk(entry.path, depth + 1)
+            elif not stat.S_ISREG(m):
+                skipped += 1
             else:
                 total += st.st_size
                 if total > max_bytes:
@@ -270,7 +310,7 @@ except FileNotFoundError:
     sys.stderr.write('ENOENT\n'); sys.exit(2)
 except PermissionError:
     sys.stderr.write('EACCES\n'); sys.exit(3)
-sys.stdout.write('%d %d\n' % (total, count))
+sys.stdout.write('%d %d %d\n' % (total, count, skipped))
 '''
 
 
@@ -292,6 +332,7 @@ def get_ssh_client(identifier):
                 client = session.get('client')
                 if client is None:
                     return None, 'No SSH client for session'
+                session['last_interaction'] = time.time()
                 return client, None
 
         from . import connection_pool
@@ -603,10 +644,11 @@ def get_home_directory(identifier):
     return home, None
 
 
-def _stat_remote(client, path):
-    """lstat one path on the remote. Returns the decoded stat dict."""
+def _stat_remote(client, path, follow=False):
+    """lstat one path on the remote -- with ``follow``, what a link leads to.
+    Returns the decoded stat dict."""
     status, stdout, stderr = _run_python(
-        client, _REMOTE_STAT_PY, (path,),
+        client, _REMOTE_STAT_PY, (path, 'follow') if follow else (path,),
         timeout=_PROBE_TIMEOUT_S,
         max_stdout=4096,
     )
@@ -625,8 +667,12 @@ def _stat_remote(client, path):
 
 
 def _temp_sibling(dest_path):
-    """A unique temporary path beside ``dest_path`` (same directory)."""
-    return f'{dest_path}.sshdeck-transfer-{secrets.token_hex(12)}.tmp'
+    """A unique temporary path beside ``dest_path`` (same directory).
+
+    Without the original name in it: a long one passed the 255 bytes a
+    filesystem allows."""
+    return posixpath.join(posixpath.dirname(dest_path),
+                          f'.sshdeck-transfer-{secrets.token_hex(12)}.tmp')
 
 
 def _remote_unlink(client, path):
@@ -638,10 +684,15 @@ def _remote_unlink(client, path):
         log_debug('remote temp cleanup failed', path=path, error=str(exc))
 
 
-def _remote_publish(client, temp_path, final_path):
+def _remote_publish(client, temp_path, final_path, file_mode=None):
+    """Put the finished copy in its place; ``file_mode`` is a file's, for a new
+    name. A folder has none: its tar carried the modes."""
+    argv = (temp_path, final_path)
+    if file_mode is not None:
+        argv += (f'{file_mode & 0o777:o}',)
     status, _stdout, stderr = _run_python(
-        client, _REMOTE_PUBLISH_PY, (temp_path, final_path),
-        timeout=_PROBE_TIMEOUT_S, max_stdout=1024,
+        client, _REMOTE_PUBLISH_PY, argv,
+        timeout=_EXEC_TIMEOUT_S, max_stdout=1024,
     )
     if status != 0:
         raise ExecFSError(
@@ -661,7 +712,8 @@ def _remote_mkdir(client, path):
 
 
 def _walk_directory_total(client, source_path, max_members, max_bytes):
-    """Preflight a tree: total regular-file bytes and entry count.
+    """Preflight a tree: total regular-file bytes, entry count, and how many
+    entries the copy will leave out (links and special files).
 
     Refuses oversized / over-member trees BEFORE any byte is streamed, and gives
     directory progress a real denominator. Symlinks are counted but never
@@ -687,16 +739,15 @@ def _walk_directory_total(client, source_path, max_members, max_bytes):
             raise ExecFSError('Permission denied')
         raise ExecFSError(_decode_error(stderr, status, 'directory sizing failed'))
     parts = stdout.decode('ascii', 'replace').split()
-    if len(parts) != 2:
+    if len(parts) != 3:
         raise ExecFSError('directory sizing returned invalid summary')
     try:
-        total = int(parts[0])
-        count = int(parts[1])
+        total, count, skipped = map(int, parts)
     except ValueError as exc:
         raise ExecFSError('directory sizing returned invalid numbers') from exc
     if total < 0 or count < 0:
         raise ExecFSError('directory sizing returned invalid numbers')
-    return total, count
+    return total, count, skipped
 
 
 # ── streaming transfer ───────────────────────────────────────────────────────
@@ -709,11 +760,19 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
     fully written into the destination channel. Cancellation is checked before
     each read AND after each write, so a stop lands within one chunk in both
     directions. The byte ceiling is enforced before the write, so an oversized
-    source never lands bytes past the limit.
+    source never lands bytes past the limit. A stream on which nothing moves
+    for _RELAY_SILENCE_S ends in RemoteSilent.
     """
     transferred = 0
+    last_moved = time.monotonic()
+
+    def check_silence():
+        if time.monotonic() - last_moved > _RELAY_SILENCE_S:
+            raise RemoteSilent('The server stopped answering (nothing moved '
+                               f'for {_RELAY_SILENCE_S:.0f} s)')
+
     # Short channel timeouts keep cancel checks responsive even on an idle or
-    # slow stream; the overall deadline belongs to the caller.
+    # slow stream.
     try:
         src_channel.settimeout(1.0)
         dst_channel.settimeout(1.0)
@@ -726,12 +785,14 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
         try:
             chunk = src_channel.recv(chunk_size)
         except socket.timeout:
+            check_silence()
             continue
         except EOFError:
             return transferred
 
         if not chunk:
             return transferred
+        last_moved = time.monotonic()
 
         next_size = transferred + len(chunk)
         if next_size > max_bytes:
@@ -747,10 +808,12 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
             except socket.timeout:
                 if _is_cancelled(cancel_event):
                     raise TransferCancelled()
+                check_silence()
                 continue
             if not isinstance(sent, int) or sent <= 0:
                 raise ExecFSError('destination write failed')
             view = view[sent:]
+            last_moved = time.monotonic()
 
         if hasher is not None:
             hasher.update(chunk)
@@ -886,14 +949,15 @@ def _open_dest_recv(client, temp_path):
 
 def transfer_file(source_client, source_path, dest_client, dest_path, *,
                   cancel_event=None, max_bytes=None, chunk_size=None,
-                  progress=None):
+                  progress=None, overwrite=True):
     """Stream one file source→dest. Returns bytes transferred.
 
     Bytes land on a unique ``.sshdeck-transfer-<token>.tmp`` sibling of the
     destination and are published by a single atomic os.replace only after the
     stream completed, the relay sha256 matches the destination sha256, and the
     sizes agree. On any failure or cancel the temporary file is removed and the
-    real destination is untouched.
+    real destination is untouched. Without ``overwrite`` a name that is taken
+    raises DestinationExists.
     """
     max_bytes = config.MAX_ZIP_DOWNLOAD_SIZE if max_bytes is None else max_bytes
     chunk_size = config.CHUNK_SIZE if chunk_size is None else chunk_size
@@ -901,11 +965,18 @@ def transfer_file(source_client, source_path, dest_client, dest_path, *,
     if _is_cancelled(cancel_event):
         raise TransferCancelled()
 
-    src_info = _stat_remote(source_client, source_path)
+    # `cat` reads what a link leads to, so that is what is measured.
+    src_info = _stat_remote(source_client, source_path, follow=True)
     if not src_info.get('exists'):
         raise ExecFSError(f'Source file not found: {source_path}')
     if src_info.get('is_dir'):
         raise ExecFSError('Source path is a directory')
+
+    dest_info = _stat_remote(dest_client, dest_path, follow=True)
+    if dest_info.get('is_dir'):
+        raise ExecFSError('Destination path is a directory')
+    if dest_info.get('exists') and not overwrite:
+        raise DestinationExists()
 
     file_size = int(src_info.get('size') or 0)
     # Refuse before opening any stream when the ceiling is already exceeded.
@@ -961,7 +1032,8 @@ def transfer_file(source_client, source_path, dest_client, dest_path, *,
         if _is_cancelled(cancel_event):
             raise TransferCancelled()
 
-        _remote_publish(dest_client, temporary_path, dest_path)
+        _remote_publish(dest_client, temporary_path, dest_path,
+                        file_mode=int(src_info.get('mode') or 0o600))
         published = True
         return transferred
     except Exception:
@@ -1026,7 +1098,7 @@ def transfer_directory(source_client, source_path, dest_client, dest_path, *,
     if directory_total is None or directory_count is None:
         # Preflight first: refuse an oversized tree before copying bytes, and
         # give progress a whole-transfer denominator.
-        directory_total, directory_count = _walk_directory_total(
+        directory_total, directory_count, _skipped = _walk_directory_total(
             source_client, source_path, max_members, max_bytes)
 
     temporary_path = _temp_sibling(dest_path)
@@ -1108,11 +1180,37 @@ def transfer_directory(source_client, source_path, dest_client, dest_path, *,
         _close_channel(dst_ch)
 
 
+# What a failed copy may say, by a phrase in the raw error. Anything else --
+# a remote traceback, say -- stays in the server log.
+_PUBLIC_REASONS = (
+    ('destination already exists',
+     'the folder already exists on the destination, and a folder is never replaced'),
+    ('source path is a directory', 'this is a link to a folder; copy the folder itself'),
+    ('destination path is a directory', 'a folder with this name is on the destination'),
+    ('maximum directory depth', 'the folder is more than 50 levels deep'),
+    ('no space left', 'no space left on the destination'),
+    ('disk quota', 'the disk quota on the destination is used up'),
+    ('read-only file system', 'the destination is read-only'),
+    ('permission denied', 'permission denied'),
+    ('mismatch', 'the copy did not match the source, so it was discarded'),
+    ('timed out', 'the server did not answer in time'),
+    ('transport is not active', 'the SSH connection is closed'),
+)
+
+
+def _public_reason(message):
+    if message.startswith(('Source file not found', 'Source directory not found')):
+        return message
+    lower = message.lower()
+    return next((reason for phrase, reason in _PUBLIC_REASONS if phrase in lower),
+                'the reason is in the server log')
+
+
 def transfer_server_to_server(source_session_id, source_path, dest_session_id,
                               dest_path, transfer_id, socketio_instance=None,
                               is_dir=False, user_room=None, cancel_event=None,
                               max_bytes=None, max_members=None,
-                              chunk_size=None):
+                              chunk_size=None, overwrite=True):
     """Server-to-server copy over SSH exec channels (never SFTP).
 
     Signature and event contract match the historical SFTP implementation so
@@ -1129,7 +1227,7 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
         config.MAX_TRANSFER_MEMBERS if max_members is None else max_members)
     chunk_size = config.CHUNK_SIZE if chunk_size is None else chunk_size
 
-    from .sftp_handler import sanitize_path
+    from .sftp_handler import _already_exists, sanitize_path
     source_path = sanitize_path(source_path)
     dest_path = sanitize_path(dest_path)
     if source_path is None or dest_path is None:
@@ -1146,13 +1244,17 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
               is_dir=bool(is_dir))
 
     try:
-        def emit_progress(filename, transferred, total, status='transferring'):
+        def emit_progress(filename, transferred, total, status='transferring',
+                          **extra):
             """Emit progress to the owning room.
 
             The total is clamped up to the transferred count so a stale or
             under-reported total can never produce a percent above 100 or a
             negative one.
             """
+            # A copy that is moving is use of both its sessions.
+            get_ssh_client(source_session_id)
+            get_ssh_client(dest_session_id)
             if socketio_instance and user_room:
                 safe_total = max(int(total), int(transferred), 0)
                 percent = (
@@ -1166,6 +1268,7 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
                     'total': safe_total,
                     'percent': percent,
                     'status': status,
+                    **extra,
                 }, room=user_room)
 
         if socketio_instance and user_room:
@@ -1182,7 +1285,7 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
             # Preflight BEFORE any byte streams, exactly like the historical
             # SFTP walker: refuse an oversized/over-member tree up front and
             # give progress a whole-transfer denominator from chunk one.
-            directory_total, directory_count = _walk_directory_total(
+            directory_total, directory_count, skipped = _walk_directory_total(
                 source_client, source_path, max_members, max_bytes)
 
             def report(n):
@@ -1210,9 +1313,9 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
             # byte count is the tar archive size, not the content size, so the
             # terminal event reports the walked content total.
             emit_progress(filename, directory_total, directory_total,
-                          'completed')
+                          'completed', skipped=skipped)
         else:
-            src_info = _stat_remote(source_client, source_path)
+            src_info = _stat_remote(source_client, source_path, follow=True)
             if not src_info.get('exists'):
                 return False, f'Source file not found: {source_path}'
             total = int(src_info.get('size') or 0)
@@ -1228,6 +1331,7 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
                 max_bytes=max_bytes,
                 chunk_size=chunk_size,
                 progress=report,
+                overwrite=overwrite,
             )
             emit_progress(filename, transferred,
                           total if total > 0 else max(transferred, 1),
@@ -1257,6 +1361,14 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
         log_warning('S2S transfer exceeded member limit', transfer_id=transfer_id)
         return False, 'Transfer exceeds configured member limit'
 
+    except RemoteSilent as exc:
+        log_warning('S2S transfer stopped: a host went silent',
+                    transfer_id=transfer_id, error=str(exc))
+        return False, str(exc)
+
+    except DestinationExists:
+        return False, _already_exists(dest_path)
+
     except UnsupportedRemote as exc:
         # Clear, honest unsupported: name the missing capability, never fake it.
         log_warning('S2S transfer unsupported on remote',
@@ -1265,13 +1377,8 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
 
     except ExecFSError as exc:
         message = str(exc)
-        if message.startswith('Source file not found') \
-                or message.startswith('Source directory not found'):
-            log_error('S2S transfer failed', error=message,
-                      transfer_id=transfer_id)
-            return False, message
         log_error('S2S transfer failed', error=message, transfer_id=transfer_id)
-        return False, 'Transfer failed'
+        return False, _public_reason(message)
 
     except Exception as exc:
         # No s2s_transfer_error emission here: the socket layer decides whether

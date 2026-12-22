@@ -489,8 +489,9 @@ const listingEmits = page => page.evaluate(() => window.__emits
     check('§7 listings are requested through the one helper that records intent',
         src.includes('requestPaneListing(pane, sessionId, path)'), true);
     // onSourceChange must clear it, or §5 is only accidentally green.
+    // RESTATED: it clears the whole pane now, not that one field.
     check('§7 onSourceChange voids the previous intent',
-        /state\.pendingPath = null;/.test(src), true);
+        /async onSourceChange[\s\S]*?Object\.assign\(state, this\.createEmptyPaneState\(\)/.test(src), true);
 }
 
 await browser.close();

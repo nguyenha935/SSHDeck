@@ -741,6 +741,33 @@ await withPage('§6', { width: 1440, height: 900 }, false, async (page) => {
     check('§6 one toast for the batch', after, ['Deleted 1 · 1 failed: Permission denied']);
     check('§6 what failed stays selected', await selectedNames(page), ['static']);
 
+    // A large folder: the answer takes longer than half a minute, and is still
+    // the answer. A lost connection is the one case with none.
+    await page.clock.install();
+    const slowly = async () => {
+        await clear(page);
+        const before = (await toasts(page)).length;
+        await page.click('.fb-toolbar [data-act="delete"]');
+        await page.click('[data-dialog="delete"]');
+        await page.clock.runFor(60000);
+        const [sent] = await emitted(page, 'delete_items');
+        return [sent.request_id, async () => (await toasts(page)).slice(before)];
+    };
+    const [slowId, slowSaid] = await slowly();
+    check('§6 after a minute it says it is still deleting, not that it failed', await slowSaid(),
+        ['Deleting. A large folder takes a while; the result follows here.']);
+    await fire(page, 'fm_result', { request_id: slowId, results: [{ path: `${HERE}/static`, ok: true }] });
+    check('§6 ...and the late answer is reported', (await slowSaid()).slice(1), ['Deleted 1']);
+    await reply(page, LISTING, HERE);
+    await clickRow(page, 'static');
+    const [, cutSaid] = await slowly();
+    await fire(page, 'disconnect', 'transport close');
+    await page.clock.runFor(100);
+    check('§6 the connection lost meanwhile: the result is not known', (await cutSaid()).at(-1),
+        'Deleted 0 · 1 failed: The connection was lost, so the result is not known');
+    await page.clock.resume();
+    await reply(page, LISTING, HERE);
+
     await clickRow(page, 'deploy.sh');
     await page.focus('#fbList');
     await page.keyboard.press('Delete');
@@ -818,6 +845,13 @@ await withPage('§8', { width: 1440, height: 900 }, false, async (page) => {
     await page.keyboard.press('Enter');
     check('§8 a typed path is listed', (await emitted(page, 'list_directory')).map(p => p.remote_path), ['/etc']);
     check('§8 ...and the crumbs come back', await visible(page, '#fbCrumbs'), true);
+    await reply(page, LISTING, '/etc');
+    await clear(page);
+    await page.click('.fb-crumb-edit');
+    await page.fill('#fbPath', 'proj/');
+    await page.keyboard.press('Enter');
+    check('§8 a relative one is read from the folder on screen',
+        (await emitted(page, 'list_directory')).map(p => p.remote_path), ['/etc/proj']);
 });
 
 // ── §9 symlinks ─────────────────────────────────────────────────────────────
@@ -1088,6 +1122,16 @@ await withPage('§13', { width: 1440, height: 900 }, false, async (page) => {
     check('§13 it lands at that host\'s home', await names(page), ['..', 'src', 'notes.md']);
     check('§13 nothing carried over: no selection, no history', [await selectedNames(page),
         await page.evaluate(() => document.querySelector('#filesBrowser [data-act="back"]').disabled)], [[], true]);
+
+    // A question about one host's file must not be answered for another's.
+    await clickRow(page, 'notes.md');
+    await page.click('.fb-toolbar [data-act="delete"]');
+    check('§13 the delete question is open', await page.locator('.fb-dialog').count(), 1);
+    await clear(page);
+    await page.click(`#tab-${S1}`);
+    await page.waitForTimeout(200);
+    check('§13 changing host withdraws the question, and nothing is deleted',
+        [await page.locator('.fb-dialog').count(), await emitted(page, 'delete_items')], [0, []]);
 });
 
 // ── §14 the header's Files button ───────────────────────────────────────────
@@ -1147,6 +1191,44 @@ await withPage('§16', { width: 844, height: 390 }, true, async (page) => {
     await page.tap('[data-act="crumbs-more"]');
     check('§16 a long menu stays inside the screen and scrolls', await menu(),
         { items: 17, scrolls: true, inside: true });
+});
+
+// ── §17 a name may hold any character ───────────────────────────────────────
+/*
+ * Names and link targets come from the remote host and go into attributes. A
+ * quote used to end the attribute there, so the rest of the name became
+ * attributes of the element (2026-12-22).
+ */
+await withPage('§17', { width: 1440, height: 900 }, false, async (page) => {
+    const odd = `a "b" data-odd="1" x='2' <i>&amp;`;
+    await openFiles(page, [DIR(`dir ${odd}`), FILE(`file ${odd}`),
+        FILE('link', 5, { is_symlink: true, link_target: `/to/${odd}` })]);
+    await expand(page);
+    const drawn = () => page.evaluate(() => ({
+        rows: [...document.querySelectorAll('#fbList .fb-row')].sort((a, b) => a.dataset.i - b.dataset.i)
+            .filter(row => !row.classList.contains('fb-parent'))
+            .map(row => [row.querySelector('.fb-name').textContent,
+                row.querySelector('.fb-check').getAttribute('aria-label')]),
+        link: document.querySelector('#fbList .fb-symlink').title,
+        added: document.querySelectorAll('[data-odd], #sftpPanel i').length,
+    }));
+    check('§17 rows, their labels and a link\'s target say the whole name, and add nothing', await drawn(), {
+        rows: [`dir ${odd}`, `file ${odd}`, 'link'].map(name => [name, `Select ${name}`]),
+        link: `Links to /to/${odd}`, added: 0 });
+    await clickRow(page, `file ${odd}`.replaceAll('"', '\\"'));
+    await page.keyboard.press('F2');
+    check('§17 the rename field holds the whole name', await page.inputValue('.fb-edit'), `file ${odd}`);
+    await page.keyboard.press('Escape');
+    await seed(page, [FILE('x')], `/srv/${odd}`);
+    check('§17 the path\'s last step leads to the whole path', await page.evaluate(() =>
+        [...document.querySelectorAll('#fbCrumbs [data-act="crumb"]')].pop().dataset.path), `/srv/${odd}`);
+    // The Command library puts the command in its row's title the same way.
+    await page.evaluate((command) => CommandLibrary.setCommands([{ id: 'odd', name: 'odd', command,
+        parameters: '', description: '', category: 'custom', os: ['linux'], isSystem: false }]), odd);
+    check('§17 a saved command\'s tip is the whole command', await page.evaluate(() =>
+        document.querySelector('.cmd-insert[data-cmd-id="odd"]').title), odd);
+    check('§17 ...and neither adds anything', await page.evaluate(() =>
+        document.querySelectorAll('[data-odd]').length), 0);
 });
 
 // ── §Z ──────────────────────────────────────────────────────────────────────

@@ -327,3 +327,64 @@ def test_frame_carries_stored_mode_independent_of_effective_mode(app):
     assert f['mode'] == 'per_server' and f['stored_mode'] == 'per_server'
 
     c.disconnect()
+
+
+def _old_notes(app, username, notes, rows):
+    """An account as the previous version left it: notes keyed by what the chip
+    showed, and the saved sessions they were written for."""
+    from app.models import SSHSession, User, db
+    from app.user_settings import save_user_settings
+
+    with app.app_context():
+        user = User.query.filter_by(username=username).first()
+        for index, (name, account, host, port) in enumerate(rows):
+            db.session.add(SSHSession(
+                session_id=f'{username}-{index}', user_id=user.id, host=host, port=port,
+                username=account, display_name=name, connected=True))
+        db.session.commit()
+        save_user_settings(user.id, {'server_notepads': {
+            key: {'notepad': text, 'revision': 3} for key, text in notes.items()}})
+        return user.id
+
+
+def _note(client, target):
+    client.emit('get_notepad', {'mode': 'per_server', 'target_id': target})
+    return _received(client, 'notepad_data')[-1]['notepad']
+
+
+def test_notes_kept_under_a_name_or_a_host_follow_to_the_endpoint(app):
+    """A per-server note was stored under the chip's name, so a rename left it
+    behind. Every one of them is found again under user@host:port."""
+    client = _login(app, 'movednotes')
+    _old_notes(app, 'movednotes',
+               {'prod': 'renamed to prod', 'db.example': 'from before the rename',
+                'plain.example': 'never renamed'},
+               [('prod', 'root', 'db.example', 22),
+                (None, 'me', 'plain.example', 2222),
+                (None, 'root', 'silent.example', 22)])
+
+    assert _note(client, 'root@db.example:22') == (
+        'renamed to prod\n\nfrom before the rename')
+    assert _note(client, 'me@plain.example:2222') == 'never renamed'
+    assert _note(client, 'root@silent.example:22') == ''
+    client.disconnect()
+
+
+def test_an_adopted_note_is_its_own_and_the_old_entry_stays(app):
+    from app.user_settings import get_user_settings
+
+    client = _login(app, 'ownnotes')
+    user_id = _old_notes(app, 'ownnotes', {'h.example': 'old text'},
+                         [(None, 'root', 'h.example', 22)])
+    assert _note(client, 'root@h.example:22') == 'old text'
+    ack = client.emit('save_notepad', {
+        'text': '', 'base_revision': 1, 'mode': 'per_server',
+        'target_id': 'root@h.example:22'}, callback=True)
+    assert ack['applied'] is True
+    # Emptied on purpose: the old text does not come back.
+    assert _note(client, 'root@h.example:22') == ''
+    with app.app_context():
+        notes = get_user_settings(user_id)['server_notepads']
+    # Still there for an account on that host that has not been opened yet.
+    assert notes['h.example']['notepad'] == 'old text'
+    client.disconnect()

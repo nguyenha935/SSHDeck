@@ -408,7 +408,7 @@ check('register: match indicator id preserved',
  * single assertion would miss. v5: the admin create-user validation left with
  * the admin page.
  */
-const AUTH_JS_PIN = 5;
+const AUTH_JS_PIN = 6;
 for (const [label, src] of [['login', login], ['register', register]]) {
     check(`${label}: auth.js carries the current ?v=${AUTH_JS_PIN} pin`,
         src.includes(`filename='js/auth.js') }}?v=${AUTH_JS_PIN}"`), true);

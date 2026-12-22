@@ -43,7 +43,13 @@ class _StartupCommandChannel:
     def exec_command(self, command):
         self.command = command
 
-    def get_pty(self, term, width, height):
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
+    def get_pty(self, term, width, height, width_pixels=0, height_pixels=0):
         self.pty = (term, width, height)
 
     def recv(self, _size):
@@ -54,7 +60,10 @@ class _StartupCommandChannel:
         # answer it so that probe succeeds once instead of retrying.
         if self.command and 'show-environment' in self.command:
             return b'LC_CTYPE=C.UTF-8\n' if self._recv_calls == 1 else b''
-        return b'tmux 3.4\n' if self._recv_calls == 1 else b''
+        from app import ssh_manager
+        return (ssh_manager.TMUX_PROBE_SENTINEL.encode() + b'\n'
+                + ssh_manager.TMUX_PROBE_SHELL_SENTINEL.encode()
+                + b'\ntmux 3.4\n') if self._recv_calls == 1 else b''
 
     def exit_status_ready(self):
         return True
@@ -349,7 +358,7 @@ def test_create_ssh_connection_kills_new_tmux_when_startup_delivery_fails(monkey
     tmux_channel = by_command['tmux'][0]
     kill_channel = by_command['kill'][0]
     locale_channel = by_command['locale'][0]
-    assert locale_channel.command.startswith('tmux show-environment -t ')
+    assert 'tmux show-environment -t ' in locale_channel.command
     tmux_session_name = (
         f'{ssh_manager.config.TMUX_SESSION_PREFIX}_alice_target_example_22_deadbeef'
     )
@@ -363,9 +372,9 @@ def test_create_ssh_connection_kills_new_tmux_when_startup_delivery_fails(monkey
     # contract.
     assert tmux_channel.command == ssh_manager.build_tmux_command(
         tmux_session_name, (3, 4))
-    assert tmux_channel.command == (
+    assert tmux_channel.command.startswith(
         f'tmux -u new-session -d -e LANG=C.UTF-8 -e LC_CTYPE=C.UTF-8 '
-        f'-s {tmux_session_name}'
+        f'-s {tmux_session_name} '
     )
     assert kill_channel.command == f'tmux kill-session -t {tmux_session_name}'
     assert probe_channel.close_calls == 1

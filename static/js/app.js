@@ -44,18 +44,26 @@
         }
     });
 
-    window.escapeHtml = function(text) {
-        if (!text) return '';
-        const div = document.createElement('div');
-        div.textContent = text;
-        return div.innerHTML;
-    };
-
-    window.showNotification = function(message, type = 'info', duration) {
+    // `action` ({ label, run }) adds one button that closes the notice and runs
+    // inside its click or tap. Returns the notice.
+    window.showNotification = function(message, type = 'info', duration, action) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');
         notification.className = `notification notification-${type}`;
         notification.textContent = message;
+        if (action) {
+            const button = document.createElement('button');
+            button.type = 'button';
+            button.className = 'notification-action btn btn-primary btn-sm';
+            button.textContent = action.label;
+            // Focus stays in the terminal, or in a phone's composer.
+            button.addEventListener('mousedown', event => event.preventDefault());
+            button.addEventListener('click', () => {
+                notification.remove();
+                action.run();
+            });
+            notification.append(button);
+        }
         container.appendChild(notification);
 
         const timeout = duration || (type === 'success' || type === 'info' ? 2000 : 3000);
@@ -63,7 +71,37 @@
             notification.classList.add('fade-out');
             setTimeout(() => notification.remove(), 300);
         }, timeout);
+        return notification;
     };
+
+    /*
+     * A failed connection, said to the reader. A changed host key is worded
+     * here, in their language, from the details the server sent, and stays on
+     * screen long enough to compare two fingerprints.
+     */
+    window.showConnectError = function(prefix, data) {
+        if (data.code !== 'host_key_changed') {
+            showNotification(`${prefix}: ${data.error || ''}`.trim(), 'error');
+            return;
+        }
+        const say = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
+        const machine = (data.jump_host
+            ? say('connection.hostKeyJumpHost', 'the jump host {host}')
+            : say('connection.hostKeyServer', 'the server {host}'))
+            .replace('{host}', `${data.host}:${data.port}`);
+        const text = say('connection.hostKeyChanged',
+            'The key of {machine} has changed, so SSHDeck did not sign in. Saved: {stored}. Now: {offered}.')
+            .replace('{machine}', machine)
+            .replace('{stored}', data.stored)
+            .replace('{offered}', data.offered);
+        showNotification(`${prefix}: ${text}`, 'error', 30000);
+    };
+
+    // What the server had to say with this page (Flask's flashed messages).
+    const flashed = document.getElementById('flashedMessages')?.textContent.trim();
+    JSON.parse(flashed || '[]').forEach(([category, message]) => {
+        showNotification(message, ['error', 'success'].includes(category) ? category : 'info');
+    });
 
     window.ModalManager = {
         activeModal: null,
@@ -90,13 +128,27 @@
             modal.classList.remove('show');
             modal.setAttribute('aria-hidden', 'true');
             if (this.activeModal === modal) {
-                this.activeModal = null;
+                this.activeModal = this.topmost();
             }
             const previouslyFocused = this.previouslyFocused.get(modal);
             if (previouslyFocused?.isConnected) {
                 previouslyFocused.focus();
             }
             this.previouslyFocused.delete(modal);
+        },
+
+        // The open dialog painted over the others.
+        topmost() {
+            const plane = modal => Number(getComputedStyle(modal).zIndex) || 0;
+            return Array.from(document.querySelectorAll('.modal.show')).reduce(
+                (top, modal) => (top && plane(top) > plane(modal) ? top : modal), null);
+        },
+
+        // Escape and a click on the backdrop are the dialog's own Close button:
+        // what that button undoes on the way out belongs to closing this
+        // dialog, and it may keep it open (the editor's unsaved-changes question).
+        dismiss(modal) {
+            modal.querySelector('.modal-header .close')?.click();
         },
 
         trapFocus(event) {
@@ -355,7 +407,7 @@
             const hours = Math.floor(diff / 3600000);
             const days = Math.floor(diff / 86400000);
 
-            if (minutes < 1) return window.i18n?.t('time.justNow', 'just now') || 'just now';
+            if (minutes < 1) return i18n.t('time.justNow');
             if (minutes < 60) return `${minutes}m`;
             if (hours < 24) return `${hours}h`;
             return `${days}d`;
@@ -407,6 +459,14 @@
                 this.renderCount(true);
             });
 
+            // The bar follows the terminal on screen: the matches of the one
+            // left behind are cleared, and the count with them.
+            document.addEventListener('sshdeck:active-session-changed', (e) => {
+                if (!this.isOpen) return;
+                TerminalManager.clearSearch(e.detail.previousSessionId);
+                if (this.searchCount) this.searchCount.textContent = '';
+            });
+
             document.getElementById('terminalSearchNext')?.addEventListener('click', () => this.findNext());
             document.getElementById('terminalSearchPrev')?.addEventListener('click', () => this.findPrevious());
             document.getElementById('terminalSearchClose')?.addEventListener('click', () => this.close());
@@ -414,13 +474,13 @@
 
         open() {
             if (!TerminalManager.hasSearchSupport()) {
-                showNotification('Search not available', 'warning');
+                showNotification(i18n.t('terminal.searchUnavailable'), 'warning');
                 return;
             }
 
             const activeSession = SessionManager.getActiveSession();
             if (!activeSession) {
-                showNotification('No active session', 'warning');
+                showNotification(i18n.t('session.noActive'), 'warning');
                 return;
             }
 
@@ -482,9 +542,12 @@
                 return;
             }
             if (!found) {
-                this.searchCount.textContent = window.i18n
-                    ? i18n.t('terminal.searchNoMatches')
-                    : 'No matches';
+                // tmux keeps the history itself, so in its sessions the search
+                // sees the visible screen and nothing above it.
+                const [key, fallback] = SessionManager.sessions[activeSession]?.useTmux
+                    ? ['terminal.searchNotOnScreen', 'Not on screen']
+                    : ['terminal.searchNoMatches', 'No matches'];
+                this.searchCount.textContent = window.i18n ? i18n.t(key) : fallback;
                 return;
             }
             const results = TerminalManager.getSearchResults(activeSession);
@@ -543,6 +606,10 @@
         dirty: false,
         editEncoding: 'utf-8',
         editNewline: 'lf',
+        // What the server had when the editor opened; a save sends it back, so
+        // a change made there meanwhile is not overwritten unasked.
+        editVersion: null,
+        savingText: null,       // the text of a save that is not answered yet
         maxEditFileSize: 5 * 1024 * 1024,
         _beforeUnloadHandler: null,
 
@@ -566,18 +633,6 @@
 
             document.getElementById('closeFilePreviewModal')?.addEventListener('click', () => this.close());
 
-            this.modal.addEventListener('click', (e) => {
-                if (e.target === this.modal) {
-                    this.close();
-                }
-            });
-
-            document.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && this.modal.classList.contains('show')) {
-                    this.close();
-                }
-            });
-
             document.getElementById('previewCopyBtn')?.addEventListener('click', () => this.copyToClipboard());
             document.getElementById('previewDownloadBtn')?.addEventListener('click', () => this.downloadFile());
             document.getElementById('previewRefreshBtn')?.addEventListener('click', () => this.refresh());
@@ -592,6 +647,7 @@
             socket.off('edit_data');
             socket.off('edit_error');
             socket.off('file_saved');
+            socket.off('save_error');
             socket.on('preview_data', (data) => {
                 this.handlePreviewData(data);
             });
@@ -607,6 +663,24 @@
             socket.on('file_saved', (data) => {
                 this.handleFileSaved(data);
             });
+            socket.on('save_error', (data) => {
+                this.handleSaveError(data);
+            });
+            // Whatever was asked before this is not going to be answered.
+            socket.on('disconnect', () => {
+                if (this.savingText !== null) this.saveEnded();
+                if (!document.getElementById('previewLoading')?.classList.contains('hidden')) {
+                    this.hideLoading();
+                    this.showError(window.i18n ? i18n.t('preview.connectionLost')
+                        : 'The connection was lost. Press Refresh to try again.');
+                }
+            });
+        },
+
+        // Two hosts can have a file of the same path, and an answer from the one
+        // that was slow can arrive after the other's file is on screen.
+        isCurrent(data) {
+            return data?.path === this.currentPath && data.session_id === this.currentSessionId;
         },
 
         getFileType(filename) {
@@ -654,10 +728,12 @@
             // Start every open in a clean (non-edit) state.
             this.editMode = false;
             this.dirty = false;
+            this.savingText = null;
             this.detachBeforeUnload();
             document.getElementById('fileEditor')?.classList.add('hidden');
             this.modal?.classList.remove('editing');
             this.hideEditButton();
+            this._previewFullContent = null;
             this.showPreviewActions();
 
             const fileType = this.getFileType(filename);
@@ -669,7 +745,7 @@
             document.getElementById('previewSize').textContent = '';
 
             if (fileType === 'image') {
-                this.loadImage(sessionId, path, filename);
+                this.loadImage(sessionId, path);
             } else {
                 const options = { session_id: sessionId, path: path };
 
@@ -681,73 +757,25 @@
             }
         },
 
-        loadImage(sessionId, path, filename) {
-            if (this._pendingImageHandler) {
-                socket.off('file_download_ready_binary', this._pendingImageHandler);
-                this._pendingImageHandler = null;
+        async loadImage(sessionId, path) {
+            let link = null;
+            let failure = null;
+            try {
+                link = await FileTransferManager.requestDownload(sessionId, path);
+            } catch (error) {
+                failure = error;
             }
-
-            const requestPath = path;
-            socket.emit('download_file_binary', {
-                session_id: sessionId,
-                remote_path: path,
-                for_preview: true
-            });
-
-            const handleBinaryDownload = (data) => {
-                if (!data.for_preview) return;
-
-                socket.off('file_download_ready_binary', handleBinaryDownload);
-                this._pendingImageHandler = null;
-
-                if (this.currentPath !== requestPath) return;
-
-                if (data.error) {
-                    this.showError(data.error);
-                    return;
-                }
-
-                try {
-                    const mimeType = this.getMimeType(filename);
-                    let url;
-
-                    if (data.encoding === 'base64') {
-                        url = `data:${mimeType};base64,${data.file_data}`;
-                    } else {
-                        let binaryData = data.file_data;
-                        if (binaryData && typeof binaryData === 'object') {
-                            if (binaryData.data && Array.isArray(binaryData.data)) {
-                                binaryData = new Uint8Array(binaryData.data);
-                            } else if (binaryData instanceof ArrayBuffer) {
-                                binaryData = new Uint8Array(binaryData);
-                            }
-                        }
-                        const blob = new Blob([binaryData], { type: mimeType });
-                        url = URL.createObjectURL(blob);
-                    }
-
-                    this.hideLoading();
-                    this.showImage(url, data.size);
-                } catch (err) {
-                    this.showError('Failed to display image: ' + err.message);
-                }
-            };
-
-            this._pendingImageHandler = handleBinaryDownload;
-            socket.on('file_download_ready_binary', handleBinaryDownload);
-        },
-
-        getMimeType(filename) {
-            const ext = filename.split('.').pop().toLowerCase();
-            const mimeTypes = {
-                'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
-                'gif': 'image/gif', 'svg': 'image/svg+xml', 'webp': 'image/webp',
-                'ico': 'image/x-icon', 'bmp': 'image/bmp'
-            };
-            return mimeTypes[ext] || 'application/octet-stream';
+            if (this.currentPath !== path || this.currentSessionId !== sessionId) return;
+            this.hideLoading();
+            if (failure) {
+                this.showError(failure.message);
+                return;
+            }
+            this.showImage(FileTransferManager.downloadUrl(link), link.size);
         },
 
         handlePreviewData(data) {
+            if (!this.isCurrent(data) || this.editMode) return;
             this.hideLoading();
 
             document.getElementById('previewSize').textContent = this.formatFileSize(data.size);
@@ -758,7 +786,7 @@
                 return;
             }
 
-            this.showContent(data.content, data.filename, data.truncated, data.read_size, data.size);
+            this.showContent(data);
 
             // Entering edit mode re-reads the full file (up to the editor limit)
             // via open_file_for_edit, so a truncated preview is safe to edit.
@@ -771,6 +799,7 @@
         },
 
         handlePreviewError(data) {
+            if (!this.isCurrent(data)) return;
             this.hideLoading();
             this.showError(data.error);
         },
@@ -805,10 +834,6 @@
             imageContainer?.classList.remove('hidden');
             document.getElementById('previewSize').textContent = this.formatFileSize(size);
 
-            if (imageElement.src && imageElement.src.startsWith('blob:')) {
-                URL.revokeObjectURL(imageElement.src);
-            }
-
             imageElement.onload = () => {};
             imageElement.onerror = (e) => {
                 imageContainer?.classList.add('hidden');
@@ -818,7 +843,7 @@
             imageElement.src = url;
         },
 
-        showContent(content, filename, truncated, readSize, totalSize) {
+        showContent({ content, filename, truncated, tail, read_size: readSize, size: totalSize }) {
             const contentDiv = document.getElementById('previewContent');
             const codeEl = document.getElementById('previewCode');
             const lineNumbersEl = document.getElementById('previewLineNumbers');
@@ -829,6 +854,7 @@
             // single trailing newline so the file's terminator isn't rendered
             // (and numbered) as a spurious empty last line.
             this._previewFullContent = content;
+            this.showPreviewActions();
             const display = content.replace(/\n$/, '');
             codeEl.textContent = display;
 
@@ -839,34 +865,32 @@
             }
 
             const lineCount = display === '' ? 1 : display.split('\n').length;
-            lineNumbersEl.innerHTML = Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
+            // The end of a log: which lines these are is not known.
+            lineNumbersEl.innerHTML = tail ? ''
+                : Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
 
             if (truncated) {
                 document.getElementById('previewTruncated')?.classList.remove('hidden');
-                document.getElementById('previewTruncatedSize').textContent = this.formatFileSize(readSize);
-                document.getElementById('previewTotalSize').textContent = this.formatFileSize(totalSize);
+                const text = tail
+                    ? (window.i18n ? i18n.t('preview.showingLast') : 'Showing the last {part} of {total}')
+                    : (window.i18n ? i18n.t('preview.showingFirst') : 'Showing the first {part} of {total}');
+                document.getElementById('previewTruncatedText').textContent = text
+                    .replace('{part}', this.formatFileSize(readSize))
+                    .replace('{total}', this.formatFileSize(totalSize));
             }
         },
 
         copyToClipboard() {
-            const codeEl = document.getElementById('previewCode');
-            if (!codeEl) return;
-
-            const text = this._previewFullContent != null ? this._previewFullContent : codeEl.textContent;
-            navigator.clipboard.writeText(text).then(() => {
-                showNotification('Copied to clipboard', 'success');
-            }).catch(() => {
-                showNotification('Failed to copy', 'error');
-            });
+            if (this._previewFullContent !== null) {
+                TerminalManager.reportCopyResult(this._previewFullContent);
+            }
         },
 
         downloadFile() {
             if (!this.currentSessionId || !this.currentPath) return;
 
-            socket.emit('download_file_binary', {
-                session_id: this.currentSessionId,
-                remote_path: this.currentPath
-            });
+            window.sftpFileManager.downloadItem(
+                this.currentSessionId, this.currentPath, this.currentFilename);
         },
 
         // ---- Inline editor ----
@@ -879,9 +903,13 @@
         },
 
         showPreviewActions() {
-            ['previewCopyBtn', 'previewDownloadBtn', 'previewRefreshBtn'].forEach(id => {
+            ['previewDownloadBtn', 'previewRefreshBtn'].forEach(id => {
                 document.getElementById(id)?.classList.remove('hidden');
             });
+            // Copy is for the text on screen: an image, a binary file, an
+            // error or a file still loading has none.
+            document.getElementById('previewCopyBtn')?.classList.toggle(
+                'hidden', this._previewFullContent === null);
         },
 
         hidePreviewActions() {
@@ -928,14 +956,15 @@
         },
 
         handleEditData(data) {
-            // Ignore responses for a file the user has since navigated away from.
-            if (!data || data.path !== this.currentPath) return;
+            // Never into an editor that is already open: it may hold typed text.
+            if (!this.isCurrent(data) || this.editMode) return;
 
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             this.editEncoding = data.encoding || 'utf-8';
             this.editNewline = data.newline || 'lf';
+            this.editVersion = data.version;
             textarea.value = data.content || '';
 
             document.getElementById('previewContent')?.classList.add('hidden');
@@ -954,6 +983,7 @@
         },
 
         handleEditError(data) {
+            if (!this.isCurrent(data)) return;
             const msg = (data && data.error) ? data.error
                 : (window.i18n ? i18n.t('editor.saveFailed') : 'Failed to open file');
             showNotification(msg, 'error');
@@ -961,26 +991,58 @@
 
         saveEdit() {
             if (!this.editMode || !this.currentSessionId || !this.currentPath) return;
+            if (this.savingText !== null) return;
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             const status = document.getElementById('editorStatus');
             if (status) status.textContent = window.i18n ? i18n.t('editor.saving') : 'Saving...';
 
+            this.savingText = textarea.value;
             socket.emit('save_file', {
                 session_id: this.currentSessionId,
                 path: this.currentPath,
                 content: textarea.value,
                 encoding: this.editEncoding,
-                newline: this.editNewline
+                newline: this.editNewline,
+                version: this.editVersion
             });
         },
 
+        // Whatever came of it, the box may hold text that is not in the file.
+        saveEnded() {
+            this.savingText = null;
+            this.markDirty();
+        },
+
+        async handleSaveError(data) {
+            if (!this.isCurrent(data) || this.savingText === null || !data.changed) {
+                showNotification(data?.error || (window.i18n ? i18n.t('editor.saveFailed')
+                    : 'Failed to save file'), 'error');
+                if (this.isCurrent(data)) this.saveEnded();
+                return;
+            }
+            this.saveEnded();
+            const t = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
+            const answer = await askReplace(this.currentFilename, { total: 1 }, {
+                title: t('editor.changedTitle', 'This file has changed on the server'),
+                warning: t('editor.changedWarning',
+                    'It was changed after it was opened here. Overwriting it loses that change.'),
+                skip: t('editor.keepEditing', 'Keep editing'),
+            });
+            if (answer !== 'replace' || !this.isCurrent(data)) return;
+            this.editVersion = null;
+            this.saveEdit();
+        },
+
         handleFileSaved(data) {
-            if (!data || data.path !== this.currentPath) return;
-            this.dirty = false;
-            this.detachBeforeUnload();
+            if (!this.isCurrent(data) || this.savingText === null) return;
+            const saved = this.savingText;
+            this.saveEnded();
+            this.editVersion = data.version;
             showNotification(window.i18n ? i18n.t('editor.saved') : 'File saved', 'success');
+            // Typed while the save was on its way: that is still only here.
+            if (document.getElementById('editorContent').value !== saved) return;
             // Leave edit mode and reload the preview to reflect the saved file.
             this.exitEditMode();
             this.refresh();
@@ -1031,11 +1093,8 @@
             this.currentPath = null;
             this.currentFilename = null;
 
-            const imgEl = document.getElementById('previewImageElement');
-            if (imgEl && imgEl.src.startsWith('blob:')) {
-                URL.revokeObjectURL(imgEl.src);
-                imgEl.src = '';
-            }
+            // Also stops an image that is still arriving.
+            document.getElementById('previewImageElement')?.removeAttribute('src');
         }
     };
 
@@ -1053,6 +1112,10 @@
         keepAliveInterval = setInterval(() => {
             if (socket.connected) {
                 socket.emit('keep_alive');
+                // The sign-in cookie lasts 30 minutes and only an HTTP reply
+                // renews it. Downloads and image previews need it, and a page
+                // of terminals makes no request of its own.
+                freshCsrfToken().catch(() => {});
             }
         }, 60000);
     };
@@ -1085,7 +1148,7 @@
         const reconnectBar = document.getElementById('reconnectBar');
         if (reconnectBar && reconnectBar.style.display !== 'none') {
             reconnectBar.style.display = 'none';
-            showNotification('Reconnected!', 'success', 2000);
+            showNotification(i18n.t('socket.reconnected'), 'success', 2000);
         }
         startKeepAliveTimer();
         /*
@@ -1118,7 +1181,7 @@
         if (reconnectBar) {
             const textEl = reconnectBar.querySelector('.reconnect-text');
             if (textEl) {
-                textEl.textContent = `Connection lost. Reconnecting... (attempt ${attempt})`;
+                textEl.textContent = i18n.t('socket.lostAttempt').replace('{n}', attempt);
             }
         }
     });
@@ -1234,13 +1297,14 @@
             } catch (e) {
                 // Nothing to clear; the guard expires on its own.
             }
+            SessionManager.settleRestore();
             window.socket.emit('get_notepad');
         }
     });
 
     socket.on('disconnect', (reason) => {
         TerminalManager.noteTimeline(null, 'socket', { up: 0, why: String(reason).slice(0, 40) });
-        showNotification('Disconnected from server', 'error');
+        showNotification(i18n.t('socket.disconnected'), 'error');
         const reconnectBar = document.getElementById('reconnectBar');
         if (reconnectBar) {
             reconnectBar.style.display = 'flex';
@@ -1269,7 +1333,20 @@
          * Reset (confirmation armed, form open, connect pending): its frames
          * can no longer complete, so the double-trigger guards are dropped and
          * each candidate becomes resettable again at once.
+         *
+         * Every connect and reconnect in flight ends with it too: the answer
+         * goes to the socket that has just gone. One the server completes
+         * anyway comes back with the restore, as a session of its own.
          */
+        if (currentConnectRequestId) {
+            showNotification(window.i18n ? i18n.t('connection.lostWhileConnecting')
+                : 'The connection to SSHDeck was lost while connecting. Try again.', 'error');
+        }
+        SessionManager.awaitRestore();
+        Object.keys(SessionManager.pendingConnections).forEach(dropConnectRequest);
+        cancelledConnects.clear();
+        SessionManager.abortReconnects();
+        resendCutNotepadSave();
         SessionManager.abortPendingCandidateRetirements();
         SessionManager.abortInFlightCandidateResets();
         SessionManager.abortAutoRestore();
@@ -1292,12 +1369,20 @@
                 'This host had no tmux: SSHDeck put tmux {version} in ~/.local/share/sshdeck/bin, so this session is kept when you close the page.')
                 .replace('{version}', data.tmux_provisioned), 'info');
         } else if (data.tmux_unavailable) {
-            const unsupported = data.tmux_unavailable.code === 'unsupported';
-            showNotification(text(unsupported ? 'tmux.unsupported' : 'tmux.installFailed',
-                unsupported
-                    ? 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck has none for it.'
-                    : 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck could not put its own there.')
-                .replace('{platform}', data.tmux_unavailable.platform || '?'), 'warning');
+            const { code, platform, reason } = data.tmux_unavailable;
+            const [key, fallback] = {
+                unsupported: ['tmux.unsupported',
+                    'This session is not kept: the host ({platform}) has no tmux, and SSHDeck has none for it.'],
+                failed: ['tmux.installFailed',
+                    'This session is not kept: the host ({platform}) has no tmux, and SSHDeck could not put its own there.'],
+                no_answer: ['tmux.noAnswer',
+                    'This session is not kept: the host did not answer the check for tmux, so this is a plain shell.'],
+                create_failed: ['tmux.createFailed',
+                    'This session is not kept: tmux could not start on the host ({reason}), so this is a plain shell.'],
+            }[code];
+            showNotification(text(key, fallback)
+                .replace('{platform}', platform || '?')
+                .replace('{reason}', () => reason || '?'), 'warning');
         }
     }
 
@@ -1311,6 +1396,15 @@
     });
 
     socket.on('ssh_connected', (data) => {
+        // Cancelled while the host was still answering. A session this page
+        // already holds was reattached, not opened: it stays.
+        if (cancelledConnects.delete(data.client_request_id)
+                && !SessionManager.sessions[data.session_id]) {
+            SessionManager.abandonReconnectRequest(data.client_request_id);
+            socket.emit('ssh_disconnect', { session_id: data.session_id });
+            return;
+        }
+
         // Capture the request-keyed non-secret metadata BEFORE the pending
         // record is cleared, then pass it into createSession so the right
         // jumpHostId lands on the right session (no global handoff).
@@ -1323,18 +1417,11 @@
         // request belong to whatever the user is doing there.
         const reconnectIntent = SessionManager.getReconnectIntent(data.client_request_id);
         const automatic = !!(reconnectIntent && reconnectIntent.automatic);
-        if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
-            setConnectLoading(false);
-            currentConnectRequestId = null;
+        // Only the answer the form waits for ends its wait and closes it.
+        const answersForm = currentConnectRequestId !== null
+            && data.client_request_id === currentConnectRequestId;
+        if (answersForm) {
+            stopConnectWait();
         }
 
         /*
@@ -1448,13 +1535,17 @@
             }
         }
 
-        if (!automatic) {
+        if (answersForm) {
             window.ModalManager.close(document.getElementById('connectionModal'));
             processPaneQueue();
+            // Closing a dialog gives focus back to what opened it.
+            SessionManager.focusActivePane();
+        }
 
-            const connMsg = data.via_jump
-                ? `Connected to ${data.username}@${data.host} via ${data.via_jump}`
-                : `Connected to ${data.username}@${data.host}`;
+        if (!automatic) {
+            const connMsg = i18n.t(data.via_jump ? 'connect.connectedVia' : 'connect.connected')
+                .replace('{target}', `${data.username}@${data.host}`)
+                .replace('{jump}', data.via_jump);
             showNotification(connMsg, 'success');
 
             ConnectionHistory.addConnection(data.host, data.port, data.username);
@@ -1499,30 +1590,22 @@
         console.error('SSH error:', data);
         const failedIntent = data.client_request_id
             ? SessionManager.getReconnectIntent(data.client_request_id) : null;
-        const automatic = !!(failedIntent && failedIntent.automatic);
         // already_live / in_flight: another page reattached this offer, or is
         // doing so, and its announcement turns the chip live here. Nothing
         // failed, so nothing is reported.
         const superseded = data.code === 'already_live' || data.code === 'in_flight';
-        if (!superseded) {
-            showNotification(`SSH Error: ${data.error}`, 'error');
+        const cancelled = cancelledConnects.delete(data.client_request_id);
+        const inputError = { input_too_large: 'terminal.inputTooLarge',
+            input_stalled: 'terminal.inputStalled' }[data.code];
+        if (inputError) {
+            showNotification(window.i18n ? i18n.t(inputError) : data.error, 'error');
+        } else if (!superseded && !cancelled) {
+            showConnectError(i18n.t('connect.sshError'), data);
         }
         if (failedIntent) {
             SessionManager.setChipConnecting(failedIntent.sessionId, false);
         }
 
-        if (!automatic) {
-            if (connectTimer) {
-                clearInterval(connectTimer);
-                connectTimer = null;
-                const connectBtn = document.getElementById('connectBtn');
-                if (connectBtn) {
-                    connectBtn.textContent = 'Connect';
-                }
-            }
-
-            setConnectLoading(false);
-        }
         /*
          * `requestId` here is the LENIENT id, and it stays lenient ONLY for the
          * pending-chip and pane-map bookkeeping below: an old server that echoed
@@ -1530,22 +1613,7 @@
          */
         const requestId = data.client_request_id || currentConnectRequestId;
         if (requestId) {
-            SessionManager.clearPendingConnection(requestId);
-            if (requestId === currentConnectRequestId) {
-                currentConnectRequestId = null;
-            }
-            if (pendingRequestPaneMap.has(requestId)) {
-                pendingRequestPaneMap.delete(requestId);
-            }
-            /*
-             * W14 item 8: a FAILED connect must not leave a pending profile save
-             * behind -- the box was checked for this attempt only. Consumed here
-             * rather than on the success path, so a later successful (different)
-             * request cannot accidentally fire it.
-             */
-            if (pendingProfileSaveMap.has(requestId)) {
-                pendingProfileSaveMap.delete(requestId);
-            }
+            dropConnectRequest(requestId);
         }
         /*
          * A FAILED reconnect must leave the user exactly where they were.
@@ -1689,8 +1757,9 @@
      * mechanism: it is exactly what the `tmux_copy_mode_exited` handler above
      * does, the same two calls in the same order.
      */
-    window.emitTerminalInput = (sessionId, data) => {
+    window.emitTerminalInput = (sessionId, data, onResult) => {
         if (!window.socket || !sessionId) return false;
+        TerminalManager.usedElsewhere.delete(sessionId);
         const payload = { session_id: sessionId, data };
         /*
          * A mouse tracking report is NOT a deliberate write, so it never
@@ -1711,7 +1780,9 @@
         if (leaving) {
             payload.leave_scroll = true;
         }
-        window.socket.emit('ssh_input', payload);
+        // `onResult` is the server's word that it wrote the bytes ({ok}); a
+        // connection that dies first never calls it.
+        window.socket.emit('ssh_input', payload, ...(onResult ? [onResult] : []));
         if (leaving) {
             TerminalManager.scrollSessionToBottom(sessionId);
             TerminalManager.setScrollState(sessionId, false);
@@ -1719,8 +1790,16 @@
         return true;
     };
 
+    socket.on('session_used_elsewhere', (data) => {
+        TerminalManager.usedElsewhere.add(data.session_id);
+    });
+
     socket.on('ssh_disconnected', (data) => {
-        showNotification(`Session disconnected: ${data.reason}`, 'warning');
+        const session = SessionManager.sessions[data.session_id];
+        showNotification(data.code && session
+            ? i18n.t(`session.closedBy.${data.code}`).replace('{label}',
+                SessionManager.getDisplayLabel(session.id, session.username, session.host))
+            : i18n.t('session.endedReason').replace('{reason}', data.reason), 'warning');
         SessionManager.updateSessionStatus(data.session_id, 'disconnected');
         FileTransferManager.updateSessionSelects();
 
@@ -1738,7 +1817,11 @@
     });
 
     socket.on('session_timeout_warning', (data) => {
-        showNotification(`Session "${data.session_id.substr(0,8)}..." will timeout in 2 minutes due to inactivity. Type anything to keep alive.`, 'warning', 10000);
+        const session = SessionManager.sessions[data.session_id];
+        if (!session) return;
+        showNotification(i18n.t('session.idleWarning').replace('{label}',
+            SessionManager.getDisplayLabel(data.session_id, session.username, session.host)),
+        'warning', 10000);
     });
 
     socket.on('profiles_list', (data) => {
@@ -1746,11 +1829,11 @@
     });
 
     socket.on('profile_saved', (data) => {
-        showNotification('Profile saved successfully', 'success');
+        showNotification(i18n.t('profiles.saved'), 'success');
     });
 
     socket.on('profile_deleted', (data) => {
-        showNotification('Profile deleted successfully', 'success');
+        showNotification(i18n.t('profiles.deleted'), 'success');
     });
 
     socket.on('keys_list', (data) => {
@@ -1758,12 +1841,12 @@
     });
 
     socket.on('key_uploaded', (data) => {
-        showNotification('SSH key uploaded successfully', 'success');
+        showNotification(i18n.t('keys.uploaded'), 'success');
         document.getElementById('keyUploadForm').reset();
     });
 
     socket.on('key_deleted', (data) => {
-        showNotification('SSH key deleted successfully', 'success');
+        showNotification(i18n.t('keys.deleted'), 'success');
     });
 
     socket.on('jump_hosts_list', (data) => {
@@ -1788,8 +1871,16 @@
         FileTransferManager.handleTransferComplete(data);
     });
 
-    socket.on('file_download_ready', (data) => {
-        FileTransferManager.handleDownloadReady(data);
+    socket.on('download_progress', (data) => {
+        FileTransferManager.handleDownloadProgress(data);
+    });
+
+    socket.on('download_ended', (data) => {
+        FileTransferManager.handleDownloadEnded(data);
+    });
+
+    socket.on('connect', () => {
+        FileTransferManager.followDownloads();
     });
 
     // While a file surface is open, its own listener shows the error
@@ -1797,7 +1888,7 @@
     socket.on('error', (data) => {
         const files = window.sftpFileManager;
         if (files && (files.isOpen || files.isInlineOpen())) return;
-        showNotification(`Error: ${data.error}`, 'error');
+        showNotification(i18n.t('common.errorDetail').replace('{error}', data.error), 'error');
     });
 
     /*
@@ -1821,7 +1912,7 @@
     // time -- so a burst never self-conflicts on a stale base_revision, and a
     // foreign frame arriving while the box is focused is deferred to blur so it
     // cannot yank the caret mid-type.
-    let notepadSaveInFlight = false;
+    let notepadInFlight = null;         // the save whose ACK has not come yet
     let notepadQueuedSave = null;
     let deferredNotepadFrame = null;
     // The bucket whose text is currently painted in the box. A frame for THIS
@@ -1905,6 +1996,10 @@
         }
     }
 
+    function notepadHasUnsaved() {
+        return !!(notepadPendingSaveTimer || notepadInFlight || notepadQueuedSave);
+    }
+
     /*
      * ADOPT a frame. The REVISION is taken eagerly and always, because it is a
      * scalar with no caret cost and a save typed next must base off the server's
@@ -1928,7 +2023,7 @@
             mode: data.mode || 'global', target_id: data.target_id || null,
         };
         const sameAsBox = sameNotepadBucket(frameBucket, notepadBoxBucket);
-        if ((focused || notepadPendingSaveTimer) && sameAsBox) {
+        if ((focused || notepadHasUnsaved()) && sameAsBox) {
             deferredNotepadFrame = data;
             return;
         }
@@ -1961,9 +2056,54 @@
      */
     const pendingProfileSaveMap = new Map();
     let connectTimer = null;
-    let connectSeconds = 0;
     // What the connect is doing, when the server says (ssh_connect_progress).
     let connectStageText = null;
+    // Requests cancelled while on the wire. The server has no event that stops
+    // a connect, so the session one opens is closed when it arrives.
+    const cancelledConnects = new Set();
+
+    // The form no longer waits for an answer.
+    function stopConnectWait() {
+        currentConnectRequestId = null;
+        setConnectLoading(false);
+    }
+
+    // A request that ends without a session: its chip, and what was recorded
+    // for its success, go.
+    function dropConnectRequest(requestId) {
+        if (requestId === currentConnectRequestId) {
+            stopConnectWait();
+        }
+        SessionManager.clearPendingConnection(requestId);
+        pendingRequestPaneMap.delete(requestId);
+        pendingProfileSaveMap.delete(requestId);
+    }
+
+    /*
+     * The user gave up on a connect that is on the wire: Cancel, X, Escape or
+     * the backdrop of the form, or "Cancel connection" on its chip. A
+     * reconnect finishes in the background like the automatic restore, because
+     * closing what it reattached would end the session it was meant to save.
+     */
+    window.cancelConnect = (requestId) => {
+        cancelledConnects.add(requestId);
+        const intent = SessionManager.getReconnectIntent(requestId);
+        if (intent) intent.automatic = true;
+        SessionManager.abandonResetRequest(requestId);
+        dropConnectRequest(requestId);
+    };
+
+    // The one way out of the connection form without an answer: X, Cancel, and
+    // through X the backdrop and Escape (ModalManager.dismiss). A session or a
+    // candidate chip behind a Reset or a Reconnect stays as it was.
+    function dismissConnectionForm() {
+        window.ModalManager.close(document.getElementById('connectionModal'));
+        if (currentConnectRequestId) {
+            window.cancelConnect(currentConnectRequestId);
+        }
+        clearPaneQueue();
+        SessionManager.resetConnectionModalIntent();
+    }
 
     function openConnectionModalForPane(paneIndex) {
         window.clearConnectionProfileState();
@@ -2146,15 +2286,28 @@
     }
 
     window.openConnectionModalForPane = openConnectionModalForPane;
+    window.queuePaneConnection = queuePaneConnection;
 
+    // The Connect button's three states in one place: while a connect runs it
+    // counts the seconds (and says what the server is doing), otherwise it is
+    // the plain, translated button.
     function setConnectLoading(isLoading) {
         const connectBtn = document.getElementById('connectBtn');
-        const spinner = document.getElementById('connectSpinner');
-        if (!connectBtn || !spinner) {
+        const label = connectBtn.querySelector('.btn-label');
+        connectBtn.disabled = isLoading;
+        document.getElementById('connectSpinner').classList.toggle('hidden', !isLoading);
+        clearInterval(connectTimer);
+        if (!isLoading) {
+            label.textContent = i18n.t('connection.connect');
             return;
         }
-        connectBtn.disabled = isLoading;
-        spinner.classList.toggle('hidden', !isLoading);
+        let seconds = 0;
+        connectStageText = null;
+        const paint = () => {
+            label.textContent = `${connectStageText || i18n.t('connect.connecting')} ${seconds}s`;
+        };
+        paint();
+        connectTimer = setInterval(() => { seconds += 1; paint(); }, 1000);
     }
 
     function setFieldState(input, hintEl, message, isValid) {
@@ -2195,50 +2348,50 @@
         hostInput.addEventListener('input', () => {
             const value = hostInput.value.trim();
             const isValid = value && (hostnamePattern.test(value) || ipPattern.test(value));
-            setFieldState(hostInput, hostHint, isValid ? '✓ Valid host' : 'Hostname or IP required', isValid);
+            setFieldState(hostInput, hostHint, i18n.t(isValid ? 'field.hostOk' : 'field.hostBad'), isValid);
         });
 
         portInput.addEventListener('input', () => {
             const value = parseInt(portInput.value, 10);
             const isValid = value >= 1 && value <= 65535;
-            setFieldState(portInput, portHint, isValid ? '✓ Valid port' : 'Port 1-65535', isValid);
+            setFieldState(portInput, portHint, i18n.t(isValid ? 'field.portOk' : 'field.portBad'), isValid);
         });
 
         userInput.addEventListener('input', () => {
             const value = userInput.value.trim();
             const isValid = usernamePattern.test(value);
-            setFieldState(userInput, userHint, isValid ? '✓ Valid username' : '1-32 chars, a-z 0-9 _ -', isValid);
+            setFieldState(userInput, userHint, i18n.t(isValid ? 'field.userOk' : 'field.userBad'), isValid);
         });
 
         if (passwordInput) {
             passwordInput.addEventListener('input', () => {
                 const value = passwordInput.value;
                 const isValid = value.length > 0;
-                setFieldState(passwordInput, passHint, isValid ? '✓ Ready' : 'Password required', isValid);
+                setFieldState(passwordInput, passHint, i18n.t(isValid ? 'field.ready' : 'field.passwordRequired'), isValid);
             });
         }
 
         if (keySelect) {
             keySelect.addEventListener('change', () => {
                 const value = keySelect.value;
-                setFieldState(keySelect, keyHint, value ? '✓ Key selected' : 'Select a key', Boolean(value));
+                setFieldState(keySelect, keyHint, i18n.t(value ? 'field.keyOk' : 'field.keyBad'), Boolean(value));
             });
         }
 
         if (profileNameInput) {
             profileNameInput.addEventListener('input', () => {
                 const value = profileNameInput.value.trim();
-                setFieldState(profileNameInput, profileHint, value ? '✓ Saved name' : '', value ? true : null);
+                setFieldState(profileNameInput, profileHint, value ? i18n.t('field.nameOk') : '', value ? true : null);
             });
         }
 
         if (authTypeSelect) {
             authTypeSelect.addEventListener('change', () => {
                 if (authTypeSelect.value === 'password' && passwordInput) {
-                    setFieldState(passwordInput, passHint, passwordInput.value ? '✓ Ready' : 'Password required', Boolean(passwordInput.value));
+                    setFieldState(passwordInput, passHint, i18n.t(passwordInput.value ? 'field.ready' : 'field.passwordRequired'), Boolean(passwordInput.value));
                 }
                 if (authTypeSelect.value === 'key' && keySelect) {
-                    setFieldState(keySelect, keyHint, keySelect.value ? '✓ Key selected' : 'Select a key', Boolean(keySelect.value));
+                    setFieldState(keySelect, keyHint, i18n.t(keySelect.value ? 'field.keyOk' : 'field.keyBad'), Boolean(keySelect.value));
                 }
             });
         }
@@ -2273,12 +2426,12 @@
             saveBtn.addEventListener('click', () => {
                 const active = SessionManager.getActiveSession();
                 if (!active) {
-                    showNotification('No active session', 'warning');
+                    showNotification(i18n.t('session.noActive'), 'warning');
                     return;
                 }
                 const transcript = TerminalManager.getCleanTranscript(active);
                 if (!transcript) {
-                    showNotification('Transcript is empty', 'info');
+                    showNotification(i18n.t('terminal.transcriptEmpty'), 'info');
                     return;
                 }
                 const blob = new Blob([transcript], { type: 'text/plain;charset=utf-8' });
@@ -2290,7 +2443,7 @@
                 a.click();
                 document.body.removeChild(a);
                 URL.revokeObjectURL(url);
-                showNotification('Transcript saved', 'success');
+                showNotification(i18n.t('terminal.transcriptSaved'), 'success');
             });
         }
 
@@ -2308,12 +2461,10 @@
          * edit becomes the bytes that make the line match the box again: the
          * box is compared with `mirror` (what was streamed), the differing tail
          * is erased with one DEL per grapheme cluster and the new tail typed.
-         * A newline in the box is ESC+CR (a newline inside Claude Code and
-         * codex; ignored by bash and zsh -- on the host:
-         * "ESC+CR then ZQ2" painted `ZQ1ZQ2` in both shells and a new line in
-         * Claude Code); Send is the CR that runs the line. Backspace on an
+         * A newline or a tab in the box is text, not a key (TEXT_KEYS below);
+         * Send is the CR that runs the line. Backspace on an
          * empty box is one raw DEL, so text typed elsewhere or before a reload
-         * can still be erased, and the keypad's ^U clears the whole line.
+         * can still be erased, and ^U or ^C clears the whole line.
          *
          * WHAT IS DELIBERATELY GONE, all of it at the owner's request: the
          * classifier over inputType/isTrusted, the immutable streamed prefix,
@@ -2335,8 +2486,20 @@
          * mirror is empty.
          */
         const DEL = '\x7f';
-        const NEWLINE_KEYS = '\x1b\r';
-        const KILL_LINE = '\x15';
+        /*
+         * Each newline and tab goes to the line as a bracketed paste of its
+         * own. bash 5.1+, codex and Claude Code put it on the line as one
+         * character that one DEL erases (measured in all three); an ESC+CR
+         * vanished in a shell and glued two commands together. To a program
+         * without bracketed paste the same byte is the KEY, which would run
+         * the line, so there it stays in the box until Send (streamLine).
+         */
+        const TEXT_KEYS = /[\n\t]/;
+        const typedText = (text, marks) => text.replace(/[\n\t]/g, (ch) => {
+            const key = ch === '\n' ? '\r' : ch;
+            return marks ? `\x1b[200~${key}\x1b[201~` : key;
+        });
+        const LINE_CLEARERS = ['\x03', '\x15'];   // ^C and ^U
         const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
             ? new Intl.Segmenter('vi', { granularity: 'grapheme' }) : null;
         // One DEL erases one grapheme cluster in readline and in the TUIs
@@ -2344,6 +2507,7 @@
         const clusters = (text) => (segmenter
             ? Array.from(segmenter.segment(text), part => part.segment)
             : Array.from(text));
+        const sameText = (a, b) => a === b || a.normalize('NFC') === b.normalize('NFC');
 
         /*
          * Per session: `mirror`, what this device has streamed to its line, and
@@ -2352,11 +2516,20 @@
          * be written to, or while Broadcast held the box). Memory only: a
          * streamed line survives a reload IN THE TERMINAL, and the reverse sync
          * below pulls it back into the box.
+         *
+         * `confirmed` is the mirror as far as the server has acknowledged it,
+         * and `unsent` the Sends it has not: what a connection that dies takes
+         * with it (giveBackUnsent). `pasted` is the box as a paste left it,
+         * whose exact bytes are kept; `takesPaste`, what the program on this
+         * line was last asked (askTakesPaste).
          */
         const composerStates = new Map();
         const stateFor = (key) => {
             if (!composerStates.has(key)) {
-                composerStates.set(key, { mirror: '', draft: '' });
+                composerStates.set(key, {
+                    mirror: '', draft: '', confirmed: '', unsent: [],
+                    pasted: null, takesPaste: undefined, askingPaste: false,
+                });
             }
             return composerStates.get(key);
         };
@@ -2374,10 +2547,6 @@
         // F2/F3-IME-One-Tap: a Send that lands mid-composition is
         // queued, and the matching compositionend fulfils it once.
         let mobileSendQueued = false;
-        // Some iOS IMEs finalize the textarea on a Send-caused blur but omit
-        // compositionend; that exact blur is remembered so the click can still
-        // fulfil the Send after a short wait.
-        let mobileSendBlurredComposition = false;
         let mobileSendFallbackTimer = null;
 
         // How much of the ACTIVE session's line this device has streamed.
@@ -2613,6 +2782,12 @@
         // Initial layout must be correct before first paint, not one frame later.
         growMobileInputNow();
 
+        // Combining marks (the Vietnamese-relevant ranges plus the general
+        // block) take a cell from their base character rather than one of
+        // their own.
+        const COMBINING = /[\u0300-\u036f\u1ab0-\u1aff\u20d0-\u20f0\ufe20-\ufe2f]/;
+        const cellCount = (row) => Array.from(row).filter(ch => !COMBINING.test(ch)).length;
+
         /*
          * Terminal column -> string index, for the reverse sync below: the
          * cursor column from tmux counts CELLS, and Vietnamese text has more
@@ -2623,15 +2798,8 @@
             let col = 0;
             let i = 0;
             while (i < row.length) {
-                const cp = row.codePointAt(i);
-                const wide = cp > 0xffff;
-                // Combining marks (the Vietnamese-relevant ranges plus the
-                // general block) take a cell from their base character rather
-                // than one of their own.
-                const combining = (cp >= 0x0300 && cp <= 0x036f)
-                    || (cp >= 0x1ab0 && cp <= 0x1aff)
-                    || (cp >= 0x20d0 && cp <= 0x20f0)
-                    || (cp >= 0xfe20 && cp <= 0xfe2f);
+                const wide = row.codePointAt(i) > 0xffff;
+                const combining = COMBINING.test(row[i]);
                 /*
                  * Stop only at a code point that would OCCUPY the next cell. The
                  * marks that decorate the last accepted character sit at the
@@ -2662,13 +2830,71 @@
         };
 
         /*
-         * The one place an edit becomes bytes. Called for every settled edit:
-         * `input` outside a composition, compositionend, the Enter newline, a
-         * Command Library insert (its synthetic `input`), and Send (so a draft
-         * that could not stream when it was typed reaches the line before the
-         * CR). Idempotent: a box equal to the mirror sends nothing.
+         * The one place a line becomes bytes: the DELs and the text that turn
+         * what the session's line holds into `text`. Idempotent: a line equal
+         * to the mirror sends nothing. With `hold` it stops before the first
+         * newline or tab still to be sent, and says so.
          */
-        const settleEdit = () => {
+        const streamLine = (session, text, { marks = true, hold = false } = {}) => {
+            const st = stateFor(session);
+            const had = clusters(st.mirror);
+            const want = clusters(text);
+            let common = 0;
+            while (common < had.length && common < want.length
+                    && sameText(had[common], want[common])) {
+                common += 1;
+            }
+            let tail = want.slice(common).join('');
+            const held = hold ? tail.search(TEXT_KEYS) : -1;
+            if (held !== -1) tail = tail.slice(0, held);
+            const bytes = DEL.repeat(had.length - common) + typedText(tail, marks);
+            const line = had.slice(0, common).join('') + tail;
+            if (bytes !== '' && window.emitTerminalInput(session, bytes, (result) => {
+                if (result?.ok) st.confirmed = line;
+                else if (result?.ok === false) giveBackUnsent(session);
+            })) {
+                st.mirror = line;
+            }
+            return held !== -1;
+        };
+
+        // An IME may hand over decomposed letters, which a line editor counts
+        // differently, so typed text goes out composed. A paste goes out as it
+        // is: a file name from a Mac is decomposed on the disk too.
+        const boxText = (st) => (mobileInput.value === st.pasted
+            ? mobileInput.value : mobileInput.value.normalize('NFC'));
+
+        // Does the program on this session's line take a bracketed paste? True,
+        // false, or null when nobody can tell. Without tmux this page's own
+        // terminal knows. Under tmux it only knows what tmux asked for, so the
+        // server reads the pane. Anything but true holds for the whole line;
+        // true is asked again for each newline, because the next program may
+        // not take one.
+        const askTakesPaste = (key) => {
+            const st = stateFor(key);
+            if (st.askingPaste || st.takesPaste === false || st.takesPaste === null) return;
+            const answer = (takes) => {
+                st.askingPaste = false;
+                st.takesPaste = takes;
+                if (takes && !mobileComposing && streamTarget() === key) {
+                    streamLine(key, boxText(st));
+                }
+            };
+            if (!SessionManager.getSession(key)?.useTmux) {
+                answer(TerminalManager.terminals[key]?.modes?.bracketedPasteMode === true);
+                return;
+            }
+            st.askingPaste = true;
+            window.socket.emit('get_paste_mode', { session_id: key },
+                (result) => answer(result?.bracketed ?? null));
+        };
+
+        /*
+         * Called for every settled edit: `input` outside a composition,
+         * compositionend, the Enter newline, a Command Library insert (its
+         * synthetic `input`).
+         */
+        const settleEdit = (pasted = false) => {
             if (!mobileInput) return;
             growMobileInput();
             // An edit is also a binding event: text can be placed in the box
@@ -2679,31 +2905,20 @@
             if (boundKey === null) return;
             const st = stateFor(boundKey);
             st.draft = mobileInput.value;
+            if (pasted) st.pasted = mobileInput.value;
             if (mobileComposing) return;
             const session = streamTarget();
             if (session === null) return;
-            const next = mobileInput.value.normalize('NFC');
-            const had = clusters(st.mirror);
-            const want = clusters(next);
-            let common = 0;
-            while (common < had.length && common < want.length
-                    && had[common] === want[common]) {
-                common += 1;
-            }
-            const bytes = DEL.repeat(had.length - common)
-                + want.slice(common).join('').replace(/\n/g, NEWLINE_KEYS);
-            if (bytes === '') return;
-            if (window.emitTerminalInput(session, bytes)) {
-                st.mirror = next;
-            }
+            if (streamLine(session, boxText(st), { hold: true })) askTakesPaste(session);
         };
 
-        // The remote line was killed (keypad ^U): nothing is on it any more,
+        // The remote line was cleared (^U, ^C): nothing is on it any more,
         // so the mirror and the box are emptied together.
         const composerLineCleared = (sessionId) => {
             const st = stateFor(sessionId);
             st.mirror = '';
             st.draft = '';
+            st.takesPaste = undefined;
             if (sessionId === boundKey && mobileInput && !mobileComposing) {
                 mobileInput.value = '';
                 growMobileInput();
@@ -2711,56 +2926,153 @@
         };
 
         /*
-         * REVERSE SYNC: an empty box asks the server what the shell's line
-         * holds (`get_terminal_line` -> `terminal_line_data`, a read-only
-         * capture-pane on tmux; refused on the alternate screen, where a TUI
-         * owns the row). The text after the last prompt marker becomes the box
-         * AND the mirror, so the next edit diffs against what is really there.
-         * Asked once per session per trigger -- a bind, the page coming back,
-         * the session becoming sendable -- never on a timer. If the line cannot
-         * be read the box simply stays empty, and Backspace on it still erases.
+         * The connection died, or the server could not write. The line holds
+         * what was acknowledged, and a Send without its acknowledgement goes
+         * back into the box, never out again by itself: it may have run.
+         * Bytes Socket.IO still queues for the reconnect are not lost.
          */
-        const reverseSyncPending = new Set();
-        const requestReverseSync = (key) => {
+        const giveBackUnsent = (key) => {
+            if (window.socket.sendBuffer?.some(
+                packet => packet.data?.[1]?.session_id === key)) return;
+            const st = stateFor(key);
+            st.mirror = st.confirmed;
+            if (st.unsent.length === 0) return;
+            const bound = key === boundKey;
+            st.draft = [...st.unsent.map(sent => sent.text),
+                bound ? mobileInput.value : st.draft].filter(Boolean).join('\n');
+            st.unsent = [];
+            if (bound) {
+                mobileInput.value = st.draft;
+                growMobileInput();
+            }
+            showNotification(window.i18n ? i18n.t('composer.sendUnconfirmed')
+                : 'This may not have been sent. Your text is back in the box.',
+            'warning', 8000);
+        };
+        // One Send, `left` acknowledgements away from being certain.
+        const trackSend = (key, text, left) => {
+            const st = stateFor(key);
+            const sent = { text, left };
+            st.unsent.push(sent);
+            return () => {
+                sent.left -= 1;
+                if (sent.left === 0) st.unsent = st.unsent.filter(other => other !== sent);
+            };
+        };
+
+        /*
+         * REVERSE SYNC: ask the server what the shell's line really holds
+         * (`get_terminal_line` -> `terminal_line_data`, a read-only
+         * capture-pane on tmux; refused on the alternate screen, where a TUI
+         * owns the row, and while a command runs). The text after the prompt
+         * becomes the mirror, so the next edit diffs against what is there.
+         * Asked when the line can have changed without this box -- a bind, the
+         * page, the box or the connection coming back, a key that edits the
+         * line on the remote side -- never on a timer.
+         *
+         * The box follows the line only when it holds nothing of its own: it
+         * equals the mirror, and either the line continues it (an empty box
+         * takes any line) or `follow` says a key of this device rewrote it. If
+         * the line cannot be read, box and mirror stay as they are.
+         */
+        const lineReads = new Map();
+        const LINE_READ_RETRY_MS = 300;
+        const requestReverseSync = (key, follow = false) => {
             if (!key || !window.socket || typeof window.socket.emit !== 'function') return;
-            if (mobileInput.value !== '' || mobileComposing) return;
-            if (reverseSyncPending.has(key)) return;
+            if (mobileComposing) return;
+            const pending = lineReads.get(key);
+            if (pending) {
+                pending.again = true;
+                pending.follow = pending.follow || follow;
+                return;
+            }
             const session = SessionManager.getSession(key);
-            if (!session || !session.useTmux
+            const { mirror } = stateFor(key);
+            // Only the last row of a multi-line entry could be read back.
+            if (!session || !session.useTmux || mirror.includes('\n')
                     || !SessionManager.isSendableSession(session)) {
                 return;
             }
-            reverseSyncPending.add(key);
+            lineReads.set(key, { mirror, follow, again: false });
             window.socket.emit('get_terminal_line', { session_id: key });
         };
         const PROMPT_MARKER = /[$#%❯➜›]\s/g;
-        const typedAfterPrompt = (line, cursorX) => {
-            const head = line.slice(0, indexForColumn(line, cursorX));
-            let end = -1;
+        // What follows the prompt, up to the cursor; null without a prompt.
+        const typedAfterPrompt = ({ line, cursor_x: cursorX, pane_width: width }, mirror) => {
+            // The rows of a wrapped line arrive joined, and the cursor's column
+            // counts from the start of the last one.
+            const wrapped = width > 0
+                ? Math.floor(Math.max(0, cellCount(line) - 1) / width) * width : 0;
+            const head = line.slice(0, indexForColumn(line, wrapped + cursorX));
+            let typed = null;
             for (const match of head.matchAll(PROMPT_MARKER)) {
-                end = match.index + match[0].length;
+                // "45% " is progress, not a prompt.
+                if (match[0][0] === '%'
+                        && /(^|\s)[\d.]+$/.test(head.slice(0, match.index))) continue;
+                typed = head.slice(match.index + match[0].length);
+                // A marker inside the command is not the prompt's.
+                if (mirror !== '' && typed.startsWith(mirror)) break;
             }
-            return end === -1 ? '' : head.slice(end);
+            return typed;
         };
         if (window.socket && typeof window.socket.on === 'function') {
             window.socket.on('terminal_line_data', (data) => {
-                if (!data || !data.session_id) return;
-                reverseSyncPending.delete(data.session_id);
-                if (data.session_id !== boundKey || !mobileInput) return;
-                if (mobileInput.value !== '' || mobileComposing) return;
-                const typed = typedAfterPrompt(String(data.line || ''),
-                    Number(data.cursor_x) || 0);
-                if (typed === '') return;
-                const st = stateFor(boundKey);
-                st.mirror = typed.normalize('NFC');
-                st.draft = typed;
-                mobileInput.value = typed;
-                growMobileInput();
+                const read = data && lineReads.get(data.session_id);
+                if (!read) return;
+                const key = data.session_id;
+                lineReads.delete(key);
+                if (key !== boundKey || !mobileInput) return;
+                const st = stateFor(key);
+                if (read.again || mobileComposing || st.mirror !== read.mirror) {
+                    // Overtaken by a later key or edit: read it again.
+                    setTimeout(() => requestReverseSync(key, read.follow), LINE_READ_RETRY_MS);
+                    return;
+                }
+                const typed = typedAfterPrompt({
+                    line: String(data.line || ''),
+                    cursor_x: Number(data.cursor_x) || 0,
+                    pane_width: Number(data.pane_width) || 0,
+                }, st.mirror);
+                if (typed === null) return;
+                const follows = sameText(mobileInput.value, st.mirror)
+                    && (read.follow || typed.startsWith(mobileInput.value));
+                st.mirror = st.confirmed = typed;
+                if (follows && mobileInput.value !== typed) {
+                    st.draft = typed;
+                    mobileInput.value = typed;
+                    growMobileInput();
+                }
             });
             window.socket.on('terminal_line_unavailable', (data) => {
-                if (data && data.session_id) reverseSyncPending.delete(data.session_id);
+                if (data && data.session_id) lineReads.delete(data.session_id);
             });
+            window.socket.on('disconnect', () => {
+                lineReads.clear();
+                composerStates.forEach((_st, key) => giveBackUnsent(key));
+            });
+            // A new shell under the id of the old one, reconnected with its key
+            // or through the form. Without tmux its line starts empty.
+            ['ssh_reconnected', 'ssh_connected'].forEach(event => window.socket.on(event, (data) => {
+                const key = data && data.session_id;
+                if (key && !SessionManager.getSession(key)?.useTmux) {
+                    const st = stateFor(key);
+                    st.mirror = st.confirmed = '';
+                    st.takesPaste = undefined;
+                }
+            }));
         }
+
+        // A key of this device that edits the line on the remote side (Tab,
+        // history): once the program has answered it, the box follows.
+        const KEY_ANSWER_MS = 150;
+        const KEY_ANSWER_LIMIT_MS = 2000;
+        const followLineAfterKey = (key) => {
+            const answer = TerminalManager.terminals[key]?.onWriteParsed?.(() => {
+                answer.dispose();
+                setTimeout(() => requestReverseSync(key, true), KEY_ANSWER_MS);
+            });
+            if (answer) setTimeout(() => answer.dispose(), KEY_ANSWER_LIMIT_MS);
+        };
 
         const bindComposerTo = (key) => {
             const carried = mobileInput && boundKey === null
@@ -2780,7 +3092,7 @@
                 mobileInput.value = draft;
                 growMobileInput();
             }
-            if (key !== null && draft === '') requestReverseSync(key);
+            if (key !== null) requestReverseSync(key);
         };
 
         // Re-read the bound target after any event that can change it. Cheap and
@@ -2804,41 +3116,52 @@
             const normalized = draft.value.replace(/\r\n?/g, '\n');
             const clear = () => {
                 draft.value = '';
-                if (draft === mobileInput) {
-                    if (boundKey !== null) stateFor(boundKey).draft = '';
-                    growMobileInput();
-                }
+                if (boundKey !== null) stateFor(boundKey).draft = '';
+                growMobileInput();
             };
 
             if (window.BroadcastInput?.open === true) {
                 const text = normalized.includes('\n')
                     ? `\x1b[200~${normalized.replace(/\n/g, '\r')}\x1b[201~`
                     : normalized;
-                const count = window.BroadcastInput.sendAll(text);
+                let acked = () => {};
+                const key = boundKey;
+                const count = window.BroadcastInput.sendAll(text, (result) => {
+                    if (result?.ok === false && key !== null) giveBackUnsent(key);
+                    else acked();
+                });
                 if (!count) {
                     showNotification(window.i18n
                         ? i18n.t('broadcast.noTargets')
                         : 'No sessions to broadcast to', 'warning');
                     return false;
                 }
+                if (key !== null) acked = trackSend(key, normalized, count);
                 clear();
                 return true;
             }
 
-            const session = draft === mobileInput
-                ? streamTarget() : SessionManager.getActiveSession();
+            const session = streamTarget();
             if (!session) {
-                showNotification('No active session', 'warning');
+                showNotification(i18n.t('session.noActive'), 'warning');
                 return false;
             }
-            if (draft === mobileInput) {
-                settleEdit();
-            } else if (normalized !== '') {
-                window.emitTerminalInput(session, normalized.replace(/\n/g, NEWLINE_KEYS));
-            }
-            window.emitTerminalInput(session, '\r');
+            // Everything the line does not hold yet, newlines included: this
+            // is the run. Without bracketed paste each line runs in turn.
             const st = stateFor(session);
+            settleEdit();
+            streamLine(session, boxText(st), { marks: st.takesPaste !== false });
+            const acked = trackSend(session, normalized, 1);
+            window.emitTerminalInput(session, '\r', (result) => {
+                if (result?.ok === false) {
+                    giveBackUnsent(session);
+                    return;
+                }
+                st.confirmed = '';
+                acked();
+            });
             st.mirror = '';
+            st.takesPaste = undefined;
             clear();
             return true;
         };
@@ -2854,8 +3177,35 @@
             mobileComposing = false;
             mobileComposingSession = null;
             mobileSendQueued = false;
-            mobileSendBlurredComposition = false;
             syncComposerBinding();
+        };
+
+        /*
+         * A Send that lands mid-composition waits for its compositionend: one
+         * commit, one payload, no second tap (F2/F3-IME-One-Tap). Some IMEs
+         * never raise it: iOS can finalize the text on the blur of the tap, and
+         * an Android keyboard keeps composing, because Send leaves the focus in
+         * the box. The Send then commits what the box shows.
+         *
+         * The delay is load-bearing. A real compositionend arrives within a
+         * frame but several macrotasks after the tap, so a zero delay would
+         * outrun it and commit every ordinary Send itself; 250 ms is ~15
+         * frames. The composition's session is checked again before the commit,
+         * so this cannot cross panes.
+         */
+        const queueSend = () => {
+            mobileSendQueued = true;
+            const queuedFor = mobileComposingSession;
+            clearTimeout(mobileSendFallbackTimer);
+            mobileSendFallbackTimer = setTimeout(() => {
+                mobileSendFallbackTimer = null;
+                if (!mobileSendQueued || !mobileComposing) return;
+                mobileSendQueued = false;
+                if (queuedFor !== null && queuedFor !== composerTargetKey()) return;
+                mobileComposing = false;
+                mobileComposingSession = null;
+                commitMobileInput();
+            }, 250);
         };
 
         if (mobileInput) {
@@ -2872,7 +3222,6 @@
                     clearTimeout(mobileSendFallbackTimer);
                     mobileSendFallbackTimer = null;
                 }
-                mobileSendBlurredComposition = false;
                 const startedIn = mobileComposingSession;
                 mobileComposing = false;
                 mobileComposingSession = null;
@@ -2898,7 +3247,8 @@
                     growMobileInput();
                     return;
                 }
-                settleEdit();
+                settleEdit(e.inputType === 'insertFromPaste'
+                    || e.inputType === 'insertFromDrop');
             });
             // iOS blurs the box on the Send tap, sometimes mid-composition, and
             // used to leave mobileComposing stuck. A Send-caused blur keeps the
@@ -2907,12 +3257,7 @@
             mobileInput.addEventListener('blur', () => {
                 const causedBySend = mobileSendPressed;
                 mobileSendPressed = false;
-                if (!mobileComposing) return;
-                if (causedBySend) {
-                    mobileSendBlurredComposition = true;
-                    return;
-                }
-                mobileSendBlurredComposition = false;
+                if (!mobileComposing || causedBySend) return;
                 mobileComposing = false;
                 mobileComposingSession = null;
             });
@@ -2943,8 +3288,7 @@
                 if (mobileComposing || e.isComposing) {
                     if (e.ctrlKey || e.metaKey) {
                         e.preventDefault();
-                        mobileSendBlurredComposition = false;
-                        mobileSendQueued = true;
+                        queueSend();
                     }
                     return;
                 }
@@ -2953,9 +3297,8 @@
                     commitMobileInput();
                     return;
                 }
-                // A bare Enter is a newline IN THE BOX -- and, through the diff,
-                // ESC+CR on the line (a newline in Claude Code / codex). The
-                // visible Send is what runs the line.
+                // A bare Enter is a newline IN THE BOX, and on the line where
+                // the program takes one. The visible Send is what runs it.
                 const start = mobileInput.selectionStart;
                 const end = mobileInput.selectionEnd;
                 mobileInput.setRangeText('\n', start, end, 'end');
@@ -2973,19 +3316,22 @@
                 mobileComposing = false;
                 mobileComposingSession = null;
             });
-            // The page coming back, or the bound session becoming writable,
-            // are the moments an empty box may have a line to pull back.
-            const reverseSyncIfEmpty = () => {
+            // The page or the connection coming back, or the bound session
+            // becoming writable: the line may have changed without this box,
+            // and an answer asked for before may never come.
+            const readLineOnReturn = () => {
                 if (document.visibilityState === 'hidden') return;
                 syncComposerBinding();
                 if (boundKey !== null) {
-                    reverseSyncPending.delete(boundKey);
+                    lineReads.delete(boundKey);
                     requestReverseSync(boundKey);
                 }
             };
-            document.addEventListener('visibilitychange', reverseSyncIfEmpty);
-            window.addEventListener('pageshow', reverseSyncIfEmpty);
-            document.addEventListener('sshdeck:session-status-changed', reverseSyncIfEmpty);
+            document.addEventListener('visibilitychange', readLineOnReturn);
+            window.addEventListener('pageshow', readLineOnReturn);
+            document.addEventListener('sshdeck:session-status-changed', readLineOnReturn);
+            mobileInput.addEventListener('focus', () => requestReverseSync(boundKey));
+            window.socket?.on?.('connect', readLineOnReturn);
 
             // Establish the initial binding so the first keystroke has a target.
             syncComposerBinding();
@@ -3092,7 +3438,8 @@
                                 SessionManager.getSession(key))) {
                         const erased = clusters(st.mirror).length;
                         if (erased > 0
-                                && window.emitTerminalInput(key, DEL.repeat(erased))) {
+                                && window.emitTerminalInput(key, DEL.repeat(erased),
+                                    () => { st.confirmed = ''; })) {
                             st.mirror = '';
                         }
                     }
@@ -3145,56 +3492,10 @@
             mobileSendBtn.addEventListener('click', () => {
                 mobileSendPressed = false;
 
-                // Dated amendment (F2/F3-IME-One-Tap): if the click
-                // lands during an active composition, queue the explicit Send
-                // intent instead of committing a partial syllable. The matching
-                // compositionend will fulfill the queue: one commit, one payload,
-                // no second tap.
                 if (mobileComposing) {
-                    mobileSendQueued = true;
-                    /*
-                     * iOS can finalize the textarea on blur yet omit
-                     * compositionend. Only a Send-caused blur enables this fallback;
-                     * ordinary composition and physical Ctrl/Cmd+Enter continue to
-                     * wait for compositionend.
-                     *
-                     * The delay is load-bearing, not cosmetic. setTimeout(..., 0)
-                     * yields ONE macrotask, but a real compositionend arrives several
-                     * macrotasks later, so a zero delay made this recovery outrun the
-                     * primary path and commit every ordinary Send itself -- breaking
-                     * the F2/F3-IME-One-Tap contract, where compositionend
-                     * is the one fulfilling event. A real compositionend follows its
-                     * blur inside one frame; this waits ~15 frames, so the normal path
-                     * always wins and this only ever runs when the IME truly sent
-                     * nothing. Its handler clears this timer.
-                     *
-                     * Capture the composition's session and recheck it before
-                     * committing so this recovery path cannot cross panes.
-                     */
-                    if (mobileSendBlurredComposition) {
-                        const queuedFor = mobileComposingSession;
-                        if (mobileSendFallbackTimer !== null) {
-                            clearTimeout(mobileSendFallbackTimer);
-                        }
-                        mobileSendFallbackTimer = setTimeout(() => {
-                            mobileSendFallbackTimer = null;
-                            if (!mobileSendQueued || !mobileComposing) return;
-                            if (queuedFor !== null && queuedFor !== composerTargetKey()) {
-                                mobileSendQueued = false;
-                                mobileSendBlurredComposition = false;
-                                return;
-                            }
-                            mobileSendQueued = false;
-                            mobileSendBlurredComposition = false;
-                            mobileComposing = false;
-                            mobileComposingSession = null;
-                            commitMobileInput();
-                        }, 250);
-                    }
+                    queueSend();
                     return;
                 }
-
-                mobileSendBlurredComposition = false;
                 commitMobileInput();
             });
         }
@@ -3237,6 +3538,14 @@
                     btn.setAttribute('aria-pressed', armed ? 'true' : 'false');
                     btn.classList.toggle('is-armed', armed);
                 });
+                // Tapping the box closes the keypad, so its dock button carries
+                // the armed key until the next character takes it.
+                const armedKey = { ctrl: 'Ctrl', alt: 'Alt' }[name] || '';
+                const keypadLabel = window.i18n ? i18n.t('terminal.keypad') : 'Function keys';
+                mobileKeypadBtn.classList.toggle('is-armed', armedKey !== '');
+                mobileKeypadBtn.querySelector('.btn-label').textContent = armedKey;
+                mobileKeypadBtn.setAttribute('aria-label',
+                    armedKey ? `${armedKey}, ${keypadLabel}` : keypadLabel);
             };
 
             const setKeypad = (open) => {
@@ -3254,11 +3563,11 @@
                     // what makes iOS retract its keyboard so the sheet has the room.
                     if (mobileInput) mobileInput.blur();
                 } else {
-                    // Every close path converges here: dock toggle, head close,
-                    // system-keyboard transition and session switch. A modifier
-                    // belongs to this one visible keypad interaction only; keeping
-                    // it armed after the keypad disappears would make an ordinary
-                    // character after reopen unexpectedly become Ctrl/Alt input.
+                    // Every close path converges here: dock toggle, head close
+                    // and session switch. A modifier left armed by them would
+                    // make an ordinary character unexpectedly become Ctrl/Alt
+                    // input. The one close that keeps it is the tap on the box,
+                    // which is how the letter gets typed (its focus handler).
                     setArmedModifier(null);
                     // Deliberately NO focus here. This button toggles the function
                     // keypad and nothing else. Focusing the box is what makes iOS
@@ -3330,11 +3639,7 @@
                 return null;
             };
 
-            const emitModified = (ch) => {
-                // Telex safety: a composition in flight is local by construction.
-                // No modifier may be applied to it and no synthetic byte may be
-                // emitted, or the composed syllable would be corrupted.
-                if (mobileComposing) return false;
+            const emitModified = (ch, modifier = armedModifier) => {
                 /*
                  * Broadcast owns only the shared composer's explicit Send. A sticky
                  * Control sequence cannot use BroadcastInput.sendAll: that
@@ -3346,15 +3651,21 @@
                 if (window.BroadcastInput?.open === true) return false;
                 const active = SessionManager.getActiveSession();
                 if (!active || !window.socket) return false;
-                const data = armedModifier === 'ctrl' ? controlByte(ch) : `\x1b${ch}`;
+                const data = modifier === 'ctrl' ? controlByte(ch) : `\x1b${ch}`;
                 if (data === null) return false;
-                // A sticky Ctrl/Alt sequence is a deliberate write.
-                window.emitTerminalInput(active, data);
-                // Ctrl+U kills the line the composer mirrors, so the box and
-                // the mirror empty with it. This is the keypad's line-clear:
-                // the sticky Ctrl already encodes it, so no 17th key is added
-                // to a frame the owner fixed at 2 x 8.
-                if (data === KILL_LINE) composerLineCleared(active);
+                // Ctrl+C and Ctrl+U clear the line the composer mirrors, so the
+                // box and the mirror empty with it. The sticky Ctrl encodes
+                // them, so no 17th key is added to a frame the owner fixed at
+                // 2 x 8.
+                if (LINE_CLEARERS.includes(data)) {
+                    window.emitTerminalInput(active, data, () => {
+                        stateFor(active).confirmed = '';
+                    });
+                    composerLineCleared(active);
+                } else {
+                    window.emitTerminalInput(active, data);
+                    followLineAfterKey(active);
+                }
                 return true;
             };
 
@@ -3364,19 +3675,15 @@
             // local draft: it left as a control sequence, so a copy in the box
             // would be a phantom edit.
             //
+            let modifiedComposition = false;
             if (mobileInput) {
-                // Some IMEs emit compositionstart without a matching beforeinput.
-                // Clear independently here so an armed modifier cannot survive into
-                // or past a Vietnamese composition.
-                mobileInput.addEventListener('compositionstart', () => {
-                    setArmedModifier(null);
-                });
-
                 mobileInput.addEventListener('beforeinput', (e) => {
                     if (!armedModifier) return;
-                    // A composition must reach the terminal unchanged. An armed
-                    // modifier is ignored AND cleared rather than applied to it.
+                    // A keyboard that composes even a single letter: the letter
+                    // is the key, so the composition is dropped from the box
+                    // (its `input` below) and never reaches the terminal.
                     if (e.isComposing || mobileComposing) {
+                        modifiedComposition = e.data?.length === 1 && emitModified(e.data);
                         setArmedModifier(null);
                         return;
                     }
@@ -3396,6 +3703,15 @@
                     setArmedModifier(null);
                     if (consumed) e.preventDefault();
                 });
+
+                mobileInput.addEventListener('input', (e) => {
+                    if (!modifiedComposition) return;
+                    modifiedComposition = false;
+                    e.stopImmediatePropagation();
+                    mobileComposing = false;
+                    mobileComposingSession = null;
+                    mobileInput.value = stateFor(boundKey).draft;
+                }, true);
 
                 // Paste/drop precede beforeinput on supporting engines and can occur
                 // without it on others. Either operation consumes the modifier but
@@ -3424,10 +3740,43 @@
 
                 // Tapping the composer is the explicit transition from the
                 // function keypad back to the system keyboard. Close through the
-                // same state owner BEFORE the browser raises the keyboard, which
-                // also guarantees an armed modifier cannot cross that transition.
+                // same state owner BEFORE the browser raises the keyboard. An
+                // armed modifier crosses it: the keypad has no letters, so this
+                // is the only way to its Ctrl+C.
                 mobileInput.addEventListener('focus', () => {
-                    if (keypadOpen()) setKeypad(false);
+                    if (!keypadOpen()) return;
+                    const armed = armedModifier;
+                    setKeypad(false);
+                    setArmedModifier(armed);
+                });
+
+                /*
+                 * A HARDWARE KEYBOARD on a touch shell. The composer is the only
+                 * place a key can land there, so the keys a text box has no use
+                 * for go on to the terminal, encoded as the keypad's are: Esc,
+                 * Tab, Ctrl+letter, and Up/Down while there is nothing in the
+                 * box to move through. The box keeps its own editing keys --
+                 * the clipboard ones are Cmd on a Mac or an iPad, whose text
+                 * fields take Ctrl+A/E for the ends of the line instead.
+                 */
+                const boxCtrlKeys = TerminalManager.isMacPlatform() ? 'abefk' : 'avxyz';
+                mobileInput.addEventListener('keydown', (e) => {
+                    if (e.isComposing || mobileComposing || e.metaKey || e.altKey
+                            || window.BroadcastInput?.open === true
+                            || streamTarget() === null) return;
+                    const letter = e.key.toLowerCase();
+                    if (e.ctrlKey && !e.shiftKey && /^[a-z]$/.test(letter)) {
+                        const copies = letter === 'c' && !TerminalManager.isMacPlatform()
+                            && mobileInput.selectionStart !== mobileInput.selectionEnd;
+                        if (copies || boxCtrlKeys.includes(letter)
+                                || !emitModified(letter, 'ctrl')) return;
+                    } else if (!e.ctrlKey && (e.key === 'Escape' || e.key === 'Tab'
+                            || (/^Arrow(Up|Down)$/.test(e.key) && mobileInput.value === ''))) {
+                        sendTerminalKey(e.key, { shiftKey: e.shiftKey });
+                    } else {
+                        return;
+                    }
+                    e.preventDefault();
                 });
             }
 
@@ -3451,13 +3800,35 @@
             mobileKeypadBtn.addEventListener('pointerdown', holdFocus);
             mobileKeypadBtn.addEventListener('mousedown', holdFocus);
 
+            // One named key, encoded by xterm for the mode the program is in.
+            const sendTerminalKey = (key, modifiers) => {
+                const active = SessionManager.getActiveSession();
+                const textarea = SessionManager.getActiveTerminal()?.element
+                    ?.querySelector('.xterm-helper-textarea');
+                if (!textarea) return;
+                // keyCode/which are legacy but xterm 5.3.0 still reads them.
+                const legacy = {
+                    ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
+                    Home: 36, End: 35, PageUp: 33, PageDown: 34,
+                    Tab: 9, Escape: 27, Delete: 46,
+                }[key] || 0;
+                textarea.dispatchEvent(new KeyboardEvent('keydown', {
+                    key: key,
+                    code: key,
+                    keyCode: legacy,
+                    which: legacy,
+                    ...modifiers,
+                    bubbles: true,
+                    cancelable: true,
+                }));
+                // Completion and history rewrite the line the box mirrors.
+                if (['Tab', 'ArrowUp', 'ArrowDown'].includes(key)) followLineAfterKey(active);
+            };
+
             const sendKeypadKey = (button) => {
                 const active = SessionManager.getActiveSession();
                 if (!active) {
-                    // Same untranslated string the other no-session guards use
-                    // (app.js:250/1288/1306/1323) rather than a new i18n key for
-                    // one edge case.
-                    showNotification('No active session', 'warning');
+                    showNotification(i18n.t('session.noActive'), 'warning');
                     return;
                 }
 
@@ -3472,8 +3843,6 @@
                     if (window.socket) {
                         // A keypad key is a deliberate write.
                         window.emitTerminalInput(active, seq);
-                        // ^U killed the line the composer mirrors.
-                        if (seq === KILL_LINE) composerLineCleared(active);
                     }
                     setArmedModifier(null);
                     return;
@@ -3481,33 +3850,15 @@
 
                 const key = button.getAttribute('data-key');
                 if (!key) return;
-                const terminal = SessionManager.getActiveTerminal();
-                const textarea = terminal && terminal.element
-                    ? terminal.element.querySelector('.xterm-helper-textarea')
-                    : null;
-                if (!textarea) return;
-                // keyCode/which are legacy but xterm 5.3.0 still reads them.
-                const legacy = {
-                    ArrowUp: 38, ArrowDown: 40, ArrowLeft: 37, ArrowRight: 39,
-                    Home: 36, End: 35, PageUp: 33, PageDown: 34,
-                    Tab: 9, Escape: 27, Delete: 46,
-                }[key] || 0;
                 // An armed modifier also applies to a keypad key (Ctrl-ArrowRight
                 // is a real binding), and is consumed by that one key like any
-                // other. xterm does the encoding, as it does for the bare key.
-                const ctrlKey = armedModifier === 'ctrl';
-                const altKey = armedModifier === 'alt';
+                // other.
+                const modifiers = {
+                    ctrlKey: armedModifier === 'ctrl',
+                    altKey: armedModifier === 'alt',
+                };
                 setArmedModifier(null);
-                textarea.dispatchEvent(new KeyboardEvent('keydown', {
-                    key: key,
-                    code: key,
-                    keyCode: legacy,
-                    which: legacy,
-                    ctrlKey: ctrlKey,
-                    altKey: altKey,
-                    bubbles: true,
-                    cancelable: true,
-                }));
+                sendTerminalKey(key, modifiers);
             };
 
             mobileKeypad.addEventListener('pointerdown', (e) => {
@@ -3900,10 +4251,11 @@
                 ? SessionManager.getActiveSession() : null;
             // getActiveSession returns the ID, not the record (session-manager.js:2495).
             const s = id && SessionManager.sessions ? SessionManager.sessions[id] : null;
-            const host = s && (s.displayName || s.host);
             const prevTarget = currentNotepadTarget;
-            currentNotepadTarget = host || id || null;
-            notepadMetaHost.textContent = host ? ` · ${host}` : '';
+            // The bucket is the endpoint, which a rename does not move; the
+            // name is only what the subtitle shows.
+            currentNotepadTarget = s ? `${s.username}@${s.host}:${s.port}` : null;
+            notepadMetaHost.textContent = s ? ` · ${s.displayName || s.host}` : '';
 
             // Per-server notes are keyed by target, so a connection switch must
             // rebind the content. Global notes are the same text everywhere and
@@ -3970,6 +4322,7 @@
             }
         });
         document.addEventListener('sshdeck:active-session-changed', refreshNotepadHost);
+        document.addEventListener('sshdeck:session-renamed', refreshNotepadHost);
 
         const updateSaveStatus = (status) => {
             if (!saveStatus) return;
@@ -3986,6 +4339,9 @@
                     saveStatus.className = 'notepad-save-status';
                     saveStatus.textContent = '';
                 }, 2000);
+            } else if (status === 'failed') {
+                saveStatus.textContent = st('notepad.saveFailed', 'Failed to save note');
+                saveStatus.className = 'notepad-save-status failed';
             }
         };
         // Published so the shared-scope ACK handler (flushNotepadSave) can clear
@@ -4016,7 +4372,7 @@
             // A foreign frame that arrived while the box was focused was deferred
             // (browser test §D); apply it now that the caret has left the box, but
             // never over an unsent local save still waiting to go out.
-            if (deferredNotepadFrame && !notepadPendingSaveTimer) {
+            if (deferredNotepadFrame && !notepadHasUnsaved()) {
                 const frame = deferredNotepadFrame;
                 deferredNotepadFrame = null;
                 applyNotepadFrame(frame);
@@ -4104,7 +4460,7 @@
         if (!window.socket) {
             return;
         }
-        if (notepadSaveInFlight) {
+        if (notepadInFlight) {
             // Coalesce: only the newest pending edit needs to reach the server.
             notepadQueuedSave = req;
             return;
@@ -4138,7 +4494,7 @@
         })) {
             req.base_revision = notepadDataRevision;
         }
-        notepadSaveInFlight = true;
+        notepadInFlight = req;
         // base_revision makes the save conditional: the server only applies it
         // if nobody else saved since this device last synced.
         window.socket.emit('save_notepad', {
@@ -4147,9 +4503,28 @@
             mode: req.mode,
             target_id: req.target_id,
         }, (ack) => {
-            notepadSaveInFlight = false;
+            if (notepadInFlight !== req) return;
+            notepadInFlight = null;
             handleNotepadSaveAck(req, ack);
         });
+    }
+
+    /*
+     * socket.io forgets the ACK of a save that was on its way when the link
+     * went, so the save would stay in flight for good and every later one
+     * behind it. It goes again, as the newest text of that note; emitted while
+     * disconnected, it is the first thing sent on the next connection.
+     */
+    function resendCutNotepadSave() {
+        const cut = notepadInFlight;
+        if (!cut) return;
+        notepadInFlight = null;
+        let next = cut;
+        if (sameNotepadBucket(notepadQueuedSave, cut)) {
+            next = notepadQueuedSave;
+            notepadQueuedSave = null;
+        }
+        flushNotepadSave({ ...next, cutText: cut.text });
     }
 
     /*
@@ -4162,15 +4537,11 @@
      */
     function handleNotepadSaveAck(req, ack) {
         const updateSaveStatus = window.__notepadUpdateSaveStatus;
-        if (!ack || typeof ack !== 'object') {
-            if (updateSaveStatus) updateSaveStatus('saved');
-            drainQueuedNotepadSave(req, null);
-            return;
-        }
-        if (ack.error) {
+        if (!ack || typeof ack !== 'object' || ack.error) {
             showNotification(window.i18n
                 ? i18n.t('notepad.saveFailed')
                 : 'Failed to save note', 'error');
+            if (updateSaveStatus) updateSaveStatus('failed');
             drainQueuedNotepadSave(req, null);
             return;
         }
@@ -4179,6 +4550,14 @@
         const bucketIsCurrent = sameNotepadBucket(req, {
             mode: currentNotepadMode, target_id: currentNotepadTarget,
         });
+        if (ack.applied === false && req.cutText !== undefined && ack.notepad === req.cutText) {
+            // Refused over this page's own text: the save that was cut off had
+            // reached the server. Only what was typed since is missing there.
+            if (bucketIsCurrent) notepadDataRevision = revision;
+            flushNotepadSave({ text: req.text, mode: req.mode, target_id: req.target_id,
+                base_revision: revision });
+            return;
+        }
         /*
          * IS THE USER STILL IN THIS NOTE? A refusal that lands while they are
          * typing must not take their words away: the box is focused, or a save
@@ -4247,10 +4626,13 @@
             if (revision !== null && bucketIsCurrent) {
                 notepadDataRevision = revision;
             }
-            // A frame held for blur described the note BEFORE this write, so
-            // painting it later would undo what was just saved.
+            // A frame held back describes the note BEFORE this write, and
+            // painting it would undo what was just saved -- unless another
+            // device has saved since.
             if (deferredNotepadFrame && bucketIsCurrent) {
+                const held = deferredNotepadFrame;
                 deferredNotepadFrame = null;
+                if (held.revision > revision) adoptNotepadFrame(held);
             }
             if (updateSaveStatus) updateSaveStatus('saved');
         }
@@ -4447,7 +4829,7 @@
                 () => workspace.style.removeProperty('--notepad-width'),
                 () => !TerminalManager.sidePanelOpen());
             localStorage.removeItem('workspace-notepad-width');
-            showNotification('Layout reset to default', 'info');
+            showNotification(i18n.t('terminal.layoutReset'), 'info');
 
             if (SessionManager.hasAnySessions()) {
                 const activeSessionId = SessionManager.getActiveSession();
@@ -4465,8 +4847,9 @@
         const form = document.getElementById('dropUploadForm');
         const fileNameInput = document.getElementById('dropUploadFileName');
         const pathInput = document.getElementById('dropUploadPath');
+        const pathLabel = document.querySelector('label[for="dropUploadPath"]');
         const modal = document.getElementById('dropUploadModal');
-        let pendingFile = null;
+        let pending = null;     // { sessionId, items, file }: file for a single one
 
         if (!overlay || !form || !modal) {
             return;
@@ -4541,7 +4924,7 @@
                  * that could not be constructed, because binary-transfer-client.js
                  * never exported its class onto window.
                  */
-                showNotification('No active session for upload', 'warning');
+                showNotification(i18n.t('files.uploadNoSession'), 'warning');
                 const connectionModal = document.getElementById('connectionModal');
                 if (connectionModal && window.ModalManager) {
                     window.ModalManager.open(connectionModal);
@@ -4549,13 +4932,22 @@
                 return;
             }
 
-            const file = e.dataTransfer.files && e.dataTransfer.files[0];
-            if (!file) {
+            const files = ensureFileManager();
+            const items = files.droppedItems(e.dataTransfer);
+            if (!items.length) {
                 return;
             }
-            pendingFile = file;
-            fileNameInput.value = file.name;
-            pathInput.value = `./${file.name}`;
+            // Into the folder on screen; without one, the home directory.
+            const shown = files.isInlineOpen() && files.panes.inline.sessionId === active
+                ? files.panes.inline.path : '.';
+            const single = items.length === 1 && !items[0].isDirectory;
+            pending = { sessionId: active, items, file: single ? e.dataTransfer.files[0] : null };
+            const names = items.map(item => item.name).join(', ');
+            fileNameInput.value = items.length > 1 ? `${items.length}: ${names}` : names;
+            pathInput.value = single ? files.joinPath(shown, items[0].name) : files.joinPath(shown, '');
+            pathLabel.dataset.i18n = single ? 'files.remotePath' : 'files.remoteFolder';
+            pathLabel.textContent = window.i18n ? i18n.t(pathLabel.dataset.i18n)
+                : (single ? 'Remote Path' : 'Remote Folder');
 
             if (window.ModalManager) {
                 window.ModalManager.open(modal);
@@ -4566,18 +4958,22 @@
 
         form.addEventListener('submit', (e) => {
             e.preventDefault();
-            const active = SessionManager.getActiveSession();
-            if (!active || !pendingFile) {
-                showNotification('No active session for upload', 'warning');
+            if (!pending) {
+                showNotification(i18n.t('files.uploadNoSession'), 'warning');
                 return;
             }
             const remotePath = pathInput.value.trim();
             if (!remotePath) {
-                showNotification('Remote path required', 'error');
+                showNotification(i18n.t('files.needRemotePath'), 'error');
                 return;
             }
-            FileTransferManager.uploadFile(active, pendingFile, remotePath);
-            pendingFile = null;
+            const { sessionId, items, file } = pending;
+            if (file) {
+                FileTransferManager.uploadFile(sessionId, file, remotePath);
+            } else {
+                ensureFileManager().uploadDesktopItemsToSSH(items, { sessionId, path: remotePath });
+            }
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4586,7 +4982,7 @@
         });
 
         document.getElementById('cancelDropUploadBtn').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4595,7 +4991,7 @@
         });
 
         document.getElementById('closeDropUploadModal').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4608,16 +5004,21 @@
         const modal = document.getElementById('shortcutsModal');
         const list = document.getElementById('shortcutsList');
         const shortcuts = [
-            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
-            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { headingKey: 'shortcuts.inTerminal' },
+            { keys: 'Ctrl+Shift+F', labelKey: 'shortcuts.searchTerminal' },
+            { keys: 'Ctrl+Shift+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+Shift+L', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+Shift+E', labelKey: 'shortcuts.newConnection' },
+            { keys: 'Ctrl+Shift+]', labelKey: 'shortcuts.nextTab' },
+            { keys: 'Ctrl+Shift+[', labelKey: 'shortcuts.previousTab' },
             { keys: 'Ctrl+?', labelKey: 'shortcuts.showShortcuts' },
-            { keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.newConnection' },
-            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'Ctrl/Cmd+C', labelKey: 'shortcuts.copyTerminal' },
             { keys: 'Ctrl/Cmd+V', labelKey: 'shortcuts.pasteTerminal' },
+            { headingKey: 'shortcuts.outsideTerminal' },
             { keys: 'Ctrl+1-9', labelKey: 'shortcuts.switchTab' },
-            { keys: 'Ctrl+Tab', labelKey: 'shortcuts.nextTab' },
-            { keys: 'Ctrl+Shift+Tab', labelKey: 'shortcuts.previousTab' },
+            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'F2', labelKey: 'shortcuts.renameFile' },
             { keys: 'F5', labelKey: 'shortcuts.transferFile' },
             { keys: 'F7', labelKey: 'shortcuts.newFolder' },
@@ -4633,6 +5034,13 @@
         const renderShortcuts = () => {
             list.innerHTML = '';
             shortcuts.forEach(shortcut => {
+                if (shortcut.headingKey) {
+                    const heading = document.createElement('h3');
+                    heading.className = 'shortcuts-heading';
+                    heading.textContent = i18n.t(shortcut.headingKey);
+                    list.appendChild(heading);
+                    return;
+                }
                 const row = document.createElement('div');
                 row.className = 'shortcut-row';
                 const label = window.i18n ? i18n.t(shortcut.labelKey) : shortcut.labelKey;
@@ -4662,8 +5070,9 @@
         }
 
         const actions = [
-            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+N', action: () => document.getElementById('newConnectionBtn').click() },
-            { labelKey: 'commands.library', hint: 'F1', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
+            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+E', action: () => document.getElementById('newConnectionBtn').click() },
+            { labelKey: 'shortcuts.searchTerminal', hint: 'Ctrl+Shift+F', action: () => TerminalSearch.open() },
+            { labelKey: 'commands.library', hint: 'Ctrl+Shift+L', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
             { labelKey: 'files.fileTransfer', hint: '', action: () => document.getElementById('fileTransferBtn').click() },
             { labelKey: 'keys.manageKeys', hint: '', action: () => document.getElementById('manageKeysBtn').click() },
             { labelKey: 'auth.changePassword', hint: '', action: () => window.SettingsView?.open('account') },
@@ -4737,8 +5146,6 @@
                     item.action();
                     closePalette();
                 }
-            } else if (e.key === 'Escape') {
-                closePalette();
             }
         });
 
@@ -4813,7 +5220,8 @@
         reconnectBar.id = 'reconnectBar';
         reconnectBar.className = 'reconnect-bar';
         reconnectBar.style.display = 'none';
-        reconnectBar.innerHTML = '<span class="reconnect-text">Connection lost. Reconnecting...</span>';
+        reconnectBar.innerHTML = '<span class="reconnect-text" data-i18n="socket.lost"></span>';
+        reconnectBar.firstChild.textContent = i18n.t('socket.lost');
         const header = document.querySelector('.header');
         if (header) {
             header.after(reconnectBar);
@@ -4841,28 +5249,11 @@
         // click straight to #newConnectionBtn -- two buttons, two labels, one
         // action. It is gone; the labelled Connect button is the one that stays.
 
-        document.getElementById('closeConnectionModal').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            // ONE owner for all four dismissal routes (X, Cancel, outside click,
-            // failed connect): clears Reset's meta, cancels the exact reconnect
-            // claim that owns this modal, and hides the intent banner. Nothing is
-            // destroyed — the session or candidate chip was deliberately left
-            // intact while the form was open.
-            SessionManager.resetConnectionModalIntent();
-        });
-
-        document.getElementById('cancelConnectionBtn').addEventListener('click', () => {
-            window.ModalManager.close(document.getElementById('connectionModal'));
-            setConnectLoading(false);
-            currentConnectRequestId = null;
-            clearPaneQueue();
-            if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-            SessionManager.resetConnectionModalIntent();
-        });
+        // Escape and the backdrop press the X (ModalManager.dismiss).
+        document.getElementById('closeConnectionModal')
+            .addEventListener('click', dismissConnectionForm);
+        document.getElementById('cancelConnectionBtn')
+            .addEventListener('click', dismissConnectionForm);
 
         document.getElementById('connectionForm').addEventListener('submit', (e) => {
             e.preventDefault();
@@ -4876,7 +5267,7 @@
             const targetPane = pendingPaneIndex;
 
             if (!host || !username) {
-                showNotification('Host and username are required', 'error');
+                showNotification(i18n.t('connect.needHostUser'), 'error');
                 return;
             }
 
@@ -4909,13 +5300,13 @@
                         host, port, username, jumpHostId: jumpHostId || null,
                     }));
             if (authType === 'password' && !password && !savedPassword) {
-                showNotification('Password is required', 'error');
+                showNotification(i18n.t('connect.needPassword'), 'error');
                 document.getElementById('passwordInput').focus();
                 return;
             }
 
             if (authType === 'key' && !keyId) {
-                showNotification('SSH key is required', 'error');
+                showNotification(i18n.t('connect.needKey'), 'error');
                 return;
             }
 
@@ -4924,7 +5315,7 @@
             if (jumpHostId) {
                 const jh = window.JumpHostManager ? window.JumpHostManager.getById(jumpHostId) : null;
                 if (!jh) {
-                    showNotification('Selected jump host not found', 'error');
+                    showNotification(i18n.t('connect.jumpNotFound'), 'error');
                     return;
                 }
                 proxyJump = {
@@ -4938,7 +5329,7 @@
                     const jumpSaved = selectedProfile?.has_jump_password === true
                         && selectedProfile.jump_host_id === jumpHostId;
                     if (!jhPass && !jumpSaved) {
-                        showNotification('Jump host password is required', 'error');
+                        showNotification(i18n.t('connect.needJumpPassword'), 'error');
                         document.getElementById('jumpHostPasswordInput').focus();
                         return;
                     }
@@ -5073,14 +5464,15 @@
              */
             if (reconnectMeta && !resetMeta) {
                 connectionData.use_tmux = !!reconnectMeta.tmuxSessionName;
+                // The SOURCE session id travels with every reconnect. The
+                // server replaces the transport of a session that still runs
+                // under that id, and binds a tmux name to exactly this row --
+                // same session, same host/port/username -- refusing one that
+                // belongs to any other session rather than connecting fresh
+                // under Reconnect's label.
+                connectionData.session_id = reconnectMeta.sessionId;
                 if (reconnectMeta.tmuxSessionName) {
                     connectionData.reconnect_tmux_name = reconnectMeta.tmuxSessionName;
-                    // The SOURCE session id travels with every reattach
-                    // claim. The server binds the claim to exactly this row --
-                    // same session, same host/port/username -- and refuses a
-                    // name that belongs to any other session rather than
-                    // dropping it and connecting fresh under Reconnect's label.
-                    connectionData.session_id = reconnectMeta.sessionId;
                     if (reconnectMeta.fromCandidate) {
                         connectionData.from_candidate = true;
                     }
@@ -5089,16 +5481,6 @@
                     connectionData.display_name = reconnectMeta.displayName;
                 }
             }
-
-            const connectBtn = document.getElementById('connectBtn');
-            const originalText = connectBtn.textContent;
-            connectSeconds = 0;
-            connectStageText = null;
-            connectBtn.textContent = 'Connecting... 0s';
-            connectTimer = setInterval(() => {
-                connectSeconds++;
-                connectBtn.textContent = `${connectStageText || 'Connecting...'} ${connectSeconds}s`;
-            }, 1000);
 
             /*
              * NO endpoint-wide candidate sweep here.
@@ -5177,9 +5559,9 @@
         });
 
         document.getElementById('deleteProfileBtn').addEventListener('click', (e) => {
-            const profileId = e.target.dataset.profileId;
-            if (profileId) {
-                ProfileManager.deleteProfile(profileId);
+            // The press lands on the button's word or icon, not on the button.
+            const profileId = e.currentTarget.dataset.profileId;
+            if (profileId && ProfileManager.deleteProfile(profileId)) {
                 window.clearConnectionProfileState();
             }
         });
@@ -5238,7 +5620,7 @@
             const keyContent = document.getElementById('keyContentInput').value;
 
             if (!name || !keyContent) {
-                showNotification('Key name and content are required', 'error');
+                showNotification(i18n.t('keys.needNameContent'), 'error');
                 return;
             }
 
@@ -5273,11 +5655,11 @@
             const authType = document.querySelector('input[name="jhAuthType"]:checked').value;
             const keyId = document.getElementById('jhKeySelect').value;
             if (!name || !host || !username) {
-                showNotification('Name, host and username are required', 'error');
+                showNotification(i18n.t('jumphosts.needFields'), 'error');
                 return;
             }
             if (authType === 'key' && !keyId) {
-                showNotification('SSH key is required', 'error');
+                showNotification(i18n.t('connect.needKey'), 'error');
                 return;
             }
             if (window.JumpHostManager) {
@@ -5335,28 +5717,12 @@
         async function submitLogout() {
             if (logoutSubmitting) return;
             logoutSubmitting = true;
-            let csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            let csrfToken;
             try {
-                const resp = await fetch(APP_ROOT + '/api/auth/csrf', {
-                    method: 'GET',
-                    credentials: 'same-origin',
-                    cache: 'no-store',
-                    headers: { 'Accept': 'application/json' },
-                });
-                if (resp.redirected && /\/login(\b|\?|#|$)/.test(resp.url)) {
-                    window.location.assign(resp.url);
-                    return;
-                }
-                if (resp.ok) {
-                    const data = await resp.json().catch(() => null);
-                    if (data && typeof data.csrf_token === 'string' && data.csrf_token) {
-                        csrfToken = data.csrf_token;
-                        const meta = document.querySelector('meta[name="csrf-token"]');
-                        if (meta) meta.setAttribute('content', csrfToken);
-                    }
-                }
-            } catch (_e) {
-                // Offline or static fixture: fall back to the meta CSRF token.
+                csrfToken = await freshCsrfToken();
+            } catch (error) {
+                window.location.assign(error.loginUrl);
+                return;
             }
             const form = document.createElement('form');
             form.method = 'POST';
@@ -5408,17 +5774,47 @@
 
         window.addEventListener('click', (e) => {
             if (e.target.classList.contains('modal')) {
-                window.ModalManager.close(e.target);
-                if (e.target.id === 'connectionModal') {
-                    clearPaneQueue();
-                    if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-                    // Same single owner as the X / Cancel buttons.
-                    SessionManager.resetConnectionModalIntent();
-                }
+                window.ModalManager.dismiss(e.target);
             }
         });
 
+        /*
+         * The shortcuts that work everywhere, the terminal included. A shell,
+         * vim or claude needs the plain Ctrl and function keys, and a browser
+         * keeps Ctrl+Tab, Ctrl+N, T and W (and their Shift forms) for itself.
+         * Ctrl+Shift with a letter or a bracket is neither: xterm sends
+         * nothing for it (nor for Ctrl+/ and Ctrl+?) and lets it through to here.
+         * Read by `code`, the key's place: Shift changes what a key types.
+         */
+        const stepSession = (step) => {
+            const ids = SessionManager.switchableSessionIds();
+            if (ids.length === 0) return;
+            const index = ids.indexOf(SessionManager.activeSessionId);
+            SessionManager.switchSession(ids[(index + step + ids.length) % ids.length]);
+        };
+        const GLOBAL_SHORTCUTS = {
+            KeyF: () => TerminalSearch.toggle(),
+            KeyK: () => openPalette(),
+            KeyL: () => CommandLibrary.toggleLibrary(),
+            KeyE: () => document.getElementById('newConnectionBtn').click(),
+            BracketRight: () => stepSession(1),
+            BracketLeft: () => stepSession(-1),
+        };
+
         document.addEventListener('keydown', (e) => {
+            const run = GLOBAL_SHORTCUTS[e.code];
+            if (run && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey
+                && !window.ModalManager.activeModal) {
+                e.preventDefault();
+                run();
+                return;
+            }
+            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
+                e.preventDefault();
+                openShortcuts();
+                return;
+            }
+
             const tag = document.activeElement?.tagName;
             if ((tag === 'INPUT' || tag === 'TEXTAREA') && e.key !== 'F1' && e.key !== 'Escape') {
                 return;
@@ -5443,18 +5839,6 @@
                 }
             }
 
-            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
-                e.preventDefault();
-                if (openShortcuts) {
-                    openShortcuts();
-                }
-            }
-
-            if (e.ctrlKey && e.shiftKey && e.key === 'N') {
-                e.preventDefault();
-                document.getElementById('newConnectionBtn').click();
-            }
-
             if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '9') {
                 e.preventDefault();
                 const index = parseInt(e.key) - 1;
@@ -5464,25 +5848,16 @@
                 }
             }
 
-            if (e.ctrlKey && e.key === 'Tab') {
-                e.preventDefault();
-                const tabs = Array.from(document.querySelectorAll('.session-tab'));
-                const activeIndex = tabs.findIndex(t => t.classList.contains('active'));
-                if (tabs.length > 0) {
-                    const nextIndex = e.shiftKey
-                        ? (activeIndex - 1 + tabs.length) % tabs.length
-                        : (activeIndex + 1) % tabs.length;
-                    tabs[nextIndex].click();
-                }
-            }
-
-            if (e.key === 'Escape') {
+            // Escape during an IME composition cancels the composition.
+            if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
                 if (TerminalSearch.isOpen) {
                     TerminalSearch.close();
                 } else {
-                    document.querySelectorAll('.modal.show').forEach(modal => {
-                        window.ModalManager.close(modal);
-                    });
+                    const modal = window.ModalManager.topmost();
+                    if (modal) {
+                        e.preventDefault();
+                        window.ModalManager.dismiss(modal);
+                    }
                 }
             }
 
@@ -5514,6 +5889,8 @@
         };
 
         openPalette = setupCommandPalette();
+        document.getElementById('searchTerminalBtn')
+            ?.addEventListener('click', () => TerminalSearch.open());
 
         document.getElementById('closeCommandPaletteModal')?.addEventListener('click', () => {
             window.ModalManager.close(document.getElementById('commandPaletteModal'));

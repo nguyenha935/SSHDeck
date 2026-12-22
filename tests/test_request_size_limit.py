@@ -116,8 +116,12 @@ def test_the_signed_in_upload_reaches_its_view(signed_in):
 
 
 def test_an_upload_over_its_cap_is_refused_unread_in_json(app, signed_in):
+    # RESTATED: the body also holds the form fields and their boundaries, so a
+    # file of exactly the cap is a slightly larger body. The file itself is
+    # still held to the cap, in the view (tests/test_file_writes.py).
     app.config['WTF_CSRF_ENABLED'] = True
-    response, body = post_body(signed_in, '/api/upload', config.MAX_UPLOAD_SIZE + 1,
+    response, body = post_body(signed_in, '/api/upload',
+                               config.MAX_UPLOAD_SIZE + 64 * 1024 + 1,
                                'multipart/form-data; boundary=b')
     assert response.status_code == 413
     assert response.get_json() == {'error': 'File too large. Maximum: 100MB'}
@@ -261,20 +265,28 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
 
     written = {}
     class FakeRF:
+        _reqs = ()
         def __init__(self, path):
             self.path = path
             written[path] = bytearray()
         def __enter__(self): return self
         def __exit__(self, *a): return False
+        def set_pipelined(self, on): pass
         def write(self, data): written[self.path].extend(data)
+    # RESTATED: an upload lands in a temp file and is renamed, so the fake
+    # server has those calls too.
     class FakeSFTP:
         def file(self, path, mode): return FakeRF(path)
+        def normalize(self, path): return path
+        def stat(self, path): raise FileNotFoundError(path)
+        def rename(self, old, new): written[new] = written.pop(old)
+        def remove(self, path): del written[path]
 
     @contextmanager
     def fake_sess(_sid):
-        yield FakeSFTP(), 'session'
+        yield FakeSFTP()
 
-    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', fake_sess)
 
     # 0-byte upload succeeds cleanly without ZeroDivisionError.
     resp = signed_in.post('/api/upload', data={
@@ -292,6 +304,7 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
         's-zero', 'big.bin', io.BytesIO(b'z' * 2048), '/tmp/big.bin',
         total_size=1024, max_bytes=1024)
     assert ok is False and 'File too large' in err
+    assert list(written) == ['/tmp/empty.txt']
 
     # Internal SFTP error details are filtered to safe JSON messages.
     monkeypatch.setattr(sftp_handler, 'upload_file_stream',
@@ -327,6 +340,7 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
     written = {}
 
     class FakeRF:
+        _reqs = ()
         def __init__(self, path):
             self.path = path
             written[path] = bytearray()
@@ -337,6 +351,9 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
         def __exit__(self, *a):
             return False
 
+        def set_pipelined(self, on):
+            pass
+
         def write(self, data):
             written[self.path].extend(data)
 
@@ -346,9 +363,9 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
 
     @contextmanager
     def fake_sess(_sid):
-        yield FakeSFTP(), 'session'
+        yield FakeSFTP()
 
-    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', fake_sess)
 
     from flask import request as flask_request
 
@@ -387,3 +404,80 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
         assert written == {}
     finally:
         app.before_request_funcs[None].remove(_widen_request_cap)
+
+
+# ---- a WebSocket is asked who it is before it may send anything -------------
+
+WEBSOCKET = {'Upgrade': 'websocket', 'Connection': 'Upgrade'}
+
+
+def in_place_of_engineio(app, monkeypatch):
+    """The list of paths that got past the guard."""
+    passed = []
+
+    def inner(environ, start_response):
+        passed.append(environ['PATH_INFO'])
+        start_response('200 OK', [('Content-Type', 'text/plain')])
+        return [b'ok']
+
+    monkeypatch.setattr(app.wsgi_app, 'wsgi_app', inner)
+    return passed
+
+
+@pytest.mark.parametrize('url', [
+    '/socket.io/?EIO=4&transport=websocket',
+    '/socket.io/?EIO=4&transport=websocket&sid=a-polling-sid',
+    '/socket.io/below?EIO=4&transport=websocket',
+])
+def test_a_websocket_nobody_signed_in_for_is_refused(app, client, monkeypatch, url):
+    """Its frames were decoded under the 10 MB signed-in limit from the first."""
+    passed = in_place_of_engineio(app, monkeypatch)
+    assert client.get(url, headers=WEBSOCKET).status_code == 401
+    assert passed == []
+
+
+@pytest.mark.parametrize('cookies_gone, status', [
+    ([], 200),
+    (['sshdeck_session'], 200),
+    (['sshdeck_remember'], 200),
+    (['sshdeck_session', 'sshdeck_remember'], 401),
+])
+def test_a_signed_in_websocket_passes_by_either_cookie(
+        app, client, monkeypatch, cookies_gone, status):
+    """The Flask session ends after 30 minutes; a page then reconnects with the
+    remember cookie alone."""
+    from flask import g
+    from app.auth import register_user
+    from app.models import User, db
+
+    def handshake():
+        # The app fixture keeps one application context for the whole test, and
+        # Flask-Login its answer in it; a real handshake has a context of its own.
+        g.pop('_login_user', None)
+        return client.get('/socket.io/?EIO=4&transport=websocket',
+                          headers=WEBSOCKET).status_code
+
+    register_user('sockuser', PASSWORD)
+    client.post('/login', data={'username': 'sockuser', 'password': PASSWORD,
+                                'remember': 'on'})
+    for name in cookies_gone:
+        client.delete_cookie(name)
+    in_place_of_engineio(app, monkeypatch)
+    assert handshake() == status
+
+    User.query.filter_by(username='sockuser').update({'is_locked': True})
+    db.session.commit()
+    assert handshake() == 401
+
+
+def test_a_page_whose_sign_in_lapsed_still_gets_its_answer_by_polling(app, client, monkeypatch):
+    passed = in_place_of_engineio(app, monkeypatch)
+    assert client.get('/socket.io/?EIO=4&transport=polling').status_code == 200
+    assert passed == ['/socket.io/']
+
+
+def test_the_polling_cap_covers_everything_engineio_answers(client):
+    response, body = post_body(client, '/socket.io/below?EIO=4&transport=polling',
+                               128 * 1024, 'text/plain')
+    assert response.status_code == 413
+    assert body.read_bytes == 0

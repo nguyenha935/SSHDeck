@@ -103,6 +103,15 @@ def test_the_reattach_keeps_the_id_the_row_and_its_pane(app, world):
     assert announced[0]['replaces_session_id'] is None
 
 
+def test_the_reattach_keeps_a_name_the_page_has_not_heard_of(app, world):
+    """The page sends the name it read; another device may have changed it since,
+    and the saved row is what every device reads."""
+    _claim(app, world, display_name='An older name')
+    assert world['calls'][0]['display_name'] == 'Saved'
+    assert _events(world, 'ssh_connected')[0]['display_name'] == 'Saved'
+    assert _rows(app, world['user_id']) == [('saved-id', True, 1, 'Saved')]
+
+
 def test_the_claim_is_released_on_success_and_on_failure(app, world):
     _claim(app, world)
     assert world['ssh_manager'].begin_reconnect('saved-id') is True

@@ -468,17 +468,19 @@ def test_exit_copy_mode_in_mode_keys_the_clients_then_clears():
     assert ok is True and err is None
     # The pane really was in a mode, so the UI may say it left scroll mode.
     assert was_in_mode is True
-    # The query targets the exact pane =<session>:. shlex.quote leaves the
-    # metacharacter-free target bare, but the tmux format string is quoted so
-    # its #{...} can never be reinterpreted by the shell.
+    # The query targets the exact pane =<session>:. Both the target (zsh expands
+    # a bare `=name`) and the tmux format string are quoted, so neither can be
+    # reinterpreted by the shell.
     assert fx.query.command == (
-        "tmux display-message -t =sshdeck_alice_host_22_abcd1234: "
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
+        "tmux display-message -t '=sshdeck_alice_host_22_abcd1234:' "
         "-p '#{pane_in_mode}'"
     )
     # THE CLIENTS ARE DERIVED FROM THIS SESSION'S OWN NAME, never from user
     # input, so another tool's client on a shared host cannot be addressed.
     assert fx.clients.command == (
-        "tmux list-clients -t =sshdeck_alice_host_22_abcd1234: "
+        f'echo {ssh_manager._TMUX_ANSWER_MARK}; '
+        "tmux list-clients -t '=sshdeck_alice_host_22_abcd1234:' "
         "-F '#{client_tty}'"
     )
     # NOT ONE BYTE reached the interactive PTY. This is the assertion the fix
@@ -490,7 +492,7 @@ def test_exit_copy_mode_in_mode_keys_the_clients_then_clears():
     ]
     # copy-mode -q also targets the exact pane, session-scoped, no -g/-s.
     assert fx.copy.command == (
-        "tmux copy-mode -t =sshdeck_alice_host_22_abcd1234: -q"
+        "tmux copy-mode -t '=sshdeck_alice_host_22_abcd1234:' -q"
     )
     for command in (fx.query.command, fx.clients.command,
                     fx.sendkeys[0].command, fx.copy.command):
@@ -643,19 +645,33 @@ def test_exit_copy_mode_client_listing_failure_is_a_real_error():
     assert fx.pty.sent == []
 
 
-def test_exit_copy_mode_key_delivery_failure_is_a_real_error():
-    # Second failure mode: the key itself. A refused send-keys is surfaced and
-    # copy-mode -q does NOT run, exactly as a failed PTY write used to abort.
+def test_exit_copy_mode_still_leaves_the_mode_when_the_key_is_refused():
+    # Restated: this used to require that a refused key abort the exit, which
+    # kept every host with tmux older than 3.4 stuck. `send-keys -K` does not
+    # exist there ("unknown flag -K"), so the pane stayed in copy mode and tmux
+    # dropped all that was typed or pasted. `copy-mode -q` works on them all.
     fx = install_exit_session(query_output=b'1', sendkeys_exit=1)
 
     ok, err, was_in_mode = ssh_manager.exit_tmux_copy_mode(fx.session_id)
 
-    assert ok is False
-    assert 'status 1' in err
-    assert was_in_mode is True
+    assert (ok, err, was_in_mode) == (True, None, True)
     assert fx.sendkeys[0].command == "tmux send-keys -t /dev/pts/7 -K Escape"
-    assert fx.copy.command is None
+    assert fx.copy.command == (
+        "tmux copy-mode -t '=sshdeck_alice_host_22_abcd1234:' -q")
     assert fx.pty.sent == []
+
+
+def test_exit_copy_mode_key_lost_with_the_transport_is_a_real_error():
+    # Not a refusal: the connection failed, and nothing after it can be sent.
+    fx = install_exit_session(query_output=b'1')
+    fx.sendkeys[0].exec_error = OSError('connection reset')
+
+    ok, err, was_in_mode = ssh_manager.exit_tmux_copy_mode(fx.session_id)
+
+    assert ok is False
+    assert 'connection reset' in err
+    assert was_in_mode is True
+    assert fx.copy.command is None
 
 
 def test_exit_copy_mode_copy_mode_failure_is_a_real_error():

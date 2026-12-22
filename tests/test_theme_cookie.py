@@ -55,10 +55,10 @@ def test_the_app_page_hands_the_saved_theme_to_the_browser(app, client):
         db.session.commit()
         from app.user_settings import save_user_settings
         save_user_settings(user.id, {'theme': 'noir'})
-        user_id = user.id
+        login_token = user.login_token()
 
     with client.session_transaction() as session:
-        session['_user_id'] = str(user_id)
+        session['_user_id'] = login_token
         session['_fresh'] = True
 
     response = client.get('/')

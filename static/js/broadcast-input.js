@@ -264,7 +264,8 @@
         // only the SELECTED sendable sessions receive it. Returns the count the
         // composer reports; 0 (nothing selected, nothing sendable) blocks the
         // send through the composer's existing notification path.
-        sendAll(text) {
+        // `onResult` hears each session's acknowledgement (emitTerminalInput).
+        sendAll(text, onResult) {
             if (!window.socket) return 0;
             const sessions = connectedSessions()
                 .filter(s => this.selected.has(s.id));
@@ -281,7 +282,7 @@
                  * index.html:1695, app.js (which defines the funnel) at :1704.
                  */
                 if (typeof window.emitTerminalInput === 'function') {
-                    window.emitTerminalInput(s.id, text + '\r');
+                    window.emitTerminalInput(s.id, text + '\r', onResult);
                 } else {
                     window.socket.emit('ssh_input',
                                        { session_id: s.id, data: text + '\r' });

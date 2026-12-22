@@ -643,7 +643,10 @@ const ProfileManager = {
         const host = String(document.getElementById('profileEditorHost')?.value || '').trim().toLowerCase();
         const port = Number(document.getElementById('profileEditorPort')?.value) || 22;
         const username = String(document.getElementById('profileEditorUsername')?.value || '').trim();
-        const endpointChanged = host !== orig.host || port !== orig.port || username !== orig.username;
+        const jumpId = document.getElementById('profileEditorJumpHostSelect')?.value || '';
+        // The same address behind another jump host is another machine.
+        const endpointChanged = host !== orig.host || port !== orig.port
+            || username !== orig.username || jumpId !== (orig.jump_host_id || '');
 
         const pwInput = document.getElementById('profileEditorPassword');
         const pwHint = document.getElementById('profileEditorPasswordHint');
@@ -664,7 +667,6 @@ const ProfileManager = {
                         'Saved, encrypted on the server. Leave blank to keep it.'));
         }
 
-        const jumpId = document.getElementById('profileEditorJumpHostSelect')?.value || '';
         const jumpChanged = jumpId !== orig.jump_host_id;
         const jpwInput = document.getElementById('profileEditorJumpPassword');
         const jpwHint = document.getElementById('profileEditorJumpPasswordHint');
@@ -814,14 +816,7 @@ const ProfileManager = {
             ).value;
         }
 
-        window.socket.emit('save_profile', payload, acknowledgement => {
-            if (!acknowledgement?.success) {
-                window.showNotification?.(
-                    acknowledgement?.error || this.t('profiles.saveFailed', 'Failed to save profile'),
-                    'error',
-                );
-                return;
-            }
+        this.saveProfile(payload, acknowledgement => {
             const saved = acknowledgement.profile;
             this.profiles = [
                 ...this.profiles.filter(profile => profile.id !== saved.id),
@@ -837,18 +832,26 @@ const ProfileManager = {
         window.openConnectionModalForProfile?.(profileId);
     },
 
-    saveProfile(profileData) {
-        if (window.socket) {
-            window.socket.emit('save_profile', profileData);
-        }
+    // A refusal is told here, for the editor and for "save as profile" alike.
+    saveProfile(profileData, onSaved) {
+        window.socket.emit('save_profile', profileData, acknowledgement => {
+            if (!acknowledgement?.success) {
+                window.showNotification?.(
+                    acknowledgement?.error || this.t('profiles.saveFailed', 'Failed to save profile'),
+                    'error',
+                );
+                return;
+            }
+            onSaved?.(acknowledgement);
+        });
     },
 
+    // Whether the person confirmed: a form filled from the profile stays as it
+    // is when they did not.
     deleteProfile(profileId) {
-        if (confirm('Are you sure you want to delete this profile?')) {
-            if (window.socket) {
-                window.socket.emit('delete_profile', { profile_id: profileId });
-            }
-        }
+        if (!confirm(i18n.t('profiles.confirmDelete'))) return false;
+        window.socket.emit('delete_profile', { profile_id: profileId });
+        return true;
     },
 
     uploadKey(name, keyContent) {
@@ -861,7 +864,7 @@ const ProfileManager = {
     },
 
     deleteKey(keyId) {
-        if (confirm('Are you sure you want to delete this SSH key?')) {
+        if (confirm(i18n.t('keys.confirmDelete'))) {
             if (window.socket) {
                 window.socket.emit('delete_key', { key_id: keyId });
             }

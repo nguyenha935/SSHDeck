@@ -1,14 +1,20 @@
-import os
+import codecs
+import hashlib
+import shlex
 import socket
 import stat
 import secrets
 import time
 import posixpath
 import uuid
+from collections import deque
+from itertools import islice
 from pathlib import Path
 from threading import Lock, Timer
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import paramiko
+from paramiko.sftp import (CMD_CLOSE, CMD_OPENDIR, CMD_READ, CMD_READDIR,
+                           CMD_STATUS, int64)
 import config
 from . import ssh_manager
 from .audit_logger import log_info, log_warning, log_error, log_debug
@@ -41,7 +47,7 @@ from .models import release_db_connection
 #   Close_sftp_cache PUBLIC: acquires the Lock, calls
 #                         _close_sftp_cache_locked.
 #   Get_any_sftp_client LOCKED helper: caller must already hold the Lock
-#                         (sftp_session and the socket download handler do).
+#                         (sftp_session does).
 # The locked helpers never reacquire the per-session Lock. Session identity,
 # connected state, client and owner token are all resolved INSIDE the locked
 # boundary, so a caller that waited while A was replaced by B resolves B.
@@ -80,6 +86,13 @@ def _get_sftp_lock(session_id):
         return lock
 
 
+def sftp_in_use(session_id):
+    """Is an SFTP operation running on this session right now?"""
+    with _sftp_cache_lock:
+        lock = _sftp_session_locks.get(session_id)
+    return lock is not None and lock.locked()
+
+
 # == Every SFTP wait ends ====================================================
 #
 # paramiko waits on the network with no limit: open_sftp() opens the channel
@@ -95,6 +108,19 @@ SERVER_SILENT = (f"The server stopped answering (nothing received for "
                  f"{SFTP_IO_TIMEOUT_S} s)")
 SESSION_NOT_FOUND = "Session not found"
 
+# What every SFTP server accepts in one read, and how many reads one download
+# keeps in flight: 2 MB, all the memory it may hold on this side.
+READ_REQUEST_SIZE = 32768
+READS_IN_FLIGHT = 64
+
+
+class _Answers(dict):
+    """Replies to asynchronous requests, by request number. The one method is
+    what paramiko calls with each."""
+
+    def _async_response(self, kind, message, number):
+        self[number] = (kind, message)
+
 
 class BoundedSFTPClient(paramiko.SFTPClient):
     """An SFTP client whose reads and writes give up after SFTP_IO_TIMEOUT_S.
@@ -108,6 +134,20 @@ class BoundedSFTPClient(paramiko.SFTPClient):
     """
 
     timed_out = False
+
+    # A file name is bytes. paramiko takes and gives only valid UTF-8, so one
+    # old latin-1 name made its whole directory unlistable and could not be
+    # renamed or deleted. These two carry such bytes through as surrogates.
+    def _adjust_cwd(self, path):
+        if isinstance(path, str):
+            path = path.encode('utf-8', 'surrogateescape')
+        return super()._adjust_cwd(path)
+
+    def _read_response(self, waitfor=None):
+        t, msg = super()._read_response(waitfor)
+        if msg is not None:
+            msg.get_text = lambda: msg.get_string().decode('utf-8', 'surrogateescape')
+        return t, msg
 
     def _read_all(self, n):
         try:
@@ -129,6 +169,87 @@ class BoundedSFTPClient(paramiko.SFTPClient):
             self.sock.close()
         except Exception:
             pass
+
+    def read_ahead(self, remote_file, size):
+        """Yield the first `size` bytes of an open file, or all it has if fewer.
+
+        One read at a time costs a round trip per 32 KB, 1 MB/s at 20 ms, so
+        the next pieces are requested before the current one arrives. Not
+        paramiko's prefetch(): that requests the whole file at once from a
+        second thread, and spins on a lock, which under eventlet never yields,
+        when an answer overtakes that thread's bookkeeping.
+        """
+        answers = _Answers()
+        in_flight = deque()
+        request_size = READ_REQUEST_SIZE
+        asked = received = 0
+        while received < size:
+            while asked < size and len(in_flight) < READS_IN_FLIGHT:
+                length = min(request_size, size - asked)
+                in_flight.append((self._async_request(
+                    answers, CMD_READ, remote_file.handle, int64(asked), length),
+                    length))
+                asked += length
+            number, length = in_flight.popleft()
+            while number not in answers:
+                self._read_response()
+            kind, message = answers.pop(number)
+            if kind == CMD_STATUS:
+                try:
+                    self._convert_status(message)
+                except EOFError:
+                    return
+            data = message.get_string()
+            if not data:
+                return
+            received += len(data)
+            yield data
+            if len(data) < length:
+                # The server gives less at a time than was asked for. The reads
+                # in flight start past the gap: drop them, and ask from where
+                # this one stopped, for as much as it gives.
+                in_flight.clear()
+                answers = _Answers()
+                request_size = len(data)
+                asked = received
+
+    def entries(self, path):
+        """Yield a directory's entries as the server sends them.
+
+        listdir_attr holds the whole directory before it returns, whatever its
+        size. (paramiko's listdir_iter does not, but leaves the handle open on
+        the server when it is not read to the end.)
+        """
+        _kind, message = self._request(CMD_OPENDIR, self._adjust_cwd(path))
+        handle = message.get_binary()
+        try:
+            while True:
+                try:
+                    _kind, message = self._request(CMD_READDIR, handle)
+                except EOFError:
+                    return
+                for _ in range(message.get_int()):
+                    name, long_name = message.get_text(), message.get_text()
+                    entry = paramiko.SFTPAttributes._from_msg(message, name, long_name)
+                    if name not in ('.', '..'):
+                        yield entry
+        finally:
+            if not self.sock.closed:
+                self._request(CMD_CLOSE, handle)
+
+
+@contextmanager
+def pipelined(remote_file):
+    """Write to an open file without waiting for the reply to each piece.
+
+    The replies are read at the end, and the first refusal is raised: paramiko
+    drops them when the file is closed, so 1 MB written to a full disk raised
+    nothing at all.
+    """
+    remote_file.set_pipelined(True)
+    yield
+    while remote_file._reqs:
+        remote_file.sftp._read_response(remote_file._reqs.popleft())
 
 
 def open_bounded_sftp(client):
@@ -196,6 +317,8 @@ def _resolve_session_sftp_locked(session_id):
                 return None, SESSION_NOT_FOUND
             if not session['connected']:
                 return None, "Session not connected"
+            # Files requests are the user's clicks: the idle sweep counts them.
+            session['last_interaction'] = time.time()
             client = session['client']
             current_owner = session.get('_sftp_owner_token')
 
@@ -319,14 +442,43 @@ def sftp_session(identifier):
         sftp, error, source_type = get_any_sftp_client(identifier)
         if error:
             raise SFTPOperationError(error)
-        try:
+        with _silence_named(sftp):
             yield sftp, source_type
-        except Exception as exc:
-            if getattr(sftp, 'timed_out', False):
-                raise SFTPOperationError(SERVER_SILENT) from exc
-            raise
+
+
+@contextmanager
+def _silence_named(sftp):
+    """Raise SERVER_SILENT if the server stopped answering during the block."""
+    try:
+        yield
+    except Exception as exc:
         if getattr(sftp, 'timed_out', False):
-            raise SFTPOperationError(SERVER_SILENT)
+            raise SFTPOperationError(SERVER_SILENT) from exc
+        raise
+    if getattr(sftp, 'timed_out', False):
+        raise SFTPOperationError(SERVER_SILENT)
+
+
+@contextmanager
+def transfer_session(identifier):
+    """An SFTP channel of its own for one upload or download.
+
+    The channel sftp_session hands out carries one operation at a time, so a
+    transfer on it made every listing of that session wait until the page gave
+    up. Nothing is cached or locked here: closing the SSH session closes the
+    channel under the transfer, which ends it.
+    """
+    from . import exec_fs
+    release_db_connection()
+    client, error = exec_fs.get_ssh_client(identifier)
+    if error:
+        raise SFTPOperationError(error)
+    sftp = open_bounded_sftp(client)
+    try:
+        with _silence_named(sftp):
+            yield sftp
+    finally:
+        sftp.close()
 
 
 class SFTPOperationError(Exception):
@@ -369,6 +521,21 @@ def close_sftp_cache(session_id, expected_owner=None):
         return _close_sftp_cache_locked(session_id, expected_owner)
 
 
+def sftp_operation_running(identifier):
+    """Whether an SFTP operation holds this connection's Lock right now."""
+    return _get_sftp_lock(identifier).locked()
+
+
+def cached_pool_sftp(connection_id):
+    """The SFTP handle a quick connection keeps open between operations."""
+    with _sftp_cache_lock:
+        return _sftp_pool_cache.get(connection_id)
+
+
+# PATH_MAX on Linux: no host accepts a longer one.
+MAX_PATH_LENGTH = 4096
+
+
 def sanitize_path(remote_path):
     """Sanitize and validate remote path to prevent path traversal attacks.
 
@@ -378,6 +545,10 @@ def sanitize_path(remote_path):
     """
     if not remote_path or remote_path.strip() == '':
         return '.'
+
+    if len(remote_path) > MAX_PATH_LENGTH:
+        log_warning("Path longer than any host accepts refused", length=len(remote_path))
+        return None
 
     if '\x00' in remote_path:
         log_warning(f"SECURITY: Null byte in path BLOCKED", path=repr(remote_path))
@@ -447,14 +618,6 @@ def list_directory(session_id, remote_path='.'):
     This is intentionally separate from the dual-pane S2S route. Files keeps
     its existing SFTP behavior unchanged; File Transfer calls
     ``list_directory_exec`` instead and never requests the subsystem.
-
-    ONE UNDECODABLE NAME MUST NOT HIDE THE DIRECTORY. paramiko decodes every
-    filename as strict UTF-8, so a single latin-1 or shift-jis name makes
-    `listdir_attr` raise and the whole listing fails -- the owner's "Failed to
-    list directory: 'utf-8' codec can't decode byte 0xf6 in position 3"
-. The exec lister already carries names as base64 and decodes
-    with surrogateescape, so it can show exactly the directory SFTP refused;
-    it is the fallback, and only for this error.
     """
     try:
         safe_path = sanitize_path(remote_path)
@@ -464,7 +627,8 @@ def list_directory(session_id, remote_path='.'):
         with sftp_session(session_id) as (sftp, source_type):
             files = []
             resolved = 0
-            entries = sftp.listdir_attr(safe_path)
+            with closing(sftp.entries(safe_path)) as listing:
+                entries = list(islice(listing, config.MAX_LISTING_ENTRIES))
             deadline = time.monotonic() + LINK_DETAIL_BUDGET_S
             for entry in entries:
                 is_symlink = stat.S_ISLNK(entry.st_mode)
@@ -485,13 +649,6 @@ def list_directory(session_id, remote_path='.'):
                     row.update(_link_details(
                         sftp, posixpath.join(safe_path, entry.filename)))
                 files.append(row)
-        return files, None
-    except UnicodeDecodeError:
-        from . import exec_fs
-        files, error = exec_fs.list_directory(session_id, remote_path)
-        if error:
-            return None, ("a name in this directory is not valid UTF-8 and the"
-                          f" fallback listing failed: {error}")
         return files, None
     except SFTPOperationError as e:
         return None, str(e)
@@ -569,13 +726,108 @@ def emit_transfer_event(socketio_instance, to_sid, event, payload):
         socketio_instance.emit(event, payload, to=to_sid)
 
 
+def _rename_loses_links_or_acl(session_id, path):
+    """True when `path` has a second hard link or an ACL: a file renamed over
+    it would have neither.
+
+    SFTP v3 reports neither, and `ls -ld` prints both in its first two fields.
+    A host that will not run it is taken to have none.
+    """
+    from . import exec_fs
+    try:
+        client, error = exec_fs.get_ssh_client(session_id)
+        if error:
+            return False
+        _status, out, _err = exec_fs._run_exec(client, 'ls -ldn -- ' + shlex.quote(path))
+        mode, links = out.split(None, 2)[:2]
+        return mode.endswith(b'+') or int(links) > 1
+    except Exception as e:
+        log_debug("Link count not read", path=path, error=str(e))
+        return False
+
+
+def _write_beside_and_rename(sftp, path, old, write):
+    """Write a temp file beside `path` and rename it over it.
+
+    False, with nothing changed, where that cannot give the file back as it
+    was: a folder this account may not write to, or an owner it may not set.
+    """
+    # The name is the token alone: with the original in it, a long one passed
+    # the 255 bytes a filesystem allows.
+    tmp_path = posixpath.join(posixpath.dirname(path),
+                              '.sshdeck-tmp-' + secrets.token_hex(8))
+    try:
+        tmp = sftp.file(tmp_path, 'wx')
+    except PermissionError:
+        if old is None:
+            raise
+        return False
+    renamed = False
+    try:
+        with tmp:
+            if old is not None:
+                new = sftp.stat(tmp_path)
+                try:
+                    if (new.st_uid, new.st_gid) != (old.st_uid, old.st_gid):
+                        sftp.chown(tmp_path, old.st_uid, old.st_gid)
+                    # Before the first byte: the content may be a secret.
+                    sftp.chmod(tmp_path, stat.S_IMODE(old.st_mode))
+                except (IOError, OSError):
+                    return False
+            write(tmp)
+        if old is None:
+            sftp.rename(tmp_path, path)     # SFTP's own rename never replaces
+        else:
+            try:
+                sftp.posix_rename(tmp_path, path)
+            except (IOError, OSError):      # an extension the server may lack
+                return False
+        renamed = True
+        return True
+    finally:
+        if not renamed:
+            try:
+                sftp.remove(tmp_path)
+            except Exception:
+                pass
+
+
+def _replace_file(sftp, session_id, path, write, overwrite=True):
+    """Give `path` the content that `write(remote_file)` produces, whole or not
+    at all, and leave everything else about the file as it was: its mode, its
+    owner and group, the link that points to it.
+
+    Where a rename would lose one of those the file is written in place, so
+    `write` can be called a second time and must start from the beginning.
+    """
+    target = sftp.normalize(path)
+    try:
+        old = sftp.stat(target)
+    except FileNotFoundError:
+        old = None
+    if old is not None:
+        if stat.S_ISDIR(old.st_mode):
+            raise SFTPOperationError(f"{posixpath.basename(path)} is a folder")
+        if not overwrite:
+            raise SFTPOperationError(_already_exists(path))
+    replaceable = old is None or (stat.S_ISREG(old.st_mode)
+                                  and not _rename_loses_links_or_acl(session_id, target))
+    if replaceable and _write_beside_and_rename(sftp, target, old, write):
+        return
+    with sftp.file(target, 'wb') as remote_file:
+        write(remote_file)
+
+
 def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
-                       max_bytes=None, socketio_instance=None, to_sid=None):
+                       max_bytes=None, socketio_instance=None, to_sid=None,
+                       overwrite=False):
     """Stream an uploaded file directly to SFTP in CHUNK_SIZE increments.
 
     Never buffers the whole file in memory, handles 0-byte files cleanly
-    without division by zero, and enforces ``max_bytes`` while reading.
+    without division by zero, and enforces ``max_bytes`` while reading. A name
+    that is already there is refused unless ``overwrite`` is set.
     """
+    from . import exec_fs
     try:
         safe_path = sanitize_path(remote_path)
         if safe_path is None:
@@ -583,10 +835,12 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
 
         chunk_size = getattr(config, 'CHUNK_SIZE', 65536)
         declared_total = max(0, int(total_size or 0))
-        transferred = 0
 
-        with sftp_session(session_id) as (sftp, source_type):
-            with sftp.file(safe_path, 'wb') as remote_file:
+        def write(remote_file):
+            stream.seek(0)
+            transferred = 0
+            reported = None
+            with pipelined(remote_file):
                 while True:
                     chunk = stream.read(chunk_size)
                     if not chunk:
@@ -594,11 +848,19 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
                     transferred += len(chunk)
                     if max_bytes is not None and transferred > max_bytes:
                         max_mb = max_bytes // (1024 * 1024)
-                        return False, f"File too large. Maximum: {max_mb}MB"
+                        raise SFTPOperationError(f"File too large. Maximum: {max_mb}MB")
                     remote_file.write(chunk)
 
                     denom = max(declared_total, transferred)
                     percent = min(100, int((transferred * 100) // denom))
+                    # Pipelined writes only wait when the link is full.
+                    time.sleep(0)
+                    if percent == reported:
+                        continue
+                    reported = percent
+                    # A transfer that moves is use of its connection, which is
+                    # closed when idle.
+                    exec_fs.get_ssh_client(session_id)
                     emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
                         'session_id': session_id,
                         'type': 'upload',
@@ -618,6 +880,9 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
                     'percent': 100,
                 })
 
+        with transfer_session(session_id) as sftp:
+            _replace_file(sftp, session_id, safe_path, write, overwrite)
+
         emit_transfer_event(socketio_instance, to_sid, 'file_complete', {
             'session_id': session_id,
             'type': 'upload',
@@ -634,48 +899,6 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
         return False, "Remote directory not found"
     except Exception as e:
         return False, str(e)
-
-def download_file_chunked(session_id, remote_path, socketio_instance=None, to_sid=None):
-    """Download file and send in chunks to client."""
-    try:
-        safe_path = sanitize_path(remote_path)
-        if safe_path is None:
-            return None, "Invalid remote path"
-
-        with sftp_session(session_id) as (sftp, source_type):
-            file_stat = sftp.stat(safe_path)
-            file_size = file_stat.st_size
-            if file_size > config.MAX_DOWNLOAD_SIZE:
-                max_mb = config.MAX_DOWNLOAD_SIZE // (1024 * 1024)
-                return None, f"File too large for download ({file_size // (1024*1024)}MB). Maximum: {max_mb}MB"
-            filename = posixpath.basename(safe_path)
-
-            chunks = []
-            transferred = 0
-
-            with sftp.file(safe_path, 'rb') as remote_file:
-                while True:
-                    chunk = remote_file.read(config.CHUNK_SIZE)
-                    if not chunk:
-                        break
-
-                    chunks.append(chunk)
-                    transferred += len(chunk)
-
-                    emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
-                        'session_id': session_id,
-                        'type': 'download',
-                        'filename': filename,
-                        'transferred': transferred,
-                        'total': file_size,
-                        'percent': int((transferred / file_size) * 100)
-                    })
-
-        return {'filename': filename, 'chunks': chunks, 'size': file_size}, None
-    except SFTPOperationError as e:
-        return None, str(e)
-    except Exception as e:
-        return None, str(e)
 
 def rename_item(session_id, old_path, new_path):
     """Rename a file or directory on remote server."""
@@ -783,6 +1006,16 @@ def get_home_directory_exec(session_id):
     return exec_fs.get_home_directory(session_id)
 
 
+def _decode_piece(data, cut_start, cut_end):
+    """UTF-8 text of one piece of a file. A character the piece's own edge cut
+    in half is left out; anything else that is not UTF-8 still raises."""
+    start = 0
+    if cut_start:
+        while start < min(3, len(data)) and data[start] & 0xC0 == 0x80:
+            start += 1
+    return codecs.getincrementaldecoder('utf-8')().decode(data[start:], final=not cut_end)
+
+
 def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=None):
     """
     Read file content for preview purposes.
@@ -796,7 +1029,8 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
 
     Returns:
         tuple: (content_dict, error)
-               content_dict contains: content, size, truncated, is_binary
+               content_dict contains: content, size, truncated, is_binary,
+               tail (the content is the end of the file, not its start)
     """
     try:
         safe_path = sanitize_path(path)
@@ -807,32 +1041,42 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
             file_stat = sftp.stat(safe_path)
             file_size = file_stat.st_size
 
+            # These three come from the page. A negative count reaches read()
+            # as "to the end of the file", past every limit here.
             max_preview_size = getattr(config, 'MAX_PREVIEW_SIZE', 512000)
-            max_bytes = min(max_bytes, max_preview_size)
+            max_bytes = min(max(int(max_bytes), 1), max_preview_size)
+            offset = max(int(offset), 0)
+            tail_lines = max(int(tail_lines or 0), 0)
 
             max_supported_file = getattr(config, 'MAX_SUPPORTED_FILE_SIZE', 1024 * 1024 * 1024)
             if file_size > max_supported_file:
                 return None, f"File too large ({file_size} bytes). Maximum supported size is {max_supported_file} bytes."
 
             truncated = file_size > max_bytes
-            read_size = min(file_size, max_bytes)
 
             content = b''
+            start = max(0, offset)
 
             with sftp.file(safe_path, 'rb') as remote_file:
                 if tail_lines:
-                    seek_pos = max(0, file_size - max_bytes)
-                    remote_file.seek(seek_pos)
+                    start = max(0, file_size - max_bytes)
+                    remote_file.seek(start)
                     content = remote_file.read(max_bytes)
 
                     lines = content.split(b'\n')
                     if len(lines) > tail_lines:
                         content = b'\n'.join(lines[-tail_lines:])
                         truncated = True
+                        start = file_size - len(content)
                 else:
-                    if offset > 0:
-                        remote_file.seek(offset)
-                    content = remote_file.read(read_size)
+                    if start > 0:
+                        remote_file.seek(start)
+                    # Not the reported size: files under /proc report 0.
+                    content = remote_file.read(max_bytes)
+
+        cut_start = start > 0
+        # A log can be growing, so its end is wherever the read happened to stop.
+        cut_end = bool(tail_lines) or start + len(content) < file_size
 
         is_binary = False
         try:
@@ -840,7 +1084,7 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
             if b'\x00' in sample:
                 is_binary = True
             else:
-                sample.decode('utf-8')
+                _decode_piece(sample, cut_start, cut_end or len(content) > len(sample))
         except UnicodeDecodeError:
             is_binary = True
 
@@ -848,7 +1092,7 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
             content_str = None
         else:
             try:
-                content_str = content.decode('utf-8')
+                content_str = _decode_piece(content, cut_start, cut_end)
             except UnicodeDecodeError:
                 try:
                     content_str = content.decode('latin-1')
@@ -858,10 +1102,11 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
 
         return {
             'content': content_str,
-            'size': file_size,
+            'size': max(file_size, len(content)),
             'read_size': len(content),
             'truncated': truncated,
             'is_binary': is_binary,
+            'tail': bool(tail_lines) and truncated,
             'offset': offset
         }, None
 
@@ -874,6 +1119,13 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
     except Exception as e:
         return None, str(e)
 
+CHANGED_ON_SERVER = "This file was changed on the server after it was opened here"
+
+
+def _content_version(raw):
+    return hashlib.sha256(raw).hexdigest()
+
+
 def read_file_for_edit(session_id, path, max_bytes=None):
     """
     Read a full text file for editing.
@@ -884,7 +1136,8 @@ def read_file_for_edit(session_id, path, max_bytes=None):
 
     Returns:
         tuple: (content_dict, error)
-               content_dict contains: content, size, encoding, newline
+               content_dict contains: content, size, encoding, newline,
+               version (write_file_text uses it to see a change made meanwhile)
     """
     try:
         safe_path = sanitize_path(path)
@@ -924,16 +1177,21 @@ def read_file_for_edit(session_id, path, max_bytes=None):
         if is_binary or content_str is None:
             return None, "Binary file cannot be edited"
 
-        # Remember the original newline style, then normalize to LF for the
-        # browser textarea; the original style is restored on save.
-        newline = 'crlf' if b'\r\n' in raw else 'lf'
+        # The browser textarea knows LF alone. A file that is all CRLF gets it
+        # back on save; one that mixes endings could not be put back as it was.
+        crlf = raw.count(b'\r\n')
+        if raw.count(b'\r') != crlf or (crlf and raw.count(b'\n') != crlf):
+            return None, ("This file mixes line endings (LF with CRLF or CR), "
+                          "and saving it here would change them")
+        newline = 'crlf' if crlf else 'lf'
         content_str = content_str.replace('\r\n', '\n')
 
         return {
             'content': content_str,
             'size': file_size,
             'encoding': encoding,
-            'newline': newline
+            'newline': newline,
+            'version': _content_version(raw)
         }, None
 
     except SFTPOperationError as e:
@@ -945,19 +1203,21 @@ def read_file_for_edit(session_id, path, max_bytes=None):
     except Exception as e:
         return None, str(e)
 
-def write_file_text(session_id, path, content_str, encoding='utf-8', newline='lf'):
+def write_file_text(session_id, path, content_str, encoding='utf-8', newline='lf',
+                    version=None):
     """
-    Write edited text content back to a remote file.
+    Write edited text content back to a remote file (see _replace_file).
 
-    Writes atomically: content is written to a temp file in the same directory
-    first, then renamed over the target, so an interrupted transfer cannot leave
-    a half-written or empty file. Falls back to a direct overwrite if the server
-    does not support the posix-rename extension.
+    With the `version` that read_file_for_edit gave, a file that has changed
+    since is left alone and the error is CHANGED_ON_SERVER.
+
+    Returns:
+        tuple: (version of what is now in the file, error)
     """
     try:
         safe_path = sanitize_path(path)
         if safe_path is None:
-            return False, "Invalid path"
+            return None, "Invalid path"
 
         # The browser textarea always uses LF; restore the original style.
         text = content_str.replace('\r\n', '\n')
@@ -968,38 +1228,33 @@ def write_file_text(session_id, path, content_str, encoding='utf-8', newline='lf
             encoding = 'utf-8'
         try:
             data = text.encode(encoding)
-        except UnicodeEncodeError:
-            data = text.encode('utf-8')
+        except UnicodeEncodeError as e:
+            # The file was read as latin-1 because it is not valid UTF-8.
+            # Writing it as UTF-8 now would garble every accent it already has.
+            return None, (f"This file is not UTF-8 and cannot hold "
+                          f"“{text[e.start]}”; nothing was saved")
 
-        tmp_path = safe_path + '.sshdeck-tmp-' + os.urandom(4).hex()
-
+        saved = _content_version(data)
         with sftp_session(session_id) as (sftp, source_type):
-            try:
-                with sftp.file(tmp_path, 'wb') as remote_file:
-                    remote_file.write(data)
+            if version:
                 try:
-                    sftp.posix_rename(tmp_path, safe_path)
-                except (IOError, OSError, AttributeError):
-                    # Server lacks posix-rename; fall back to direct overwrite.
-                    with sftp.file(safe_path, 'wb') as remote_file:
-                        remote_file.write(data)
-                    try:
-                        sftp.remove(tmp_path)
-                    except Exception:
-                        pass
-            except Exception:
-                # Best-effort cleanup of the temp file on failure.
-                try:
-                    sftp.remove(tmp_path)
-                except Exception:
-                    pass
-                raise
+                    with sftp.file(safe_path, 'rb') as remote_file:
+                        current = _content_version(remote_file.read())
+                except FileNotFoundError:
+                    current = None
+                # Equal to what is being saved: an earlier answer was lost.
+                if current not in (version, saved):
+                    return None, CHANGED_ON_SERVER
+            _replace_file(sftp, session_id, safe_path,
+                          lambda remote_file: remote_file.write(data))
 
-        return True, None
+        return saved, None
     except SFTPOperationError as e:
-        return False, str(e)
+        return None, str(e)
+    except PermissionError:
+        return None, "Permission denied"
     except Exception as e:
-        return False, str(e)
+        return None, str(e)
 
 def get_sftp_client_from_pool(connection_id):
     """Get SFTP client from temporary connection pool."""
@@ -1011,10 +1266,9 @@ def get_any_sftp_client(identifier):
     Get SFTP client from either an SSH session or temporary connection pool.
 
     LOCKED HELPER: the caller MUST already hold the per-session Lock obtained
-    via _get_sftp_lock(identifier). Both callers do -- sftp_session acquires
-    it in its with-block, and the socket download handler acquires it manually
-    before calling here. This function never acquires the per-session Lock, so
-    there is no reacquire and no deadlock.
+    via _get_sftp_lock(identifier), as sftp_session does in its with-block.
+    This function never acquires the per-session Lock, so there is no reacquire
+    and no deadlock.
 
     Pool clients are recorded in the ISOLATED _sftp_pool_cache (never the
     session cache) so close_sftp_cache(expected_owner=None) can clean them up
@@ -1049,7 +1303,7 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
                               dest_path, transfer_id, socketio_instance=None,
                               is_dir=False, user_room=None, cancel_event=None,
                               max_bytes=None, max_members=None,
-                              chunk_size=None):
+                              chunk_size=None, overwrite=True):
     """
     Direct server-to-server transfer over SSH EXEC channels (never SFTP).
 
@@ -1077,4 +1331,5 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
         source_session_id, source_path, dest_session_id, dest_path,
         transfer_id, socketio_instance=socketio_instance,
         is_dir=is_dir, user_room=user_room, cancel_event=cancel_event,
-        max_bytes=max_bytes, max_members=max_members, chunk_size=chunk_size)
+        max_bytes=max_bytes, max_members=max_members, chunk_size=chunk_size,
+        overwrite=overwrite)

@@ -48,7 +48,7 @@ from tests.test_tmux_control import (FakeCaptureChannel, FakeControlClient,
                                      FakePTYChannel, SequenceTransport)
 
 TMUX_NAME = 'sshdeck_alice_host_22_abcd1234'
-EXACT_TARGET = f'={TMUX_NAME}:'
+EXACT_TARGET = f"'={TMUX_NAME}:'"
 
 
 @pytest.fixture(scope='module')
@@ -86,7 +86,7 @@ def clean_sessions():
 
 
 def install_line_session(session_id='sess-line',
-                         format_output=b'0,0,3,13\n',
+                         format_output=b'0,0,3,13,80,1,bash\n',
                          line_output=b'deploy@box:~$ systemctl status\n',
                          format_exit=0, line_exit=0,
                          use_tmux=True, connected=True,
@@ -131,11 +131,12 @@ def test_pending_line_reads_the_pane_over_the_control_channel():
 
     assert ok is True and error is None
     assert transport.opened == 2, 'exactly two control channels, no more'
-    assert state.command.startswith(f'tmux display-message -t {EXACT_TARGET} -p ')
+    assert f'; tmux display-message -t {EXACT_TARGET} -p ' in state.command
     for var in ('#{pane_in_mode}', '#{alternate_on}',
-                '#{cursor_y}', '#{cursor_x}'):
+                '#{cursor_y}', '#{cursor_x}', '#{pane_width}',
+                '#{bracket_paste_flag}', '#{pane_current_command}'):
         assert var in state.command, var
-    assert line.command.startswith(f'tmux capture-pane -t {EXACT_TARGET} ')
+    assert f'; tmux capture-pane -t {EXACT_TARGET} ' in line.command
     assert ' -p ' in f'{line.command} '
     # Both channels are closed by the helper's finally block; a leaked exec
     # channel on every sample would accumulate for the life of the session.
@@ -143,6 +144,29 @@ def test_pending_line_reads_the_pane_over_the_control_channel():
     assert pending['line'] == 'deploy@box:~$ systemctl status'
     assert pending['cursor_x'] == 13
     assert pending['cursor_y'] == 3
+    # cursor_x is the column in the LAST row of a wrapped line, and the joined
+    # line does not say where its rows end, so the width goes with it.
+    assert pending['pane_width'] == 80
+
+
+@pytest.mark.parametrize('state, readable', [
+    (b'0,0,3,40,80,0,sleep\n', False),   # a command is printing
+    (b'0,0,3,40,80,1,ssh\n', True),      # a line editor behind a nested ssh
+    (b'0,0,3,40,80,0,dash\n', True),     # a shell without bracketed paste
+    (b'0,0,3,40,80,,sleep\n', True),     # a tmux older than the flag
+])
+def test_pending_line_is_read_only_while_something_waits_for_input(state, readable):
+    """The output of a running command is not typed text: a progress line came
+    back into the composer as the user's draft."""
+    sid, _state, line, _pty, transport = install_line_session(
+        format_output=state, line_output=b'file.iso  45% 512MB 00:45 ETA\n')
+
+    ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
+
+    assert ok is readable, error
+    assert (pending is not None) is readable
+    assert (line.command is not None) is readable
+    assert transport.opened == (2 if readable else 1)
 
 
 def test_pending_line_sends_no_keys_and_no_resize_under_d6a():
@@ -171,7 +195,7 @@ def test_pending_line_capture_window_is_bounded_and_ends_at_the_cursor_row():
     """The read is bounded to the cursor row plus four rows above it, so a
     wrapped input line is recoverable without ever streaming a whole pane."""
     sid, _state, line, _pty, _transport = install_line_session(
-        format_output=b'0,0,30,7\n', line_output=b'a\nb\nc\nd\n$ hello\n')
+        format_output=b'0,0,30,7,80,1,bash\n', line_output=b'a\nb\nc\nd\n$ hello\n')
 
     ok, _error, pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -188,7 +212,7 @@ def test_pending_line_capture_window_is_bounded_and_ends_at_the_cursor_row():
 
 def test_pending_line_window_never_starts_above_the_pane_top():
     sid, _state, line, _pty, _transport = install_line_session(
-        format_output=b'0,0,2,4\n', line_output=b'$ ls\n')
+        format_output=b'0,0,2,4,80,1,bash\n', line_output=b'$ ls\n')
 
     ok, _error, _pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -202,7 +226,7 @@ def test_pending_line_survives_a_line_longer_than_the_format_cap():
     reader would report "too much output" for an ordinary long command."""
     long_line = ('$ ' + 'x' * 300).encode()
     sid, _state, _line, _pty, _transport = install_line_session(
-        format_output=b'0,0,3,302\n', line_output=long_line + b'\n')
+        format_output=b'0,0,3,302,80,1,bash\n', line_output=long_line + b'\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -233,7 +257,7 @@ def test_pending_line_still_reads_the_line_in_copy_mode():
     really runs and returns the real line.
     """
     sid, _state, line, _pty, transport = install_line_session(
-        format_output=b'1,0,3,13\n')
+        format_output=b'1,0,3,13,80,1,bash\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -252,7 +276,7 @@ def test_pending_line_in_copy_mode_on_the_alternate_screen_still_refuses():
     """S17 FIX 4c: the two flags were split, so pin the combination too --
     `alternate_on` refuses whatever `pane_in_mode` says."""
     sid, _state, line, _pty, transport = install_line_session(
-        format_output=b'1,1,3,13\n')
+        format_output=b'1,1,3,13,80,1,bash\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -267,12 +291,13 @@ def test_pending_line_in_copy_mode_at_column_zero_is_still_an_empty_line():
     """S17 FIX 4c widened copy mode ONLY. The cursor_x == 0 answer is untouched:
     an empty cursor row is still reported as an empty line with no capture."""
     sid, _state, line, _pty, transport = install_line_session(
-        format_output=b'1,0,3,0\n')
+        format_output=b'1,0,3,0,80,1,bash\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
     assert ok is True and error is None
-    assert pending == {'line': '', 'cursor_x': 0, 'cursor_y': 3}
+    assert pending == {'line': '', 'cursor_x': 0, 'cursor_y': 3,
+                       'pane_width': 80}
     assert line.command is None
     assert transport.opened == 1
 
@@ -280,7 +305,7 @@ def test_pending_line_in_copy_mode_at_column_zero_is_still_an_empty_line():
 def test_pending_line_fails_closed_on_the_alternate_screen():
     """vim/nano/less own the screen; its last row is not a shell input line."""
     sid, _state, line, _pty, transport = install_line_session(
-        format_output=b'0,1,3,13\n')
+        format_output=b'0,1,3,13,80,1,bash\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
@@ -293,10 +318,9 @@ def test_pending_line_fails_closed_on_the_alternate_screen():
 
 @pytest.mark.parametrize('output', [
     b'\n',                 # nothing at all
-    b'0,0,3\n',            # a field short
-    b'0,0,3,13,80\n',      # a field long
-    b'x,0,3,13\n',         # not a number
-    b'0,0,-1,13\n',        # negative row
+    b'0,0,3,13,80,1\n',         # a field short
+    b'x,0,3,13,80,1,bash\n',   # not a number
+    b'0,0,-1,13,80,1,bash\n',  # negative row
     b'garbage\n',
 ])
 def test_pending_line_fails_closed_on_unparsable_tmux_state(output):
@@ -340,12 +364,13 @@ def test_pending_line_at_column_zero_is_an_empty_line_not_a_stale_row():
     the composer a finished command as its pending input, so this answers with
     an empty line and reads no pane at all."""
     sid, _state, line, _pty, transport = install_line_session(
-        format_output=b'0,0,7,0\n')
+        format_output=b'0,0,7,0,80,1,bash\n')
 
     ok, error, pending = ssh_manager.read_tmux_pending_line(sid)
 
     assert ok is True and error is None
-    assert pending == {'line': '', 'cursor_x': 0, 'cursor_y': 7}
+    assert pending == {'line': '', 'cursor_x': 0, 'cursor_y': 7,
+                       'pane_width': 80}
     assert line.command is None
     assert transport.opened == 1
 
@@ -413,6 +438,44 @@ def test_terminal_line_answers_the_owner_with_the_pending_line(app, monkeypatch)
     assert frames[0]['session_id'] == sid
     assert frames[0]['line'] == 'deploy@box:~$ systemctl status'
     assert frames[0]['cursor_x'] == 13
+    assert frames[0]['pane_width'] == 80
+    client.disconnect()
+
+
+@pytest.mark.parametrize('stem, answer, exit_status, bracketed', [
+    ('paste_on', b'1,claude\n', 0, True),
+    ('paste_off', b'0,bash\n', 0, False),
+    # A tmux older than the flag knows only the program's name.
+    ('paste_old_bash', b',bash\n', 0, None),
+    ('paste_old_dash', b',dash\n', 0, False),
+    ('paste_failed', b'1,bash\n', 1, None),
+])
+def test_paste_mode_says_yes_only_when_the_pane_does(
+        app, stem, answer, exit_status, bracketed):
+    """To a program without bracketed paste a pasted newline is Enter, so
+    anything but a clear yes keeps the newline in the composer."""
+    client = _login(app, stem)
+    sid, state, _line, pty, transport = install_line_session(
+        session_id=f'sess-{stem}', user_id=_user_id(app, stem),
+        format_output=answer, format_exit=exit_status)
+
+    result = client.emit('get_paste_mode', {'session_id': sid}, callback=True)
+
+    assert result == {'bracketed': bracketed}
+    assert '#{bracket_paste_flag}' in state.command
+    assert transport.opened == 1 and pty.sent == []
+    client.disconnect()
+
+
+def test_paste_mode_runs_nothing_for_a_session_of_someone_else(app):
+    client = _login(app, 'paste_intruder')
+    sid, state, _line, _pty, transport = install_line_session(
+        session_id='paste-foreign', user_id=_user_id(app, 'paste_intruder') + 1000)
+
+    assert client.emit('get_paste_mode', {'session_id': sid},
+                       callback=True) == {'bracketed': None}
+    assert client.emit('get_paste_mode', {}, callback=True) == {'bracketed': None}
+    assert state.command is None and transport.opened == 0
     client.disconnect()
 
 
@@ -443,7 +506,7 @@ def test_terminal_line_reports_a_refusal_as_unavailable_with_a_reason(app):
     user_id = _user_id(app, 'truth_unavail')
     sid, _state, _line, _pty, _transport = install_line_session(
         session_id='truth-unavail-1', user_id=user_id,
-        format_output=b'0,1,3,13\n')
+        format_output=b'0,1,3,13,80,1,bash\n')
 
     client.emit('get_terminal_line', {'session_id': sid})
     frames = _received(client, 'terminal_line_unavailable')

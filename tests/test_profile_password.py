@@ -7,6 +7,8 @@ endpoint for the reconnect routes, which carry no profile id.
 import json
 from types import SimpleNamespace
 
+import pytest
+
 
 def create_socket_user(app, username):
     from app.auth import register_socket_session, register_user
@@ -372,7 +374,7 @@ def test_delete_jump_host_cleans_profiles_and_session_jump_id_but_keeps_via_jump
             via_jump='bastion.example.com', jump_host_id=jump['id']))
         db.session.commit()
     save(app, monkeypatch, sid, profile_payload(
-        jump_host_id=jump['id'], jump_password='jump-secret'))
+        password=SECRET, jump_host_id=jump['id'], jump_password='jump-secret'))
     monkeypatch.setitem(ssh_manager.sessions, 's-del-jh', {
         'user_id': user_id, 'via_jump': 'bastion.example.com',
         'jump_host_id': jump['id']})
@@ -388,6 +390,7 @@ def test_delete_jump_host_cleans_profiles_and_session_jump_id_but_keeps_via_jump
         profs = profile_manager.load_profiles(user_id)
         assert profs[0].get('jump_host_id') is None
         assert 'jump_password_enc' not in profs[0]
+        assert 'password_enc' not in profs[0], 'direct, the address may be another machine'
         row = SSHSession.query.filter_by(session_id='s-del-jh').first()
         assert row.jump_host_id is None
         assert row.via_jump == 'bastion.example.com'
@@ -395,6 +398,39 @@ def test_delete_jump_host_cleans_profiles_and_session_jump_id_but_keeps_via_jump
     assert ssh_manager.sessions['s-del-jh']['via_jump'] == 'bastion.example.com'
     assert any(ev == 'profiles_list' and kw.get('room') == f'user_{user_id}'
                for ev, _, kw in room_emits)
+
+
+def test_the_list_after_a_jump_host_is_deleted_is_the_list_every_page_loads(app, monkeypatch):
+    """The broadcast had no ``tailscale_authorized``, which a page reads as "not
+    authorized": every Tailscale profile lost its one-tap connect until a reload."""
+    import config
+    from app import jump_host_manager
+    import app.socket_events as socket_events
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ENABLED', True)
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_SSHDECK_USERS', frozenset())
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_TARGETS', frozenset())
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ALLOWED_REMOTE_USERS', frozenset())
+
+    user_id, sid = create_socket_user(app, 'pw_del_jh_ts')
+    with app.app_context():
+        jump, _ = jump_host_manager.add_jump_host(
+            user_id, 'Bastion', 'bastion.example.com', 22, 'hop', 'password')
+    payload = profile_payload(auth_type='tailscale')
+    payload.pop('password', None)
+    save(app, monkeypatch, sid, payload)
+
+    room_emits = []
+    monkeypatch.setattr(socket_events.socketio, 'emit',
+                        lambda event, data=None, **kw: room_emits.append((event, data)))
+    call_socket_handler(app, monkeypatch, socket_events.handle_delete_jump_host, sid,
+                        {'jump_host_id': jump['id']})
+    _answer, listed = call_socket_handler(
+        app, monkeypatch, socket_events.handle_list_profiles, sid, {})
+
+    broadcast = [data for event, data in room_emits if event == 'profiles_list']
+    loaded = [data for event, data in listed if event == 'profiles_list']
+    assert broadcast == loaded
+    assert broadcast[0]['profiles'][0]['tailscale_authorized'] is True
 
 
 def test_duplicate_endpoint_picks_most_recently_updated_profile(app, monkeypatch):
@@ -419,3 +455,25 @@ def test_duplicate_endpoint_picks_most_recently_updated_profile(app, monkeypatch
                 p['updated_at'] = '2026-12-08T12:00:00+00:00'
         profile_manager.save_profiles(user_id, profs)
         assert profile_manager.saved_password(user_id, 'example.com', 22, 'deploy') == 'pw-old'
+
+
+@pytest.mark.parametrize('next_jump', ['other', None])
+def test_another_jump_host_is_another_machine(app, monkeypatch, next_jump):
+    """The same address behind another jump host, or none: the target password
+    saved for the first machine is not kept for the second."""
+    from app import jump_host_manager
+
+    user_id, sid = create_socket_user(app, f'pw_moved_{next_jump}')
+    with app.app_context():
+        jumps = [jump_host_manager.add_jump_host(
+            user_id, name, f'{name}.example.com', 22, 'hop', 'password')[0]['id']
+            for name in ('first', 'other')]
+    saved, _ = save(app, monkeypatch, sid, profile_payload(
+        password=SECRET, jump_host_id=jumps[0], jump_password='jump-secret'))
+    assert saved['has_password'] is True
+    kept, _ = save(app, monkeypatch, sid, profile_payload(
+        id=saved['id'], jump_host_id=jumps[0]))
+    assert kept['has_password'] is True
+    moved, _ = save(app, monkeypatch, sid, profile_payload(
+        id=saved['id'], jump_host_id=jumps[1] if next_jump else None))
+    assert moved['has_password'] is False

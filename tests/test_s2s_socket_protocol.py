@@ -219,6 +219,19 @@ class TestExactlyOneTerminalEvent:
         assert len(errors) == 1
         assert errors[0]['transfer_id'] == transfer_id
 
+    @pytest.mark.parametrize('error, conflict', [
+        ('f already exists', True), ('permission denied', False)])
+    def test_a_taken_name_is_told_apart_so_the_client_can_ask(self, wired, error, conflict):
+        wired.transfer_result = (False, error)
+        wired.run()
+        wired.worker()
+        payload, = wired.recorder.payloads('s2s_transfer_error')
+        assert (payload['error'], payload['conflict']) == (error, conflict)
+        assert wired.transfer_calls[-1]['overwrite'] is False
+        wired.run(overwrite=True)
+        wired.worker()
+        assert wired.transfer_calls[-1]['overwrite'] is True
+
     def test_a_cancelled_transfer_emits_no_error(self, wired):
         """The cancelled row must not be overwritten by a red failure."""
         transfer_id = wired.run()['transfer_id']

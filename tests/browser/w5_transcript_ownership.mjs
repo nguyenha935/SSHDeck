@@ -591,13 +591,31 @@ const transcriptState = (page, sid) => page.evaluate((s) => ({
         st.size, 'HIST\r\nLIVE-1\r\nLIVE-2\r\n'.length);
     check('§5a the download surface sees the transcript',
         await page.evaluate((s) => {
-            // getCleanTranscript runs normalizeControlChars, where a CR means
-            // "erase this line" (lineStart only advances on LF). So the marker
-            // is written LF-terminated: a CRLF marker is correctly erased by
-            // its own CR and would say nothing about the transcript path.
-            window.__server('ssh_output', { session_id: s, data: 'DL-MARKER\n' });
+            window.__server('ssh_output', { session_id: s, data: 'DL-MARKER\r\n' });
             return window.TerminalManager.getCleanTranscript(s).includes('DL-MARKER');
         }, sid), true);
+    // The file is what a terminal showed of each line: the CR of every CR LF
+    // used to erase it, and an OSC to swallow the text up to the last one.
+    const clean = (raw) => page.evaluate((raw) => {
+        const own = window.TerminalManager.getTranscript;
+        window.TerminalManager.getTranscript = () => raw;
+        try {
+            return window.TerminalManager.getCleanTranscript('any');
+        } finally {
+            window.TerminalManager.getTranscript = own;
+        }
+    }, raw);
+    check('§5a CR LF ends a line and keeps it', await clean('one\r\ntwo\r\r\n\r\nthree\r\n'),
+        'one\ntwo\n\nthree\n');
+    check('§5a a lone CR writes over the line',
+        await clean('10%\r20%\rdone\x1b[K\r\nabcdef\rXY\r\nabcdef\rXY\x1b[K\r\n'),
+        'done\nXYcdef\nXY\n');
+    check('§5a a character erased at the prompt is gone', await clean('lsx\b\x1b[K\r\n'), 'ls\n');
+    check('§5a a charset switch leaves no letter behind',
+        await clean('\x1b(B$ ls\x1b(0q\x1b(B\x1b)0\r\n'), '$ lsq\n');
+    check('§5a each OSC ends at its own terminator, BEL or ESC \\',
+        await clean('A\x1b]8;;http://x\x1b\\link\x1b]8;;\x1b\\B\r\nTWO\r\n\x1b]0;t\x07C'),
+        'AlinkB\nTWO\nC');
 
     // (b) closing then RE-restoring the same session id starts a clean
     //     transcript — no carry-over from the dead one.

@@ -174,6 +174,23 @@ class BrowserFileSystem {
         }
     }
 
+    /* Write a stream to disk as it arrives. A new file that did not arrive
+     * whole is removed; one that existed keeps its content, since createWritable
+     * replaces it only on close. */
+    async writeStream(fileName, stream) {
+        const folder = this.currentHandle;
+        const isNew = !(await this.exists(fileName));
+        try {
+            const fileHandle = await folder.getFileHandle(fileName, { create: true });
+            await stream.pipeTo(await fileHandle.createWritable());
+        } catch (e) {
+            // Tells the sender to stop; a stream that broke by itself says no.
+            await stream.cancel().catch(() => {});
+            if (isNew) await folder.removeEntry(fileName).catch(() => {});
+            throw e;
+        }
+    }
+
     async createDirectory(name) {
         if (!this.hasAccess()) {
             throw new Error('No directory access');

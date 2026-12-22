@@ -77,13 +77,27 @@ const TerminalManager = {
     },
 
     shouldProcessClipboardKeyEvent(event, terminal, isMac) {
-        if (event.type !== 'keydown' || event.altKey || event.shiftKey) {
+        if (event.type !== 'keydown' || event.altKey) {
             return true;
         }
 
         const key = (event.key || '').toLowerCase();
         if (key !== 'c' && key !== 'v') {
             return true;
+        }
+
+        if (event.shiftKey) {
+            // Ctrl+Shift+C is a terminal's copy key, and in a browser it opens
+            // the developer tools: the copy is run here. Ctrl+Shift+V needs
+            // nothing, the browser pastes on it.
+            if (isMac || key !== 'c' || !event.ctrlKey || event.metaKey) {
+                return true;
+            }
+            event.preventDefault();
+            if (terminal.hasSelection()) {
+                document.execCommand('copy');
+            }
+            return false;
         }
 
         if (isMac) {
@@ -94,7 +108,15 @@ const TerminalManager = {
             return true;
         }
 
-        return key === 'c' ? !terminal.hasSelection() : false;
+        if (key === 'v') {
+            return false;
+        }
+        // The copy ends the selection (setupLocalPointer), so the repeats of a
+        // key held a moment too long must not become an interrupt.
+        const copying = terminal.hasSelection()
+            || (event.repeat && terminal.__sshdeckCopyKeyHeld === true);
+        terminal.__sshdeckCopyKeyHeld = copying;
+        return !copying;
     },
 
     buildTheme() {
@@ -225,7 +247,7 @@ const TerminalManager = {
      *
      * The two numbers were set independently and disagreed by a factor of 33.
      * `build_replay_chunks` sends up to REPLAY_MAX_LINES = 5000 lines of history
-     * on restore (tmux itself holds 50000), and the client then built its
+     * on restore (the host's tmux held 50000), and the client then built its
      * terminal with `scrollback: 150` -- so 4850 lines the server had already
      * serialised, sent over the socket and written into the engine were
      * immediately evicted from the buffer. Measured: of 400
@@ -309,6 +331,9 @@ const TerminalManager = {
             scrollOnOutput: true,
             scrollOnUserInput: true,
             tabStopWidth: 4,
+            // On a Mac, Option+drag selects while a program has the mouse, as
+            // Shift+drag does elsewhere; without this nothing does.
+            macOptionClickForcesSelection: true,
             allowProposedApi: true
         });
 
@@ -358,15 +383,9 @@ const TerminalManager = {
             this.shouldProcessClipboardKeyEvent(event, terminal, isMac)
         ));
 
-        // OSC 52 clipboard: when tmux runs a mouse-drag copy (copy-pipe-and-cancel
-        // with set-clipboard on) or an app copies to clipboard, it emits
-        // \x1b]52;c;<base64>\x07. xterm 5.3.0 has no built-in OSC 52 handler, so
-        // register one to write the decoded text to the system clipboard — this is
-        // the single missing piece that makes desktop mouse-drag copy work like a
-        // Real terminal, with no Shift/button/mode toggle. Registered before open
-        // so it is live for the first byte. Note: the PUBLIC API is
-        // terminal.parser.registerOscHandler — terminal.registerOscHandler does not
-        // exist and throws. Writes silently (no toast); the mobile long-press path
+        // OSC 52: tmux's own drag copy, and a program that copies, send
+        // \x1b]52;c;<base64>\x07, and xterm has no handler for it. Registered
+        // before open(), so it is live for the first byte.
         if (terminal.parser && typeof terminal.parser.registerOscHandler === 'function') {
             terminal.parser.registerOscHandler(52, (data) => {
                 // data is "<clipboard>;<base64>" e.g. "c;SGVsbG8="; take the part
@@ -380,9 +399,7 @@ const TerminalManager = {
                     const bytes = new Uint8Array(bin.length);
                     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                     const text = new TextDecoder('utf-8').decode(bytes);
-                    if (text && navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(text).catch(() => {});
-                    }
+                    if (text) this.copyFromHost(sessionId, text);
                 } catch (e) {
                     // Malformed payload: swallow so a bad OSC 52 never breaks the parser.
                 }
@@ -803,7 +820,7 @@ const TerminalManager = {
             || typeof window.socket.emit !== 'function') {
             return false;
         }
-        if (this.isOffer(sessionId)) {
+        if (this.isWithoutTransport(sessionId)) {
             return false;
         }
         const terminalKeys = this.sessionTerminals[sessionId] || [];
@@ -832,7 +849,8 @@ const TerminalManager = {
             // through the same turn cannot both ask for the scrollback.
             history: !this.viewHistoryDone[sessionId],
         });
-        this.viewHistoryDone[sessionId] = true;
+        // Spent only once the server answers: see forgetUnansweredHistory.
+        this.viewHistoryDone[sessionId] ||= 'asked';
         if (this.viewAttachTimers[sessionId]) {
             clearTimeout(this.viewAttachTimers[sessionId]);
         }
@@ -840,6 +858,13 @@ const TerminalManager = {
             () => this.noteViewError(sessionId, 'attach timed out'),
             this.VIEW_ATTACH_TIMEOUT_MS);
         return true;
+    },
+
+    // An attach that failed before any scrollback came asks for it again.
+    forgetUnansweredHistory(sessionId) {
+        if (this.viewHistoryDone[sessionId] === 'asked') {
+            delete this.viewHistoryDone[sessionId];
+        }
     },
 
     /*
@@ -903,6 +928,11 @@ const TerminalManager = {
             }
         });
         this.detachViews(drop);
+        // null: created or dropped off screen, or the context was taken away.
+        Object.keys(this.terminals)
+            .filter(key => this.terminals[key]?.__sshdeckWebgl === null
+                && !this.isTerminalParked(key))
+            .forEach(key => this.useWebglRenderer(key, this.sessionIdForTerminalKey(key)));
     },
 
     // The sessions this page displays right now; none while the document is hidden.
@@ -911,16 +941,17 @@ const TerminalManager = {
     },
 
     /*
-     * An offer -- a saved session waiting to be reattached -- has no transport,
-     * so there is no tmux client to attach for it: the server refuses, and the
-     * refusal started the attach retry cycle against a session that cannot
-     * answer. attachView asks this for every route in (syncViews, a fit), and
-     * the offer attaches once it is promoted (connected again).
+     * A disconnected session -- an offer waiting to be reattached, or a plain
+     * shell that died -- has no transport, so there is nothing to attach for
+     * it: the server refuses, and the refusal started the attach retry cycle
+     * against a session that cannot answer. attachView asks this for every
+     * route in (syncViews, a fit), and the session attaches once it is
+     * connected again.
      */
-    isOffer(sessionId) {
+    isWithoutTransport(sessionId) {
         const session = typeof SessionManager !== 'undefined' && SessionManager.sessions
             ? SessionManager.sessions[sessionId] : null;
-        return !!(session && session.isPersistentCandidate === true && session.connected !== true);
+        return !!session && session.connected === false;
     },
 
     /*
@@ -934,6 +965,7 @@ const TerminalManager = {
      * re-attach has to carry.
      */
     noteViewDropped(sessionId) {
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.pendingViewSizes[sessionId];
@@ -981,6 +1013,7 @@ const TerminalManager = {
             delete this.viewAttachTimers[sessionId];
         }
         this.views[sessionId] = 'attached';
+        this.viewHistoryDone[sessionId] = true;
         delete this.viewAttachRetried[sessionId];
         delete this.viewRetryDelays[sessionId];
         if (this.viewRetryTimers[sessionId]) {
@@ -1063,6 +1096,7 @@ const TerminalManager = {
             clearTimeout(this.viewAttachTimers[sessionId]);
             delete this.viewAttachTimers[sessionId];
         }
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.windowGeometry[sessionId];
@@ -1094,11 +1128,20 @@ const TerminalManager = {
         if (this.viewRetryTimers[sessionId]) {
             clearTimeout(this.viewRetryTimers[sessionId]);
         }
-        this.viewRetryTimers[sessionId] = setTimeout(() => {
-            delete this.viewRetryTimers[sessionId];
-            delete this.viewAttachRetried[sessionId];
-            this.syncViews();
-        }, delay);
+        this.viewRetryTimers[sessionId] = setTimeout(
+            () => this.retryViewNow(sessionId), delay);
+    },
+
+    // The spaced-out retry of a failed attach, due or brought forward because
+    // the host has just answered a latency probe.
+    retryViewNow(sessionId) {
+        if (!this.viewRetryTimers[sessionId]) {
+            return;
+        }
+        clearTimeout(this.viewRetryTimers[sessionId]);
+        delete this.viewRetryTimers[sessionId];
+        delete this.viewAttachRetried[sessionId];
+        this.syncViews();
     },
 
 
@@ -1475,12 +1518,24 @@ const TerminalManager = {
             }
             return focus.apply(textarea, args);
         };
+        // xterm answers a context menu with textarea.select(), which focuses
+        // past that guard, and Android raises one on a long press. Only where a
+        // finger is the pointer: a mouse keeps its right click.
+        terminal.element.addEventListener('contextmenu', (event) => {
+            if (window.matchMedia('(pointer: coarse) and (hover: none)').matches) {
+                event.preventDefault();
+                event.stopPropagation();
+            }
+        }, true);
     },
 
     // A touch shell with the composer on screen: the composer is the only
-    // input, and nothing in a terminal takes focus.
+    // input, and nothing in a terminal takes focus. Not in a desktop window
+    // that is merely as narrow as a phone: its keyboard types into the
+    // terminal, and the composer has no Ctrl+C, Esc or arrows.
     composerOwnsTouchInput() {
-        if (!this.isTouchShell()) {
+        if (!this.isTouchShell()
+            || window.matchMedia('(pointer: fine) and (hover: hover)').matches) {
             return false;
         }
         const input = document.getElementById('mobileInput');
@@ -1542,8 +1597,18 @@ const TerminalManager = {
      * to every open terminal, and the addon is only fetched for it. If WebGL
      * cannot start, or the GPU drops the context later, the terminal goes back
      * to the DOM renderer where it stands.
+     *
+     * Chromium keeps 16 contexts per page and takes the oldest away for the
+     * 17th, whichever terminal it draws. So a terminal gets one when a pane
+     * shows it, and those no pane shows keep theirs only while there is room
+     * (at most 6 panes are on screen).
      */
     _webglLoad: null,
+    WEBGL_PARKED_MAX: 8,
+
+    isTerminalParked(terminalKey) {
+        return !!this.terminals[terminalKey]?.element?.closest('.terminal-wrapper.unassigned');
+    },
 
     // Settings changed the renderer: every open terminal follows, in place.
     applyRendererSetting() {
@@ -1603,10 +1668,19 @@ const TerminalManager = {
                     || window.DeviceSettings?.renderer() !== 'webgl') {
                 return;
             }
+            if (this.isTerminalParked(terminalKey)) {
+                terminal.__sshdeckWebgl = null; // starts when shown (syncViews)
+                return;
+            }
+            Object.keys(this.terminals)
+                .filter(key => this.terminals[key]?.__sshdeckWebgl && this.isTerminalParked(key))
+                .slice(0, -this.WEBGL_PARKED_MAX)
+                .forEach(key => this.dropWebglRenderer(key, 'parked'));
             const addon = new lib.WebglAddon();
             try {
                 terminal.loadAddon(addon);
             } catch (e) {
+                delete terminal.__sshdeckWebgl;
                 this.noteTimeline(sessionId, 'renderer', { to: 'dom', why: 'no-webgl' });
                 return;
             }
@@ -1628,11 +1702,15 @@ const TerminalManager = {
             return;
         }
         terminal.__sshdeckWebgl = null;
+        const canvases = [...terminal.element.querySelectorAll('.xterm-screen canvas')];
         try {
             addon.dispose();
         } catch (e) {
             // The context is already gone; there is nothing left to release.
         }
+        // Disposing alone leaves the context counted until garbage collection.
+        canvases.forEach(canvas => canvas.getContext('webgl2')
+            ?.getExtension('WEBGL_lose_context')?.loseContext());
         const sessionId = this.sessionIdForTerminalKey(terminalKey);
         this.noteTimeline(sessionId, 'renderer', { to: 'dom', why });
         if (sessionId) {
@@ -1641,19 +1719,21 @@ const TerminalManager = {
     },
 
     /*
-     * The cell the active renderer draws for a character of this size. The
-     * DOM renderer draws the character's own advance. The WebGL renderer snaps
-     * it to whole device pixels, width down and height up (xterm 6
-     * WebglRenderer._updateDimensions) -- measured: 8.429 px wide becomes 8 px
-     * at DPR 1, 1.25, 1.75 and 2. A fit that used the advance left 105 px of
-     * the 1801 px pane empty at the owner's 1.75.
+     * The cell the active renderer draws for a character of this size. Both
+     * renderers snap the height up to whole device pixels (xterm 6
+     * _updateDimensions): at 90 % browser zoom a 16 px character is drawn on a
+     * 16.67 px row, and a fit that used 16 gave the pane two rows too many,
+     * pushed out at its top. The DOM renderer draws the character's own
+     * advance; the WebGL renderer snaps the width down too -- measured:
+     * 8.429 px wide becomes 8 px at DPR 1, 1.25, 1.75 and 2. A fit that used
+     * the advance left 105 px of the 1801 px pane empty at the owner's 1.75.
      */
     rendererCell(terminal, width, height) {
-        if (!terminal.__sshdeckWebgl) {
-            return { width, height };
-        }
         const dpr = window.devicePixelRatio || 1;
-        return { width: Math.floor(width * dpr) / dpr, height: Math.ceil(height * dpr) / dpr };
+        return {
+            width: terminal.__sshdeckWebgl ? Math.floor(width * dpr) / dpr : width,
+            height: Math.ceil(height * dpr) / dpr,
+        };
     },
 
     attachTerminal(sessionId, containerId, terminalKey = null) {
@@ -1693,10 +1773,12 @@ const TerminalManager = {
         // select + drag-extend + auto-copy. Bound on the wrapper (container) in
         // capture phase so it can gate xterm's own touch handling. See
         // setupTouchGestures for the full rationale.
-        this.setupTouchGestures(key, container);
+        this.setupTouchGestures(key, container, sessionId);
 
         this.setupComposerInputOwnership(terminal);
         this.setupTerminalLinks(container, terminal);
+        this.setupLocalPointer(container, terminal);
+        this.setupScrolledPaste(container, terminal, sessionId);
 
         // Safari + a Vietnamese IME: deliver the composed text ourselves when
         // the engine's own composition path delivers nothing. See
@@ -1747,6 +1829,10 @@ const TerminalManager = {
                     this.pendingOutput[key] = [];
                     this.terminalReady[key] = true;
                     buffered.forEach(chunk => {
+                        if (typeof chunk === 'function') {
+                            terminal.write('', chunk);
+                            return;
+                        }
                         // The drain is a FUNNEL WRITE and must carry
                         // the sessionId like every other one -- without it the
                         // mouse-policy observer (and reconcile evidence) never
@@ -1784,6 +1870,43 @@ const TerminalManager = {
         return { col, row: bufferRow };
     },
 
+    // The cell a touch selection means: a wide character is painted over two
+    // cells and lives in the first.
+    selectableCell(terminal, clientX, clientY) {
+        const cell = this.clientToCell(terminal, clientX, clientY);
+        const width = cell && terminal.buffer.active.getLine(cell.row)
+            ?.getCell(cell.col)?.getWidth();
+        if (width === 0 && cell.col > 0) {
+            cell.col -= 1;
+        }
+        return cell;
+    },
+
+    // First and last cell, counted from the top of the buffer, of the word at
+    // `cell` across the rows it wraps over; the cell alone when it holds none.
+    // xterm's own word separators, so a double click takes the same word.
+    wordRange(terminal, cell) {
+        const { cols } = terminal;
+        const buffer = terminal.buffer.active;
+        const separators = terminal.options.wordSeparator;
+        const inWord = (index) => {
+            const at = buffer.getLine(Math.floor(index / cols))?.getCell(index % cols);
+            if (!at) return false;
+            const chars = at.getChars().trim();
+            // The second half of a wide character has no text of its own.
+            return at.getWidth() === 0 || (chars !== '' && !separators.includes(chars));
+        };
+        const joined = (index) => index % cols !== 0
+            || buffer.getLine(index / cols)?.isWrapped === true;
+        let first = cell.row * cols + cell.col;
+        let last = first;
+        if (inWord(first)) {
+            while (joined(first) && inWord(first - 1)) first -= 1;
+            while (joined(last + 1) && inWord(last + 1)) last += 1;
+        }
+        return { first, last };
+    },
+
     // Route focus after a touch gesture that suppressed its synthetic click.
     // A long-press copy calls preventDefault on touchend, so the click that
     // normally reaches .terminal-pane -> setActivePane -> focusActivePane never
@@ -1808,26 +1931,114 @@ const TerminalManager = {
         SessionManager.focusActivePane();
     },
 
-    // Toast the real clipboard outcome. navigator.clipboard.writeText rejects on
-    // iOS when the write is not tied to a user gesture (or permission is denied),
-    // so an unconditional "copied" toast was reporting success for an empty
-    // clipboard.
-    reportCopyResult(text) {
-        const notify = (key, fallback, type) => {
-            const msg = (window.i18n ? window.i18n.t(key) : fallback);
-            if (window.showNotification) {
-                window.showNotification(msg, type);
-            }
+    /*
+     * The one way text reaches the clipboard; resolves to whether it did.
+     *
+     * navigator.clipboard exists only on a secure origin -- not on
+     * http://<server>:5000 -- and refuses a page without focus, and in Safari
+     * any call outside a gesture. The copy command needs no secure origin,
+     * only a gesture, so it is the second try.
+     */
+    async writeClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (e) {
+            return this.runCopyCommand(text);
+        }
+    },
+
+    runCopyCommand(text) {
+        let taken = false;
+        const put = (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            event.clipboardData.setData('text/plain', text);
+            taken = true;
         };
-        if (!navigator.clipboard || !navigator.clipboard.writeText) {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
+        // Safari runs the command with nothing selected only when a page
+        // claims `beforecopy`. Selecting something instead would take the
+        // caret from a field being typed in.
+        const claim = event => event.preventDefault();
+        document.addEventListener('beforecopy', claim, true);
+        document.addEventListener('copy', put, true);
+        document.execCommand('copy');
+        document.removeEventListener('beforecopy', claim, true);
+        document.removeEventListener('copy', put, true);
+        return taken;
+    },
+
+    // For a copy the user asked for, in its click or touch: says what happened.
+    async reportCopyResult(text) {
+        const copied = await this.writeClipboard(text);
+        const key = copied ? 'clipboard.copied' : 'clipboard.copyFailed';
+        const fallback = copied ? 'Copied' : 'Copy failed';
+        window.showNotification?.(window.i18n ? window.i18n.t(key) : fallback,
+            copied ? 'success' : 'error');
+    },
+
+    // Sessions another device has used since this page last did
+    // (`session_used_elsewhere`; emitTerminalInput takes one back).
+    usedElsewhere: new Set(),
+
+    /*
+     * For text that arrives by itself, from a program or tmux (OSC 52). Every
+     * page showing the session receives it, and it belongs on the clipboard of
+     * the device in use only. Silent when the browser takes it. When it does
+     * not -- Safari never does outside a gesture -- a notice holds the text
+     * and its button is the gesture; a newer copy replaces it.
+     */
+    async copyFromHost(sessionId, text) {
+        if (this.usedElsewhere.has(sessionId) || await this.writeClipboard(text)) {
             return;
         }
-        navigator.clipboard.writeText(text).then(() => {
-            notify('clipboard.copied', 'Đã copy', 'success');
-        }).catch(() => {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
-        });
+        const t = (key, fallback) => (window.i18n ? window.i18n.t(key) : fallback);
+        this.copyNotice?.remove();
+        this.copyNotice = window.showNotification?.(
+            t('clipboard.pressCopy', 'The browser held back a copy from the terminal. Press Copy to finish it.'),
+            'info', 10000, {
+                label: t('terminal.linkCopy', 'Copy'),
+                run: () => this.reportCopyResult(text),
+            });
+    },
+
+    /*
+     * What stays with the user while a program or tmux has the mouse.
+     *
+     * The right button is always the browser's menu (OWNER RULING): given it,
+     * tmux opened a menu of its own under the browser's, and that menu ate the
+     * text pasted next, letter by letter as commands -- `X` killed the session.
+     * xterm keeps a press that carries the select-locally key (Shift; Option on
+     * a Mac) and still prepares the browser menu's Copy and Paste for it, so a
+     * right press is given both. On a Mac a Ctrl+click is the right click.
+     *
+     * A selection survives the pointer moving away from it: xterm drops it with
+     * every report it sends, and a program that tracks motion gets one for
+     * every move. A move with a button down is the drag that makes it. It ends
+     * with the copy, except on a Mac: left there, it would turn every later
+     * Ctrl+C into another copy, and nothing could be interrupted.
+     */
+    setupLocalPointer(container, terminal) {
+        const isMac = this.isMacPlatform();
+        container.addEventListener('mousedown', (event) => {
+            if (event.button === 2) {
+                Object.defineProperty(event, 'shiftKey', { value: true });
+                Object.defineProperty(event, 'altKey', { value: true });
+            } else if (isMac && event.button === 0 && event.ctrlKey) {
+                event.stopPropagation();
+            }
+        }, true);
+        container.addEventListener('mousemove', (event) => {
+            if (event.buttons === 2 || (event.buttons === 0 && terminal.hasSelection()
+                    && terminal.modes.mouseTrackingMode !== 'none')) {
+                event.stopPropagation();
+                // xterm no longer says when the pointer leaves a link.
+                terminal.__sshdeckHoveredLink = null;
+            }
+        }, true);
+        if (!isMac) {
+            container.addEventListener('copy', () => terminal.clearSelection());
+        }
     },
 
     /*
@@ -1845,7 +2056,7 @@ const TerminalManager = {
      *  - an OSC 8 hyperlink, through xterm's linkHandler, whose default is a
      *    native confirm(). tmux drops OSC 8 unless the server's
      *    terminal-features has `hyperlinks`, and SSHDeck sets no server
-     *    option, only per-session ones, so these come from sessions without
+     *    option on a host's own tmux, so these come from sessions without
      *    tmux and from SSHDeck's own tmux. The menu shows the real URI, which
      *    the text of an OSC 8 link need not be.
      *
@@ -2279,7 +2490,7 @@ const TerminalManager = {
     // (D-3b, §4.6.2). Multi-touch is stopPropagation-only, so the browser keeps
     // its pinch-zoom. Before S6 the stopPropagation lived inside the `selecting`
     // branch alone, which left every other row with two competing owners.
-    setupTouchGestures(terminalKey, container) {
+    setupTouchGestures(terminalKey, container, sessionId) {
         const terminal = this.terminals[terminalKey];
         const element = terminal?.element;
         if (!terminal || !element) {
@@ -2337,7 +2548,7 @@ const TerminalManager = {
         let longPressTimer = null;
         let selecting = false;
         let moved = false;
-        let selAnchor = null;
+        let selAnchor = null;   // the word the press began on (wordRange)
         let scrollAccum = 0;
         /*
          * The row THIS gesture last decided through the app's
@@ -2507,9 +2718,14 @@ const TerminalManager = {
                 longPressTimer = null;
             }
         };
+        const selectRange = (first, last) => {
+            terminal.select(first % terminal.cols,
+                Math.floor(first / terminal.cols), last - first + 1);
+        };
         const endSelection = () => {
             selecting = false;
             selAnchor = null;
+            this.releaseOutput(sessionId);
             if (wrapper && wrapper.classList) {
                 wrapper.classList.remove('touch-selecting');
             }
@@ -2575,14 +2791,15 @@ const TerminalManager = {
                 if (moved) {
                     return;
                 }
-                // Enter selection mode: anchor at the cell under the finger.
-                const cell = this.clientToCell(terminal, startX, startY);
+                // Enter selection mode: the word under the finger.
+                const cell = this.selectableCell(terminal, startX, startY);
                 if (!cell) {
                     return;
                 }
                 selecting = true;
-                selAnchor = cell;
-                terminal.select(cell.col, cell.row, 1);
+                this.holdOutput(sessionId);
+                selAnchor = this.wordRange(terminal, cell);
+                selectRange(selAnchor.first, selAnchor.last);
                 if (navigator.vibrate) {
                     try { navigator.vibrate(10); } catch (e) { /* unsupported */ }
                 }
@@ -2641,26 +2858,14 @@ const TerminalManager = {
             const touch = event.touches[0];
 
             if (selecting) {
-                // Extend the selection to the cell under the finger. The
+                // Extend the word to the cell under the finger. The
                 // exclusion and the cancel already happened above -- this branch
                 // used to own them, and losing them here is what would let the
                 // viewport scroll out from under a selection anchor.
-                const cell = this.clientToCell(terminal, touch.clientX, touch.clientY);
+                const cell = this.selectableCell(terminal, touch.clientX, touch.clientY);
                 if (cell && selAnchor) {
-                    const cols = terminal.cols;
-                    const anchorAbs = selAnchor.row * cols + selAnchor.col;
-                    const curAbs = cell.row * cols + cell.col;
-                    let startRow, startCol, length;
-                    if (curAbs >= anchorAbs) {
-                        startRow = selAnchor.row;
-                        startCol = selAnchor.col;
-                        length = curAbs - anchorAbs + 1;
-                    } else {
-                        startRow = cell.row;
-                        startCol = cell.col;
-                        length = anchorAbs - curAbs + 1;
-                    }
-                    terminal.select(startCol, startRow, length);
+                    const at = cell.row * terminal.cols + cell.col;
+                    selectRange(Math.min(at, selAnchor.first), Math.max(at, selAnchor.last));
                 }
                 return;
             }
@@ -3035,7 +3240,34 @@ const TerminalManager = {
         this.resizeObservers[terminalKey] = observer;
     },
 
+    /*
+     * A touch selection is held in cells, and under tmux new output scrolls the
+     * text through them: the finger would copy another line than the one it
+     * pressed. Live output waits until the finger lifts, up to a limit.
+     */
+    heldOutput: {},
+    HELD_OUTPUT_MAX: 1024 * 1024,
+
+    holdOutput(sessionId) {
+        this.heldOutput[sessionId] = { chunks: [], size: 0 };
+    },
+
+    releaseOutput(sessionId) {
+        const held = this.heldOutput[sessionId];
+        delete this.heldOutput[sessionId];
+        held?.chunks.forEach(data => this.writeOutput(sessionId, data));
+    },
+
     writeOutput(sessionId, data) {
+        const held = this.heldOutput[sessionId];
+        if (held) {
+            held.chunks.push(data);
+            held.size += data.length;
+            if (held.size > this.HELD_OUTPUT_MAX) {
+                this.releaseOutput(sessionId);
+            }
+            return;
+        }
         // While a replay is open, live output waits. Writing it now would
         // put newer bytes ahead of the history they follow, and can cut a
         // replayed escape sequence in half -- which corrupts the screen rather
@@ -3382,6 +3614,8 @@ const TerminalManager = {
              * downloads. See writeControlNow for the measured numbers.
              */
             this.writeControlNow(sessionId, '\x1b[?1049l');
+            (this.sessionTerminals[sessionId] || []).forEach(
+                key => { this.replayParsing[key] = true; });
         }
         this.writeOutputNow(sessionId, text);
     },
@@ -3396,6 +3630,9 @@ const TerminalManager = {
      */
     acceptReplayChunk(sessionId, payload) {
         if (!payload) return;
+        if (this.viewHistoryDone[sessionId]) {
+            this.viewHistoryDone[sessionId] = true;
+        }
         let replay = this.replayState[sessionId];
         if (!replay) {
             // A chunk for a session whose window was never opened (or already
@@ -3521,6 +3758,8 @@ const TerminalManager = {
             });
         }
 
+        (this.sessionTerminals[sessionId] || []).forEach(
+            key => this.endReplayParsing(key));
         replay.open = false;
         const queued = replay.liveQueue;
         replay.liveQueue = [];
@@ -3984,6 +4223,26 @@ const TerminalManager = {
     },
 
 
+    /*
+     * A replayed transcript still holds the questions programs asked the
+     * terminal: where is the cursor, what is the background colour. xterm
+     * answers them again, and with no program waiting the answers were typed
+     * into the prompt. From the first replayed byte until the engine has
+     * parsed the last one, what it sends in the shape of an answer is dropped;
+     * a key pressed meanwhile is not in that shape and passes.
+     */
+    replayParsing: {},
+    TERMINAL_ANSWER_RE: /^(?:\x1b\[[?>=]?[0-9;]*(?:\$y|[Rnct])|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/,
+
+    endReplayParsing(terminalKey) {
+        const done = () => { delete this.replayParsing[terminalKey]; };
+        if (this.terminalReady[terminalKey]) {
+            this.terminals[terminalKey].write('', done);
+        } else {
+            (this.pendingOutput[terminalKey] ||= []).push(done);
+        }
+    },
+
     isTerminalAtBottom(terminal) {
         const buffer = terminal.buffer?.active;
         if (!buffer) {
@@ -4291,6 +4550,36 @@ const TerminalManager = {
     },
 
     /*
+     * Whether the program takes a paste as a paste, asked before one of several
+     * lines: sent bare, each line but the last would run. While the pane is
+     * scrolled back an old tmux says no for every program (measured: 3.3a, not
+     * 3.7c or 3.8), so the pane leaves its scroll mode first and tmux has two
+     * seconds to put the program's own answer back.
+     */
+    async takesPastes(sessionId, terminal) {
+        if (!terminal.modes.bracketedPasteMode && this.writeNeedsScrollExit(sessionId)) {
+            window.emitTerminalInput?.(sessionId, '');
+            for (let i = 0; i < 40 && !terminal.modes.bracketedPasteMode; i += 1) {
+                await new Promise(resolve => setTimeout(resolve, 50));
+            }
+        }
+        return terminal.modes.bracketedPasteMode;
+    },
+
+    setupScrolledPaste(container, terminal, sessionId) {
+        container.addEventListener('paste', (event) => {
+            const text = event.clipboardData?.getData('text/plain');
+            if (!text?.includes('\n') || terminal.modes.bracketedPasteMode
+                    || !this.writeNeedsScrollExit(sessionId)) {
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            this.takesPastes(sessionId, terminal).then(() => terminal.paste(text));
+        }, true);
+    },
+
+    /*
      * Is this payload the POINTER INTERACTION ITSELF, rather than
      * something the user wrote?
      *
@@ -4537,42 +4826,42 @@ const TerminalManager = {
 
     stripAnsiSequences(text) {
         return text
-            .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
+            // An OSC ends at its FIRST terminator, BEL or ESC \.
+            .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
+            // Erase to the end of the line, as the VT that
+            // normalizeControlChars takes for it.
+            .replace(/\x1b\[0?K/g, '\x0b')
             .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-            .replace(/\x1b[()][0-2]?/g, '')
+            .replace(/\x1b[()*+][ -/]*[0-~]/g, '')
             .replace(/\x1b[>=]/g, '')
             .replace(/\x1b[0-9A-Za-z]/g, '')
             .replace(/\x07/g, '');
     },
 
+    // What a terminal would show of each line: CR goes back to its start and
+    // what follows is written over it, so a line that ends in CR LF stays.
     normalizeControlChars(text) {
         const output = [];
         let lineStart = 0;
+        let at = 0;
         for (let i = 0; i < text.length; i++) {
             const ch = text[i];
             if (ch === '\n') {
                 output.push('\n');
-                lineStart = output.length;
-                continue;
-            }
-            if (ch === '\r') {
-                output.splice(lineStart);
-                continue;
-            }
-            if (ch === '\b') {
-                if (output.length > lineStart) {
-                    output.pop();
+                lineStart = at = output.length;
+            } else if (ch === '\r') {
+                at = lineStart;
+            } else if (ch === '\x0b') {
+                output.length = at;
+            } else if (ch === '\b') {
+                if (at > lineStart) {
+                    at -= 1;
+                    if (at === output.length - 1) output.pop();
                 }
-                continue;
+            } else if (ch === '\t' || ch >= ' ') {
+                output[at] = ch;
+                at += 1;
             }
-            if (ch === '\t') {
-                output.push('\t');
-                continue;
-            }
-            if (ch < ' ') {
-                continue;
-            }
-            output.push(ch);
         }
         return output.join('');
     },
@@ -5751,6 +6040,8 @@ const TerminalManager = {
         delete this.searchResults[terminalKey];
         delete this.terminalReady[terminalKey];
         delete this.pendingOutput[terminalKey];
+        delete this.replayParsing[terminalKey];
+        delete this.heldOutput[sessionId];
         delete this.touchScrollControllers[terminalKey];
         delete this.resizeObservers[terminalKey];
         delete this.scrollbarCleanups[terminalKey];
@@ -5822,6 +6113,9 @@ const TerminalManager = {
                 }
             }
             this.noteKeyboardDebug('onData', { data });
+            if (this.replayParsing[terminalKey] && this.TERMINAL_ANSWER_RE.test(data)) {
+                return;
+            }
             callback(data);
         });
     },

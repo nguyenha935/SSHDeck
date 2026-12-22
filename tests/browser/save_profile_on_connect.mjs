@@ -508,9 +508,16 @@ const fillForm = async (page, { check } = {}) => {
         await visible('profileEditorClearPasswordRow'), false);
     check('§H2 changing host switches hint to endpoint-changed warning',
         afterHint !== beforeHint && afterHint.includes('Target changed'), true);
+    await page.fill('#profileEditorHost', 'ed2.example');
+    check('§H2 the old host typed back keeps the password',
+        await page.textContent('#profileEditorPasswordHint'), beforeHint);
     await page.selectOption('#profileEditorJumpHostSelect', 'jh-2');
     check('§H2 changing jump host hides "forget jump password" row',
         await visible('profileEditorClearJumpPasswordRow'), false);
+    check('§H2 another jump host is another machine: the target password goes too',
+        [await visible('profileEditorClearPasswordRow'),
+            (await page.textContent('#profileEditorPasswordHint')).includes('Target changed')],
+        [false, true]);
     check('§Z no page errors (§H2)', errors, []);
     await ctx.close();
 }
@@ -573,6 +580,9 @@ const fillForm = async (page, { check } = {}) => {
             useTmux: true, tmuxSessionName: 'sshdeck_root_inner2_example_22_33334444',
             viaJump: 'deleted-bastion.example', jumpHostId: 'jh-deleted',
         };
+        // Restated: the form still served the reconnect above, and it is no
+        // longer refilled for another session while it does.
+        document.getElementById('closeConnectionModal').click();
         SessionManager.prefillConnectionForm('s-jh-gone');
         document.getElementById('passwordInput').value = 'some-pw';
         window.__emits.length = 0;

@@ -621,14 +621,18 @@ await page.waitForTimeout(150);
 check('§F GUARD the panel really is in per-server scope',
     await page.getAttribute('#notepadModeServerBtn', 'aria-checked'), 'true');
 
+// A connection's note is kept under its endpoint. It was kept under the name on
+// the chip, which these sections pinned, and a rename then lost the note.
+const bucketOf = (id) => `gate@${id}.example:22`;
+
 // The server's reply, shaped as socket_events emits it.
-async function deliverNote(target, text, revision = 1) {
+async function deliverNote(id, text, revision = 1) {
     await page.evaluate(({ t, x, r }) => {
         (window.__socketHandlers['notepad_data'] || []).forEach(cb => cb({
             mode: 'per_server', target_id: t, notepad: x, revision: r,
             stored_mode: 'per_server',
         }));
-    }, { t: target, x: text, r: revision });
+    }, { t: bucketOf(id), x: text, r: revision });
     await page.waitForTimeout(120);
 }
 const noteBox = () => page.inputValue('#sessionNotepad');
@@ -651,7 +655,7 @@ for (const [id, text] of [['A', 'NOTE-FOR-A'], ['B', 'NOTE-FOR-B'], ['C', 'NOTE-
         await noteBox(), text);
     const req = await lastGetNote();
     check(`§F.1 the switch to ${id} asked the server for ${id}'s bucket`,
-        req && req.mode === 'per_server' && req.target_id === id, true);
+        req && req.mode === 'per_server' && req.target_id === bucketOf(id), true);
 }
 
 /*
@@ -680,9 +684,9 @@ num('§F.2 save_notepad frames emitted across the switch', saves);
 check('§F.2 GUARD the debounced save really did fire (non-vacuous)',
     saves.length > 0, true);
 check('§F.2 THE RED: text typed on A is never saved into another connection’s bucket',
-    saves.every(s => !(s.text === 'TYPED-WHILE-ON-A' && s.target !== 'A')), true);
+    saves.every(s => !(s.text === 'TYPED-WHILE-ON-A' && s.target !== bucketOf('A'))), true);
 check('§F.2 and it is saved for A, the connection it was typed for',
-    saves.some(s => s.text === 'TYPED-WHILE-ON-A' && s.target === 'A'), true);
+    saves.some(s => s.text === 'TYPED-WHILE-ON-A' && s.target === bucketOf('A')), true);
 
 /*
  * §F.2b THE RED, THE OTHER ORDER — the switch's refetch reply can arrive BEFORE
@@ -717,7 +721,7 @@ check('§F.2b THE RED: an edit made on A is not discarded by B’s refetch',
     saves2.some(x => x.text === 'EDITED-ON-A-THEN-LEFT'), true);
 check('§F.2b THE RED: and it is saved for A, against A’s own revision',
     saves2.some(x => x.text === 'EDITED-ON-A-THEN-LEFT'
-        && x.target === 'A' && x.base === 7), true);
+        && x.target === bucketOf('A') && x.base === 7), true);
 
 /*
  * §F.3 THE RED — and B's own note must reach the box. The request went out on

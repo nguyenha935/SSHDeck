@@ -449,6 +449,46 @@ console.log('\n--- §1b desktop insert lands at the prompt, never executed ---')
     check('§1b the rail stays open so several commands can be composed',
         await page.evaluate(() => CommandLibrary.isOpen()), true);
 
+    // From here on the session has a real terminal: where the focus goes and
+    // whether the program takes pastes are both the terminal's.
+    await page.evaluate(() => {
+        SessionManager.setSplitLayout(1, 'default');
+        SessionManager.createSession({
+            session_id: 's2', host: 'tiny', port: 22, username: 'root',
+            auth_type: 'key', key_id: 'k1', display_name: 'tiny',
+            use_tmux: true, tmux_session_name: 'rail-s2', via_jump: null,
+        });
+        SessionManager.assignSessionToPane('s2', 0);
+        SessionManager.setActivePane(0);
+    });
+    await page.waitForTimeout(400);
+    const insert = async (keys = []) => {
+        await page.evaluate(() => { window.__emits.length = 0; });
+        await page.click('#commandsList .command-row .cmd-insert');
+        for (const key of keys) await page.keyboard.press(key);
+        await page.waitForTimeout(50);
+        return JSON.stringify((await inputEmits(page)).map(e => e.payload.data));
+    };
+    // The click left the focus on the button, so Enter -- the key the message
+    // asks for -- pressed it again: the command stood at the prompt twice and
+    // nothing had run.
+    check('§1b Enter after an insert is the prompt\'s, not the button\'s',
+        await insert(['Enter']), JSON.stringify(['df -h', '\r']));
+
+    // Several lines. A line break typed at a prompt runs the line before it,
+    // so they go as one paste where the program takes pastes, and nowhere else.
+    await page.evaluate(() => {
+        CommandLibrary.commands.find(c => c.command === 'df -h').command = 'cd /srv\nls -la';
+    });
+    const takesPastes = on => page.evaluate(b => new Promise(done => TerminalManager
+        .terminals.s2.write(b ? '\x1b[?2004h' : '\x1b[?2004l', done)), on);
+    await takesPastes(true);
+    check('§1b several lines are inserted as one paste, so none of them runs',
+        await insert(), JSON.stringify(['\x1b[200~cd /srv\rls -la\x1b[201~']));
+    await takesPastes(false);
+    check('§1b a prompt that takes no pastes is sent nothing: it would run them',
+        await insert(), '[]');
+
     check('§1b no page errors', errors.join(' | '), '');
     await ctx.close();
 }

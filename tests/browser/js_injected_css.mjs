@@ -199,7 +199,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // (it had lost to the caption rule), and touch fields are 44 px at
         // 16 px at every width. A cached v74 keeps the text under the box.
         // v77: the pane clips its grid vertically instead of scrolling it.
-        ['css/style.css', 77],
+        ['css/style.css', 78],
         // deck.css owns the v5 shell and is edited every bucket, so it needs the
         // same pin contract as style.css. It was missing from this table -- which
         // is exactly the "no pin at all" failure described above.
@@ -212,10 +212,10 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v43: the Settings rows' own flex, bleed and touch sizes are gone;
         // style.css v75 gives every dialog the same.
         // v45: the terminal link menu.
-        ['css/deck.css', 45],
+        ['css/deck.css', 46],
         ['css/deck-tokens.css', 1],
         // v9: the panel head gains the Files browser's Expand control.
-        ['css/sftp-file-manager.css', 9],
+        ['css/sftp-file-manager.css', 10],
         // v2: the menu is as tall as the room under its control.
         ['css/files-browser.css', 2],
         // New: Settings (owner ruling 2026-10-05).
@@ -442,28 +442,28 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v109: a click or a tap on a link opens Open / Copy.
         // v110: what a Vietnamese IME commits is sent once.
         // v111: a URL a program cut over rows is one link.
-        ['js/terminal-manager.js', 112],
+        ['js/terminal-manager.js', 113],
         // v18: the Files browser hooks (expand, delegated render and menu).
         // v20: the quick-connect captions mark the required fields.
         // v21: opening and closing the Files panel is chrome, not a resize.
-        ['js/file-transfer.js', 3],
-        ['js/sftp-file-manager.js', 22],
+        ['js/file-transfer.js', 4],
+        ['js/sftp-file-manager.js', 23],
         // v2: the control that opened a menu closes it; Upload / Download in
         // the phone's menu.
-        ['js/files-browser.js', 3],
+        ['js/files-browser.js', 4],
         // v3: started and stopped by the Settings toggle.
         ['js/perf-probe.js', 3],
         // v2: the dialog binding moved to settings-view.js.
         ['js/device-settings.js', 2],
         // v2: it announces open / section / close for settings-admin.js.
-        ['js/settings-view.js', 2],
+        ['js/settings-view.js', 3],
         // New: the administration sections; an administrator's page only.
-        ['js/settings-admin.js', 1],
+        ['js/settings-admin.js', 2],
         // v11: S17 FIX 4d completion -- the insert-at-prompt write routes through
         // window.emitTerminalInput, so it is no longer swallowed by tmux copy
         // mode. v10 is RELEASED, so the pin must move or the fix ships invisibly.
         // v14: opening and closing the Commands rail is chrome, not a resize.
-        ['js/command-library.js', 14],
+        ['js/command-library.js', 15],
         // v36: W13-A4 session.legacyTmuxLocale keys in all six locales.
         // v37: W13-B5 session.reconnectRetainBody key in all six locales.
         // v39: W14 items 5/6 keys in all six locales.
@@ -539,14 +539,14 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // stale offer in place).
         // v68: screen_diagnostic_saved shown as a notification.
         // v69: the chip drag is animated (follow + tilt, displaced chips slide).
-        ['js/session-manager.js', 74],
+        ['js/session-manager.js', 75],
         // v7: W14 item 6 broadcast target picker semantics (allMode/custom
         // subset), stable under the review contract.
         // v8: S17 FIX 4d completion -- sendAll routes each session through
         // window.emitTerminalInput, so a scrolled session in the broadcast set is
         // not the one that silently drops the command. v7 is RELEASED.
         // v9: Phase 2 -- the open guard reads window.__composerMirrorLen.
-        ['js/broadcast-input.js', 9],
+        ['js/broadcast-input.js', 10],
         // v45: W13-B5 reconnect payload carries the SOURCE session id so the
         // server can bind the reattach claim to the exact saved row.
         // v48: W14 items 5/6 composer draft store + resync + broadcast labels.
@@ -662,7 +662,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v107: the connect counter says when tmux is being installed.
         // v108: the drop overlay leaves with a file drag that was not dropped.
         // v109: Send never focuses the composer.
-        ['js/app.js', 112],
+        ['js/app.js', 113],
         // v9: 0209f10 raise. v10: P1 D2 trigger-anchored More-sheet position
         // (top = trigger.bottom+1, bottom auto, measured maxHeight) — Entry 27 R4.
         // v14: the theme and language pickers moved to Settings.
@@ -670,7 +670,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // The touch global/action row module. Added at v=1 and pinned here like
         // every other production asset; bumped on each change since.
         // v8: W14 item 7 — SECONDARY drops the strip-owned newConnectionBtn.
-        ['js/touch-action-row.js', 9],
+        ['js/touch-action-row.js', 10],
     ]) {
         const escapedAsset = asset.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
         const exactReference = new RegExp(

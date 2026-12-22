@@ -163,11 +163,14 @@ const SETTINGS = [
         min: 120, max: 604800, unit: 'seconds' },
     { key: 'ssh_connect_ratelimit', type: 'rate', value: '60 per minute', default: '10 per minute', overridden: true },
     { key: 'login_ratelimit', type: 'rate', value: '5 per minute', default: '5 per minute', overridden: false },
+    { key: 'login_name_ratelimit', type: 'rate', value: '20 per hour', default: '20 per hour', overridden: false },
 ];
 
 function answer(call) {
     const { method, path: p, query, body } = call;
     if (p === '/admin/api/users') return method === 'GET' ? { users: USERS } : { success: true };
+    // The account that is demoted here is listed in ADMIN_USERS.
+    if (p.endsWith('/demote')) return { user: { ...USERS[2], admin_by_config: true } };
     if (p.startsWith('/admin/api/users/')) return { success: true };
     if (p === '/admin/api/capacity') return CAPACITY;
     if (p.startsWith('/admin/api/sessions/')) return { ok: true };
@@ -617,6 +620,19 @@ await withContext('§6', async (ctx) => {
     check('§6 no match says so', await page.textContent('#auditList'), await say(page, 'admin.noLogs'));
 });
 
+await withContext('§1 ADMIN_USERS', async (ctx) => {
+    const { page } = await openPage(ctx);
+    await page.evaluate(() => SettingsView.open('users'));
+    await openMenuOf(page, '#usersList .sv-arow[data-user-id="3"]');
+    await clickItem(page, 0);
+    await settle(page);
+    const name = USERS[2].username;
+    check('§1 demoting an account that ADMIN_USERS lists says it comes back at the next start',
+        await page.evaluate(() => window.__toasts.slice(-2)),
+        [[await say(page, 'admin.done_demote', { name }), 'success'],
+            [await say(page, 'admin.demoteUndone', { name }), 'warning']]);
+});
+
 // ── §7 System ───────────────────────────────────────────────────────────────
 await withContext('§7', async (ctx) => {
     const { page, api } = await openPage(ctx);
@@ -626,7 +642,7 @@ await withContext('§7', async (ctx) => {
         ['systemSwitches', 'systemLimits'].map(id =>
             [...document.getElementById(id).children].map(row => row.dataset.key))),
     [['registration_enabled', 'ratelimit_enabled'], ['max_sessions', 'max_sessions_per_user',
-        'max_views_per_session', 'session_timeout', 'ssh_connect_ratelimit', 'login_ratelimit']]);
+        'max_views_per_session', 'session_timeout', 'ssh_connect_ratelimit', 'login_ratelimit', 'login_name_ratelimit']]);
     check('§7 a switch sits at the right of its row, after its words', await page.evaluate(() =>
         [...document.querySelectorAll('#systemSwitches > .sv-row')].map(row => {
             const r = row.getBoundingClientRect();

@@ -55,17 +55,15 @@
         const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
         const headers = { Accept: 'application/json' };
         const init = { method, headers, credentials: 'same-origin' };
-        if (method !== 'GET') {
-            headers['X-CSRFToken'] = document.querySelector('meta[name="csrf-token"]')?.content || '';
-        }
         if (body !== undefined) {
             headers['Content-Type'] = 'application/json';
             init.body = JSON.stringify(body);
         }
         let response;
         try {
-            response = await fetch(`${root}${path}`, init);
-        } catch {
+            response = await (method === 'GET' ? fetch : csrfFetch)(`${root}${path}`, init);
+        } catch (error) {
+            if (error.loginUrl) throw error;
             throw Object.assign(new Error(t('admin.offline')), { status: 0 });
         }
         const data = await response.json().catch(() => null);
@@ -315,8 +313,11 @@
 
         async act(user, action) {
             try {
-                await api(`/admin/api/users/${user.id}/${action}`, { method: 'POST' });
+                const reply = await api(`/admin/api/users/${user.id}/${action}`, { method: 'POST' });
                 notify(say(`admin.done_${action}`, { name: user.username }), 'success');
+                if (action === 'demote' && reply.user?.admin_by_config) {
+                    notify(say('admin.demoteUndone', { name: user.username }), 'warning');
+                }
             } catch (error) {
                 notify(error.message, 'error');
             }

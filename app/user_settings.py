@@ -1,5 +1,8 @@
 import json
-from .storage_utils import storage_lock, atomic_write_json
+from .storage_utils import (LimitExceeded, atomic_write_json, check_room,
+                            check_text, storage_lock)
+
+MAX_SERVER_NOTES = 200
 
 
 def effective_notepad_mode(requested, stored, target_id):
@@ -27,6 +30,40 @@ def effective_notepad_mode(requested, stored, target_id):
 def stored_notepad_mode(user_id):
     """The scope the user last chose, for a client that has not asked for one."""
     return get_user_settings(user_id).get('notepad_mode', 'global')
+
+
+def adopt_server_notes(user_id):
+    """Give each session's endpoint the note once kept under its name or host.
+
+    Per-server notes belong to ``user@host:port``. They used to be stored under
+    whatever the chip showed -- its display name, else the host -- so renaming
+    a session left its note behind. An endpoint with no note of its own takes
+    the text of those entries, which stay as they are: a host's note also
+    serves the endpoints on it that nobody has opened yet.
+    """
+    from .models import SSHSession, User
+    if not get_user_settings(user_id).get('server_notepads'):
+        return
+    rows = SSHSession.query.filter_by(user_id=user_id).all()
+    with storage_lock(f'settings:{user_id}'):
+        settings = get_user_settings(user_id)
+        notes = settings.get('server_notepads') or {}
+        found = {}
+        for row in rows:
+            endpoint = f'{row.username}@{row.host}:{row.port}'
+            if endpoint in notes:
+                continue
+            for old_key in (row.display_name, row.host):
+                text = (notes.get(old_key) or {}).get('notepad')
+                if text and text not in found.setdefault(endpoint, []):
+                    found[endpoint].append(text)
+        if not any(found.values()):
+            return
+        for endpoint, texts in found.items():
+            if texts:
+                notes[endpoint] = {'notepad': '\n\n'.join(texts), 'revision': 1}
+        user = User.query.get(user_id)
+        atomic_write_json(user.get_data_dir() / 'settings.json', settings)
 
 
 def get_notepad(user_id, mode='global', target_id=None):
@@ -73,7 +110,8 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
 
     Returns ``(ok, result)``: ``ok`` is False on storage failure; ``result``
     is either ``{'applied': True, 'notepad', 'revision'}`` or
-    ``{'applied': False, 'notepad', 'revision'}`` (the server truth).
+    ``{'applied': False, 'notepad', 'revision'}`` (the server truth). Raises
+    LimitExceeded for a note that may not be stored.
     """
     from .models import User
     user = User.query.get(user_id)
@@ -92,7 +130,12 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
                 mode, current.get('notepad_mode', 'global'), target_id)
 
             if effective_mode == 'per_server':
+                # The page names a server by user@host:port: 32 + 253 + 5 and
+                # the two separators.
+                check_text('Notepad target', target_id, 300)
                 server_notes = current.setdefault('server_notepads', {})
+                if target_id not in server_notes:
+                    check_room(server_notes, 'per-server notes', MAX_SERVER_NOTES)
                 note_entry = server_notes.setdefault(str(target_id), {'notepad': '', 'revision': 0})
                 current_text = note_entry.get('notepad', '')
                 current_revision = note_entry.get('revision', 0)
@@ -139,6 +182,8 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
                 'mode': effective_mode,
                 'target_id': target_id,
             }
+    except LimitExceeded:
+        raise
     except Exception:
         return False, None
 

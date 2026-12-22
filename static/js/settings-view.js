@@ -349,6 +349,7 @@
             too_long: ['settings.pwTooLong', 'At most {n} bytes'],
             unchanged: ['settings.pwUnchanged', 'Choose a password you are not using now'],
             rate_limited: ['settings.pwRateLimited', 'Too many attempts. Wait a minute and try again.'],
+            signed_out: ['session.signInAgain', 'Session expired. Sign in again.'],
             failed: ['settings.pwFailed', 'The password was not changed. Try again.'],
         },
 
@@ -367,6 +368,21 @@
             const line = byId('changePasswordStatus');
             line.textContent = status ? status.text : '';
             line.className = 'sv-status' + (status ? ` ${status.ok ? 'is-ok' : 'is-error'}` : '');
+        },
+
+        // Settings → Account: the server ends every login but this browser's.
+        async signOutOthers(event) {
+            const button = event.currentTarget;
+            button.disabled = true;
+            const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
+            const response = await csrfFetch(`${root}/api/account/sign-out-others`,
+                { method: 'POST' }).catch(() => null);
+            button.disabled = false;
+            if (response?.ok) {
+                window.showNotification?.(t('settings.signedOutOthers', 'Your other devices are signed out.'), 'success');
+            } else {
+                window.showNotification?.(t('settings.signOutOthersFailed', 'Could not sign out the other devices. Try again.'), 'error');
+            }
         },
 
         async submitPassword(event) {
@@ -391,13 +407,9 @@
             let status = 0;
             try {
                 const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
-                const response = await fetch(`${root}/api/account/password`, {
+                const response = await csrfFetch(`${root}/api/account/password`, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                    },
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                     body: JSON.stringify({
                         current_password: current.value,
                         new_password: next.value,
@@ -406,8 +418,8 @@
                 });
                 status = response.status;
                 reply = await response.json().catch(() => null);
-            } catch {
-                reply = null;
+            } catch (error) {
+                reply = error.loginUrl ? { error: 'signed_out' } : null;
             } finally {
                 button.disabled = false;
             }
@@ -490,6 +502,7 @@
             });
             byId('scrollbackInput')?.addEventListener('change', () => this.renderValues());
             byId('changePasswordForm')?.addEventListener('submit', event => this.submitPassword(event));
+            byId('signOutOthersBtn')?.addEventListener('click', event => this.signOutOthers(event));
 
             // A switch made elsewhere -- another tab, the keyboard log's own
             // deadline -- and a new language both show here at once.

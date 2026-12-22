@@ -66,7 +66,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v76: the theme and language pickers' rules went with them to Settings
         # (settings.css).
         # v77: the pane clips its grid vertically instead of scrolling it.
-        "filename='css/style.css'": '?v=77',
+        "filename='css/style.css'": '?v=78',
         # v30: W13-A4 legacy tmux locale chip badge (.chip-locale-warning).
         # v31: W14 item 2 bounded menus + item 6 broadcast picker.
         # v35: the drag-armed chip's lift was a black rgba() literal -- the one
@@ -84,12 +84,12 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # button styled from the theme instead of inline.
         # v44: the Settings dialog's rules are gone with the dialog.
         # v45: the terminal link menu.
-        "filename='css/deck.css'": '?v=45',
+        "filename='css/deck.css'": '?v=46',
         # New: the --tw-* bridge moved out of deck.css so every page
         # can read the ten themes, not just the shell.
         "filename='css/deck-tokens.css'": '?v=1',
         # v9: the panel head gains the Expand control (Files browser, PR 2a).
-        "filename='css/sftp-file-manager.css'": '?v=9',
+        "filename='css/sftp-file-manager.css'": '?v=10',
         # New: the expanded Files browser.
         # v2: the menu is as tall as the room under its control.
         "filename='css/files-browser.css'": '?v=2',
@@ -122,16 +122,16 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
                 # v52: auth.logoutConfirm is replaced by auth.logoutTitle and
         # auth.logoutLosesSessions in all six locales.
         "filename='js/i18n.js'": '?v=52',
-        "filename='js/command-workspace.js'": '?v=4',
-        "filename='js/profile-manager.js'": '?v=7',
+        "filename='js/command-workspace.js'": '?v=5',
+        "filename='js/profile-manager.js'": '?v=8',
         "filename='js/jump-host-manager.js'": '?v=4',
         # v11: S17 FIX 4d completion -- the insert-at-prompt write goes through
         # window.emitTerminalInput, so it is no longer swallowed by tmux copy
         # mode. v10 is RELEASED, so the pin must move or the fix ships invisibly.
         # v13: the OS-detection console line is gone.
         # v14: opening and closing the Commands rail is chrome, not a resize.
-        "filename='js/command-library.js'": '?v=14',
-        "filename='js/command-set-manager.js'": '?v=2',
+        "filename='js/command-library.js'": '?v=15',
+        "filename='js/command-set-manager.js'": '?v=3',
         # v45: W13-B5 reconnect payload carries the SOURCE session id so the
         # server can bind the reattach claim to the exact saved row.
         # v48: W14 items 5/6 — composer draft store + resync prompt, broadcast
@@ -263,19 +263,19 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v105: the keypad, Notes and its splitter are chrome, not a resize.
         # v108: the drop overlay leaves with a file drag that was not dropped.
         # v109: Send never focuses the composer.
-        "filename='js/app.js'": '?v=112',
+        "filename='js/app.js'": '?v=113',
         # v18: the Files browser hooks (expand, delegated render and menu, the
         # selection kept by name across a relist, one toast per error).
         # v19: the [SFTP]/[FM] console lines are gone.
         # v20: the quick-connect captions mark the required fields.
         # v21: opening and closing the Files panel is chrome, not a resize.
-        "filename='js/file-transfer.js'": '?v=3',
-        "filename='js/sftp-file-manager.js'": '?v=22',
+        "filename='js/file-transfer.js'": '?v=4',
+        "filename='js/sftp-file-manager.js'": '?v=23',
         # New: the expanded Files browser; loads before sftp-file-manager.js,
         # which constructs it.
         # v2: the control that opened a menu closes it; Upload / Download in
         # the phone's menu.
-        "filename='js/files-browser.js'": '?v=3',
+        "filename='js/files-browser.js'": '?v=4',
         # New: the performance probe (audit 2026-10-04).
         # v3: switched on in Settings (administrators), and off again live.
         "filename='js/perf-probe.js'": '?v=3',
@@ -286,9 +286,9 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # New: Settings (owner ruling 2026-10-05). After header-menus.js and
         # app.js, whose scrollback it reads.
         # v2: it announces open / section / close for settings-admin.js.
-        "filename='js/settings-view.js'": '?v=2',
+        "filename='js/settings-view.js'": '?v=3',
         # New: the administration sections; an administrator's page only.
-        "filename='js/settings-admin.js'": '?v=1',
+        "filename='js/settings-admin.js'": '?v=2',
         # Extracted from a 146-line inline <script> in index.html. Inline script
         # cannot be cache-busted at all -- it ships inside the cached HTML -- so
         # pinning it is the point of moving it out.
@@ -378,7 +378,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
                 # refusal) as a notification.
                 # v69: a drag you can see -- the chip in hand follows the pointer
                 # with a tilt, displaced chips slide to their new slot (FLIP).
-                "filename='js/session-manager.js'": '?v=74',
+                "filename='js/session-manager.js'": '?v=75',
         # v33: S16/S3 -- W14-B-3 min-over-visible: TerminalManager
         # .reportVisibility emits client_visibility, the D3 cosmetic geometry
         # corrections (settled-frame recentre/pannable, fractional rect
@@ -619,7 +619,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v108: the terminal's input line opens it; xterm never takes focus.
         # v109: a click or a tap on a link opens Open / Copy.
         # v110: what a Vietnamese IME commits is sent once.
-        "filename='js/terminal-manager.js'": '?v=112',
+        "filename='js/terminal-manager.js'": '?v=113',
         # touch-action-row.js owns the six-action global row. It did not exist
         # when this table was written; an unpinned copy of it is the single most
         # damaging stale asset on touch, because the row it builds is the only
@@ -627,7 +627,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v8: W14 item 7 — SECONDARY drops newConnectionBtn (the strip owns it).
         # v9: syncBrand and the landscape media listener removed -- the brand no
         # longer relocates into the dock.
-        "filename='js/touch-action-row.js'": '?v=9',
+        "filename='js/touch-action-row.js'": '?v=10',
     }
     for asset, version in expected_versions.items():
         asset_start = template.index(asset)
@@ -719,7 +719,7 @@ def test_profile_launcher_stylesheet_uses_current_cache_version():
     # test_merged_profile_frontend_assets_have_distinct_cache_versions above --
     # this file states the style.css pin TWICE, so a raise must move both or one
     # row goes red while the other passes.
-    assert "filename='css/style.css') }}?v=77" in template
+    assert "filename='css/style.css') }}?v=78" in template
 
 
 def test_retired_upload_modules_are_fully_gone():
@@ -872,7 +872,7 @@ def test_submit_keeps_target_pane_until_all_passwords_are_validated():
     end = source.index("document.getElementById('keyUploadForm')", start)
     body = source[start:end]
     assert body.index('pendingPaneIndex = null') > body.index(
-        "showNotification('Jump host password is required'"
+        "i18n.t('connect.needJumpPassword')"
     )
     assert "document.getElementById('passwordInput').focus()" in body
     assert "document.getElementById('jumpHostPasswordInput').focus()" in body

@@ -326,7 +326,7 @@ def test_resize_is_not_interaction(registry, monkeypatch):
         def __init__(self):
             self.sizes = []
 
-        def resize_pty(self, width, height):
+        def resize_pty(self, width, height, width_pixels=0, height_pixels=0):
             self.sizes.append((width, height))
 
     channel = _RecordingViewChannel()
@@ -1268,3 +1268,47 @@ def test_two_live_sockets_suppress_then_fire_last_socket_cleanup(app, monkeypatc
         'last-socket pool cleanup did not fire on the final disconnect')
     assert sweep_calls == [user_id], (
         'user-wide transfer sweep did not fire on the final disconnect')
+
+
+# ---- Files work is use of the session ---------------------------------------
+
+def test_a_files_request_counts_as_human_interaction(registry, monkeypatch):
+    from app import exec_fs, sftp_handler
+    monkeypatch.setattr(sftp_handler, 'open_bounded_sftp', lambda _client: object())
+    for name, ask in (('sftp', lambda sid: sftp_handler.get_sftp_client(sid)),
+                      ('exec', lambda sid: exec_fs.get_ssh_client(sid))):
+        registry[name] = fake_session(idle_for=3600)
+        assert ask(name)[1] is None
+        assert time.time() - registry[name]['last_interaction'] < 5, name
+        sftp_handler.close_sftp_cache(name)
+
+
+def test_a_moving_copy_is_use_of_both_its_sessions(registry, monkeypatch):
+    from app import exec_fs
+    monkeypatch.setattr(exec_fs, '_stat_remote',
+                        lambda _client, _path, **_kw: {'exists': True, 'size': 10})
+
+    def copying(*_args, progress=None, **_kw):
+        for session in registry.values():
+            session['last_interaction'] = 0
+        progress(5)
+        assert all(time.time() - s['last_interaction'] < 5 for s in registry.values())
+        return 10
+
+    monkeypatch.setattr(exec_fs, 'transfer_file', copying)
+    registry['from'], registry['to'] = fake_session(), fake_session()
+    assert exec_fs.transfer_server_to_server(
+        'from', '/a', 'to', '/b', 'transfer-1') == (True, None)
+
+
+def test_the_sweep_neither_closes_nor_waits_for_a_running_transfer(
+        app, registry, monkeypatch):
+    from app import sftp_handler
+    registry['busy'] = fake_session(idle_for=3600)
+    registry['idle'] = fake_session(idle_for=3600)
+    with sftp_handler._get_sftp_lock('busy'):
+        closed, emitted = run_reaper(app, monkeypatch, timeout=600)
+    assert [sid for sid, _kill in closed] == ['idle']
+    assert [payload['session_id'] for _event, payload, *_ in emitted] == ['idle']
+    # Its idle time starts when the transfer ends, not when it began.
+    assert run_reaper(app, monkeypatch, timeout=600)[0] == []

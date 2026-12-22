@@ -12,6 +12,80 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   encrypted on the server and never sent back to the browser. Such a profile
   connects in one tap, and its sessions reconnect (and come back after a
   restart) without asking again.
+- **Sign out other devices** in Settings → Account ends every other login of the
+  account. SSH sessions keep running.
+- Shortcuts that work while you type in the terminal: Ctrl+Shift+F search,
+  Ctrl+Shift+K palette, Ctrl+Shift+L command library, Ctrl+Shift+E new
+  connection, Ctrl+Shift+] and [ to step through sessions, Ctrl+? for the list.
+  Ctrl+Shift+N and Ctrl+Tab are gone: a browser tab never receives them.
+- *Search in Terminal* in the account menu and the palette.
+- Uploading or copying onto a name that is taken asks whether to skip or
+  overwrite, for one file or for all of them. Saving a file that changed on the
+  server since it was opened asks too.
+- `MAX_DOWNLOADS_PER_USER`, `MAX_LISTING_ENTRIES`, `RATELIMIT_LOGIN_NAME_LIMIT`
+  and the value `auto` for `SESSION_COOKIE_SECURE` (docs/configuration.md).
+
+### Changed
+
+- **Every browser signs in again once** after this update. A login now ends on
+  the server after seven days, with a lock and with the account.
+- The right mouse button in the terminal always opens the browser's menu;
+  programs such as vim or mc no longer receive it.
+- A copy ends the selection on Windows and Linux, so the next Ctrl+C interrupts
+  the program. A copy a program makes goes to the device used last, not to every
+  device showing the session.
+- Downloads stream over HTTP and are saved by the browser itself. A folder that
+  is over the size limit or holds more than `MAX_TRANSFER_MEMBERS` items is
+  refused before anything is sent, and a ZIP that leaves something out says so.
+- Notes on a server belong to `user@host:port` instead of the session's name.
+  Notes shared until now are copied to each.
+- New sessions on SSHDeck's own tmux keep 10,000 lines instead of 2,000, and
+  24-bit colour reaches the browser (tmux 3.2 or newer).
+- The Compose file publishes port 5000 on its own machine only and no longer
+  allows every origin. Deployments with their own Compose file are unaffected.
+- There are limits on what one account can store, on one input event (1 MB) and
+  on the size of an uploaded key.
+
+### Fixed
+
+- **Copy and paste.** Copies made by programs (Claude Code, vim) reach the
+  clipboard on hosts where SSHDeck supplied tmux. Pastes over 32 KB arrive whole.
+  Copying works on plain HTTP, and when the browser refuses a copy (Safari) a
+  notice with a Copy button finishes it. Right-clicking to paste no longer closes
+  the tmux session, and pasting works again after scrolling back on tmux older
+  than 3.4.
+- **Sessions.** Reconnecting with a typed password keeps the same session.
+  Typing `exit` closes the chip. Cancel really cancels a connect. A host that
+  stops answering is shown on its chip. Closing one session no longer moves the
+  view or the keyboard away from another. Files and running transfers count as
+  use of a session.
+- **Hosts that stop answering** no longer freeze other sessions, exhaust the
+  database connections or leave SSH channels taken, and every wait has an end.
+- **tmux.** Accounts whose shell is zsh, fish or tcsh can use persistent
+  sessions. Esc acts at once on SSHDeck's own tmux. If tmux cannot start, the
+  connection opens a plain shell and says why.
+- **Files.** Saving, uploading and copying keep a file's mode, owner, links and
+  hard links, and a write that fails leaves the old file in place. Uploads work
+  on a page that has been open for hours. Dropping several files or a folder
+  uploads all of it. Transfers are many times faster on distant hosts and no
+  longer hold up the terminals or the Files listing.
+- **Phone.** Ctrl then a letter reaches the program (Ctrl+C stops a command).
+  Pasted lines stay separate lines. A Send the server did not confirm comes back
+  into the box. A long press copies the whole word. Save transcript produces a
+  readable file.
+- **Names and messages.** A new session name is kept whole, survives a reload and
+  shows on every device. Messages appear in the chosen language. The last row is
+  no longer cut off at browser zooms such as 90 % or 110 %.
+
+### Security
+
+- A page runs no inline script and sends nothing to other hosts.
+- Deleting an account also deletes its SSH keys and saved passwords; locking or
+  deleting one ends its logins and its connections at once.
+- Password sign-ins are limited per user name as well as per address.
+- A changed host key is reported with both fingerprints.
+- `BLOCK_INTERNAL_SSH` holds for the address a connection really uses.
+- Changing a profile's jump host forgets the saved target password.
 
 ### Licence
 

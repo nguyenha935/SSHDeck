@@ -67,6 +67,9 @@ class BaseRateLimiter(ABC):
         """
 
 
+CLEANUP_INTERVAL_SECONDS = 60
+
+
 class InMemoryRateLimiter(BaseRateLimiter):
     """In-memory sliding window rate limiter.
 
@@ -80,10 +83,24 @@ class InMemoryRateLimiter(BaseRateLimiter):
 
     def __init__(self):
         self.events: dict[str, deque] = {}
+        self._windows: dict[str, int] = {}
+        self._next_cleanup = 0.0
+
+    def _drop_expired_keys(self, now: float) -> None:
+        """Forget every key whose newest request is older than its window: a
+        key that is never asked about again would otherwise stay for ever."""
+        for key in [k for k, queue in self.events.items()
+                    if not queue or queue[-1] < now - self._windows[k]]:
+            del self.events[key]
+            del self._windows[key]
 
     def allow(self, key: str, limit: int, window_seconds: int) -> bool:
         now = datetime.now(timezone.utc).timestamp()
+        if now >= self._next_cleanup:
+            self._next_cleanup = now + CLEANUP_INTERVAL_SECONDS
+            self._drop_expired_keys(now)
         window_start = now - window_seconds
+        self._windows[key] = window_seconds
         queue = self.events.get(key)
         if queue is None:
             queue = deque()
@@ -99,13 +116,6 @@ class InMemoryRateLimiter(BaseRateLimiter):
 
         # Record this request
         queue.append(now)
-
-        # Periodic cleanup of stale keys (prevent memory leak)
-        if len(self.events) > 50:
-            stale = [k for k, q in self.events.items() if not q]
-            for k in stale:
-                del self.events[k]
-
         return True
 
 
