@@ -247,6 +247,10 @@ def create_app():
                         "Set CORS_ORIGINS to specific allowed origins.")
 
     config.DATA_DIR.mkdir(parents=True, exist_ok=True)
+    try:
+        config.DATA_DIR.chmod(0o700)
+    except OSError as exc:
+        log_warning("Could not make the data folder private", error=str(exc))
     app.config['SQLALCHEMY_DATABASE_URI'] = f'sqlite:///{config.DATA_DIR / "app.db"}'
     app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
     db.init_app(app)

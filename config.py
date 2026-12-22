@@ -90,9 +90,10 @@ TAILSCALE_SSH_ALLOWED_REMOTE_USERS = _csv_env('TAILSCALE_SSH_ALLOWED_REMOTE_USER
 
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
-_secret_key = os.environ.get('SECRET_KEY')
-_KNOWN_PLACEHOLDERS = {'<YOUR-SECRET-KEY>', 'changeme', 'secret', 'your-secret-key'}
-if not _secret_key or _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
+_secret_key = os.environ.get('SECRET_KEY', '')
+# Compared without case and surrounding space, as entrypoint.sh does.
+_KNOWN_PLACEHOLDERS = {'', '<your-secret-key>', 'changeme', 'secret', 'your-secret-key'}
+if _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
     if DEBUG:
         _secret_key = secrets.token_hex(32)
         print("⚠️  DEBUG MODE: Using auto-generated SECRET_KEY (not for production!)")
@@ -101,6 +102,11 @@ if not _secret_key or _secret_key.strip().lower() in _KNOWN_PLACEHOLDERS:
             "SECURITY ERROR: SECRET_KEY environment variable is required in production. "
             "Generate one with: python -c \"import secrets; print(secrets.token_hex(32))\""
         )
+elif len(_secret_key.strip()) < 32 and not DEBUG:
+    # A warning, not a refusal: another key would make the stored SSH keys and
+    # saved passwords of a running installation unreadable.
+    print("⚠️  SECURITY: SECRET_KEY is shorter than 32 characters. Whoever guesses it "
+          "can sign in as anyone and read the stored SSH keys.")
 
 SECRET_KEY = _secret_key
 

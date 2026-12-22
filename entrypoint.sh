@@ -1,9 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 
+# Everything the app writes is for its own account only.
+umask 077
+
 # Data directories
 mkdir -p /app/data/logs /app/data/keys
 chmod 700 /app/data/logs /app/data/keys
+# A host folder mounted here keeps its own mode; one that another account owns
+# cannot be changed from inside, and the app still runs on it.
+chmod 700 /app/data 2>/dev/null \
+    || echo "WARNING: /app/data belongs to another user; make that folder private on the host." >&2
 
 # SECRET_KEY resolution order:
 #   1) SECRET_KEY environment variable (explicit; wins, e.g. multi-replica setups)
@@ -24,7 +31,7 @@ if [ -z "$_sk" ]; then
         echo "Loaded persisted SECRET_KEY from $SECRET_KEY_FILE"
     else
         _sk="$(python -c 'import secrets; print(secrets.token_hex(32))')"
-        if (umask 077; printf '%s\n' "$_sk" > "$SECRET_KEY_FILE"); then
+        if printf '%s\n' "$_sk" > "$SECRET_KEY_FILE"; then
             echo "Generated a new SECRET_KEY and persisted it to $SECRET_KEY_FILE"
             echo "   Keep /app/data on a volume so it survives container re-creation."
         else
