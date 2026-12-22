@@ -81,6 +81,7 @@ window.__i18n.zh = {
         'clipboard.paste': '从剪贴板粘贴',
         'clipboard.copied': '已复制',
         'clipboard.copyFailed': '复制失败',
+        'clipboard.pressCopy': '浏览器拦截了来自终端的复制。请点按“复制”完成操作。',
         'tmux.exitScroll': '退出滚动',
         'tmux.exitedCopyMode': '已退出滚动模式',
         'tmux.notInCopyMode': '当前不在滚动模式',

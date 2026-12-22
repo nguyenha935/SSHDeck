@@ -86,6 +86,7 @@ window.__i18n.en = {
         'clipboard.paste': 'Paste from clipboard',
         'clipboard.copied': 'Copied',
         'clipboard.copyFailed': 'Copy failed',
+        'clipboard.pressCopy': 'The browser held back a copy from the terminal. Press Copy to finish it.',
         'tmux.exitScroll': 'Exit scroll',
         'tmux.exitedCopyMode': 'Exited scroll mode',
         'tmux.notInCopyMode': 'Not in scroll mode',

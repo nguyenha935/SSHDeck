@@ -4617,6 +4617,18 @@ textarea.form-control {
     box-shadow: 0 4px 20px var(--error-glow);
 }
 
+/* The one button a notice can carry (showNotification's `action`). */
+.notification-action {
+    display: flex;
+    margin-top: var(--sp-12);
+}
+
+@media (pointer: coarse) and (hover: none), (max-width: 767px) {
+    .notification-action {
+        min-height: var(--touch-target-min);
+    }
+}
+
 .notification.fade-out {
     animation: notificationSlideOut 0.3s ease;
 }

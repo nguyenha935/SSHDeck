@@ -81,6 +81,7 @@ window.__i18n.de = {
         'clipboard.paste': 'Aus Zwischenablage einfügen',
         'clipboard.copied': 'Kopiert',
         'clipboard.copyFailed': 'Kopieren fehlgeschlagen',
+        'clipboard.pressCopy': 'Der Browser hat eine Kopie aus dem Terminal zurückgehalten. Zum Abschließen auf „Kopieren“ drücken.',
         'tmux.exitScroll': 'Scroll-Ende',
         'tmux.exitedCopyMode': 'Scrollmodus verlassen',
         'tmux.notInCopyMode': 'Nicht im Scrollmodus',

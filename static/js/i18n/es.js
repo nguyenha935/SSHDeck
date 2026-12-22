@@ -81,6 +81,7 @@ window.__i18n.es = {
         'clipboard.paste': 'Pegar desde el portapapeles',
         'clipboard.copied': 'Copiado',
         'clipboard.copyFailed': 'Error al copiar',
+        'clipboard.pressCopy': 'El navegador retuvo una copia del terminal. Pulsa Copiar para completarla.',
         'tmux.exitScroll': 'Fin scroll',
         'tmux.exitedCopyMode': 'Modo desplazamiento cerrado',
         'tmux.notInCopyMode': 'No está en modo desplazamiento',

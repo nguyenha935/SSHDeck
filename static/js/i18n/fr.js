@@ -81,6 +81,7 @@ window.__i18n.fr = {
         'clipboard.paste': 'Coller depuis le presse-papiers',
         'clipboard.copied': 'Copié',
         'clipboard.copyFailed': 'Échec de la copie',
+        'clipboard.pressCopy': 'Le navigateur a retenu une copie venant du terminal. Appuyez sur Copier pour la terminer.',
         'tmux.exitScroll': 'Fin défil.',
         'tmux.exitedCopyMode': 'Mode défilement quitté',
         'tmux.notInCopyMode': 'Pas en mode défilement',

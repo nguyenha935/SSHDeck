@@ -358,15 +358,9 @@ const TerminalManager = {
             this.shouldProcessClipboardKeyEvent(event, terminal, isMac)
         ));
 
-        // OSC 52 clipboard: when tmux runs a mouse-drag copy (copy-pipe-and-cancel
-        // with set-clipboard on) or an app copies to clipboard, it emits
-        // \x1b]52;c;<base64>\x07. xterm 5.3.0 has no built-in OSC 52 handler, so
-        // register one to write the decoded text to the system clipboard — this is
-        // the single missing piece that makes desktop mouse-drag copy work like a
-        // Real terminal, with no Shift/button/mode toggle. Registered before open
-        // so it is live for the first byte. Note: the PUBLIC API is
-        // terminal.parser.registerOscHandler — terminal.registerOscHandler does not
-        // exist and throws. Writes silently (no toast); the mobile long-press path
+        // OSC 52: tmux's own drag copy, and a program that copies, send
+        // \x1b]52;c;<base64>\x07, and xterm has no handler for it. Registered
+        // before open(), so it is live for the first byte.
         if (terminal.parser && typeof terminal.parser.registerOscHandler === 'function') {
             terminal.parser.registerOscHandler(52, (data) => {
                 // data is "<clipboard>;<base64>" e.g. "c;SGVsbG8="; take the part
@@ -380,9 +374,7 @@ const TerminalManager = {
                     const bytes = new Uint8Array(bin.length);
                     for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
                     const text = new TextDecoder('utf-8').decode(bytes);
-                    if (text && navigator.clipboard && navigator.clipboard.writeText) {
-                        navigator.clipboard.writeText(text).catch(() => {});
-                    }
+                    if (text) this.copyFromHost(sessionId, text);
                 } catch (e) {
                     // Malformed payload: swallow so a bad OSC 52 never breaks the parser.
                 }
@@ -1808,26 +1800,75 @@ const TerminalManager = {
         SessionManager.focusActivePane();
     },
 
-    // Toast the real clipboard outcome. navigator.clipboard.writeText rejects on
-    // iOS when the write is not tied to a user gesture (or permission is denied),
-    // so an unconditional "copied" toast was reporting success for an empty
-    // clipboard.
-    reportCopyResult(text) {
-        const notify = (key, fallback, type) => {
-            const msg = (window.i18n ? window.i18n.t(key) : fallback);
-            if (window.showNotification) {
-                window.showNotification(msg, type);
-            }
+    /*
+     * The one way text reaches the clipboard; resolves to whether it did.
+     *
+     * navigator.clipboard exists only on a secure origin -- not on
+     * http://<server>:5000 -- and refuses a page without focus, and in Safari
+     * any call outside a gesture. The copy command needs no secure origin,
+     * only a gesture, so it is the second try.
+     */
+    async writeClipboard(text) {
+        try {
+            await navigator.clipboard.writeText(text);
+            return true;
+        } catch (e) {
+            return this.runCopyCommand(text);
+        }
+    },
+
+    runCopyCommand(text) {
+        let taken = false;
+        const put = (event) => {
+            event.preventDefault();
+            event.stopImmediatePropagation();
+            event.clipboardData.setData('text/plain', text);
+            taken = true;
         };
-        if (!navigator.clipboard || !navigator.clipboard.writeText) {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
+        // Safari runs the command with nothing selected only when a page
+        // claims `beforecopy`. Selecting something instead would take the
+        // caret from a field being typed in.
+        const claim = event => event.preventDefault();
+        document.addEventListener('beforecopy', claim, true);
+        document.addEventListener('copy', put, true);
+        document.execCommand('copy');
+        document.removeEventListener('beforecopy', claim, true);
+        document.removeEventListener('copy', put, true);
+        return taken;
+    },
+
+    // For a copy the user asked for, in its click or touch: says what happened.
+    async reportCopyResult(text) {
+        const copied = await this.writeClipboard(text);
+        const key = copied ? 'clipboard.copied' : 'clipboard.copyFailed';
+        const fallback = copied ? 'Copied' : 'Copy failed';
+        window.showNotification?.(window.i18n ? window.i18n.t(key) : fallback,
+            copied ? 'success' : 'error');
+    },
+
+    // Sessions another device has used since this page last did
+    // (`session_used_elsewhere`; emitTerminalInput takes one back).
+    usedElsewhere: new Set(),
+
+    /*
+     * For text that arrives by itself, from a program or tmux (OSC 52). Every
+     * page showing the session receives it, and it belongs on the clipboard of
+     * the device in use only. Silent when the browser takes it. When it does
+     * not -- Safari never does outside a gesture -- a notice holds the text
+     * and its button is the gesture; a newer copy replaces it.
+     */
+    async copyFromHost(sessionId, text) {
+        if (this.usedElsewhere.has(sessionId) || await this.writeClipboard(text)) {
             return;
         }
-        navigator.clipboard.writeText(text).then(() => {
-            notify('clipboard.copied', 'Đã copy', 'success');
-        }).catch(() => {
-            notify('clipboard.copyFailed', 'Không copy được', 'error');
-        });
+        const t = (key, fallback) => (window.i18n ? window.i18n.t(key) : fallback);
+        this.copyNotice?.remove();
+        this.copyNotice = window.showNotification?.(
+            t('clipboard.pressCopy', 'The browser held back a copy from the terminal. Press Copy to finish it.'),
+            'info', 10000, {
+                label: t('terminal.linkCopy', 'Copy'),
+                run: () => this.reportCopyResult(text),
+            });
     },
 
     /*

@@ -83,6 +83,7 @@ window.__i18n.vi = {
         'clipboard.paste': 'Dán từ clipboard',
         'clipboard.copied': 'Đã copy',
         'clipboard.copyFailed': 'Copy thất bại',
+        'clipboard.pressCopy': 'Trình duyệt đã chặn việc sao chép từ terminal. Bấm Sao chép để hoàn tất.',
         'tmux.exitScroll': 'Thoát cuộn',
         'tmux.exitedCopyMode': 'Đã thoát chế độ cuộn',
         'tmux.notInCopyMode': 'Không ở chế độ cuộn',
