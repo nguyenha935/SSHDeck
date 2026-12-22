@@ -4,11 +4,11 @@
 #
 # tmux and python3 because the gates drive tmux sessions and run the omp
 # stand-ins in tests/fixtures; procps because live_e2e_v5 cuts the transport
-# with pkill.
+# with pkill; zsh because live_tmux_hosts gives the account that login shell.
 FROM debian:bookworm-slim@sha256:7c7b2c966bc9ee8cedfeef67e0e279108992c77681fa595db4a9d65c06ccc587
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends openssh-server tmux python3 procps \
+    && apt-get install -y --no-install-recommends openssh-server tmux python3 procps zsh \
     && rm -rf /var/lib/apt/lists/* \
     && mkdir -p /run/sshd \
     && useradd --create-home --shell /bin/bash deck
