@@ -1055,6 +1055,16 @@ const SessionManager = {
         } else {
             strip.appendChild(tab);
         }
+        this.revealActiveTab();
+    },
+
+    // The strip scrolls when the chips do not fit. The active one stays in
+    // sight when it changes and when chips arrive or move around it -- except
+    // while one is being dragged, when the strip belongs to the pointer.
+    revealActiveTab() {
+        if (this.tabDragging) return;
+        document.querySelector('#sessionTabs .session-tab.active')
+            ?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     },
 
     applyTabOrder() {
@@ -1064,6 +1074,7 @@ const SessionManager = {
         const sorted = tabs.map((tab, i) => ({ tab, i, key: this.orderIndex(tab.id.replace(/^tab-/, '')) }))
             .sort((a, b) => (a.key - b.key) || (a.i - b.i));
         sorted.forEach(({ tab }) => strip.appendChild(tab));
+        this.revealActiveTab();
     },
 
     persistTabOrder() {
@@ -1225,6 +1236,7 @@ const SessionManager = {
             }
             if (typeof suppressClick === 'function') suppressClick();
             if (snapshot() !== before) this.persistTabOrder();
+            this.focusActivePane();
         };
         const begin = (touch, clientX, clientY) => {
             cleanup();
@@ -1372,10 +1384,6 @@ const SessionManager = {
                 return;
             }
             this.switchSession(ids[next]);
-            const tab = document.getElementById(`tab-${ids[next]}`);
-            if (tab && tab.scrollIntoView) {
-                tab.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-            }
         }, { passive: true });
     },
 
@@ -2644,10 +2652,18 @@ const SessionManager = {
             iconEl.setAttribute('href', `${base}#icon-${icon || 'circle-alert'}`);
         }
 
+        const opener = document.activeElement;
         const close = () => {
             dialog.hidden = true;
             dialog.setAttribute('inert', '');
             backdrop.hidden = true;
+            // The focus was on a button that is hidden now. A question asked
+            // in Settings hands it back there; any other, to the terminal.
+            if (window.SettingsView?.isOpen) {
+                opener?.focus({ preventScroll: true });
+            } else {
+                this.focusActivePane();
+            }
             cancelBtn.removeEventListener('click', onCancel);
             acceptBtn.removeEventListener('click', onOk);
             backdrop.removeEventListener('click', onCancel);
@@ -3865,9 +3881,11 @@ const SessionManager = {
             if (e.key === 'Enter') {
                 e.preventDefault();
                 finishRename(true);
+                this.focusActivePane();
             } else if (e.key === 'Escape') {
                 e.preventDefault();
                 finishRename(false);
+                this.focusActivePane();
             }
         });
 
@@ -4638,6 +4656,7 @@ const SessionManager = {
                 if (tab.getAttribute('role') === 'tab') {
                     tab.setAttribute('aria-selected', 'true');
                 }
+                this.revealActiveTab();
             }
         }
         this.notifyActiveSessionChanged(previousSessionId, sessionId);

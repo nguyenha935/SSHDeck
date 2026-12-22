@@ -643,6 +643,8 @@
                     real.click();
                 }
                 this.renderLayoutMenu();
+                // The option that held the focus is hidden with its menu.
+                SessionManager.focusActivePane();
             });
 
             window.addEventListener('click', event => {
