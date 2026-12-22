@@ -249,45 +249,45 @@ class TestPasswordChange:
 
 
 class TestSSRFGuard:
-    """_is_internal_address underpins BLOCK_INTERNAL_SSH; it must catch internal
+    """is_internal_address underpins BLOCK_INTERNAL_SSH; it must catch internal
     targets given as literal IPs *and* as hostnames that resolve to them."""
 
     def test_literal_loopback_blocked(self):
-        from app.socket_events import _is_internal_address
-        assert _is_internal_address('127.0.0.1')
-        assert _is_internal_address('::1')
+        from app.ssh_target import is_internal_address
+        assert is_internal_address('127.0.0.1')
+        assert is_internal_address('::1')
 
     def test_literal_private_and_metadata_blocked(self):
-        from app.socket_events import _is_internal_address
-        assert _is_internal_address('10.0.0.5')
-        assert _is_internal_address('192.168.1.1')
-        assert _is_internal_address('172.16.0.1')
-        assert _is_internal_address('169.254.169.254')  # cloud metadata
+        from app.ssh_target import is_internal_address
+        assert is_internal_address('10.0.0.5')
+        assert is_internal_address('192.168.1.1')
+        assert is_internal_address('172.16.0.1')
+        assert is_internal_address('169.254.169.254')  # cloud metadata
 
     def test_localhost_name_blocked(self):
-        from app.socket_events import _is_internal_address
-        assert _is_internal_address('localhost')
+        from app.ssh_target import is_internal_address
+        assert is_internal_address('localhost')
 
     def test_hostname_resolving_to_loopback_blocked(self, monkeypatch):
-        import app.socket_events as se
+        import app.ssh_target as se
         monkeypatch.setattr(
             se.socket, 'getaddrinfo',
             lambda *a, **k: [(2, 1, 6, '', ('127.0.0.1', 0))]
         )
-        assert se._is_internal_address('evil.example.com')
+        assert se.is_internal_address('evil.example.com')
 
     def test_public_address_allowed(self, monkeypatch):
-        import app.socket_events as se
-        assert not se._is_internal_address('8.8.8.8')
+        import app.ssh_target as se
+        assert not se.is_internal_address('8.8.8.8')
         monkeypatch.setattr(
             se.socket, 'getaddrinfo',
             lambda *a, **k: [(2, 1, 6, '', ('93.184.216.34', 0))]
         )
-        assert not se._is_internal_address('example.com')
+        assert not se.is_internal_address('example.com')
 
     def test_unresolvable_host_not_flagged(self, monkeypatch):
-        import app.socket_events as se
+        import app.ssh_target as se
         def _boom(*a, **k):
             raise se.socket.gaierror('nope')
         monkeypatch.setattr(se.socket, 'getaddrinfo', _boom)
-        assert not se._is_internal_address('does-not-exist.invalid')
+        assert not se.is_internal_address('does-not-exist.invalid')

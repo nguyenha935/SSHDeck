@@ -1,31 +1,15 @@
 import json
 import re
-import ipaddress
 import uuid
 from datetime import datetime, timezone
 
 from .audit_logger import log_error
 from .key_encryption import decrypt_key_content, encrypt_key_content
 from .post_connect_manager import validate_configuration
+from .ssh_target import is_valid_host
 from .storage_utils import storage_lock, atomic_write_json
 from .startup_commands import normalize_startup_commands
 
-
-def _is_valid_host(host_str):
-    """Validate host is a valid hostname or IP address."""
-    if not host_str or not isinstance(host_str, str):
-        return False
-    host_str = host_str.strip()
-    try:
-        ipaddress.ip_address(host_str)
-        return True
-    except ValueError:
-        pass
-    hostname_pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(hostname_pattern.match(host_str))
 
 def get_user_profiles_file(user_id):
     """Get the profiles file path for a specific user."""
@@ -242,7 +226,7 @@ def _validate_profile_payload(user_id, payload):
     name = name.strip()[:128]
 
     host = str(host).strip()
-    if not _is_valid_host(host):
+    if not is_valid_host(host):
         return None, 'Invalid host format'
 
     try:

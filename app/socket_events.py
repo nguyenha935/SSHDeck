@@ -18,6 +18,9 @@ from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
+from .ssh_target import (INTERNAL_ADDRESS_ERROR,
+                         is_internal_address as _is_internal_address,
+                         is_valid_host as _is_valid_host)
 from .storage_utils import storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
 from . import binary_transfer, connection_pool
@@ -26,9 +29,7 @@ import json
 import os
 import posixpath
 import re
-import socket
 import threading
-import ipaddress
 from datetime import datetime, timezone
 from pathlib import Path
 import config
@@ -53,76 +54,15 @@ def _copy_file_with_limit(source, destination, max_bytes):
         destination.write(chunk)
         copied = next_size
 
-def _is_valid_host(host_str):
-    """Validate host is a valid hostname or IP address."""
-    try:
-        ipaddress.ip_address(host_str)
-        return True
-    except ValueError:
-        pass
-    hostname_pattern = re.compile(
-        r'^[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?'
-        r'(\.[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?)*$'
-    )
-    return bool(hostname_pattern.match(host_str))
-
-def _ip_is_internal(addr):
-    """True if an IP address is non-public and therefore off-limits when
-    BLOCK_INTERNAL_SSH is enabled.
-
-    Covers loopback (127.0.0.0/8, ::1), link-local (169.254.0.0/16 incl. the
-    cloud metadata address 169.254.169.254, fe80::/10), RFC1918 / ULA private
-    ranges, and other reserved/multicast/unspecified space.
-    """
-    return (addr.is_loopback or addr.is_link_local or addr.is_private
-            or addr.is_reserved or addr.is_multicast or addr.is_unspecified)
-
-def _is_internal_address(host_str):
-    """Check whether a host points at an internal address (SSRF protection).
-
-    When BLOCK_INTERNAL_SSH is enabled, prevents SSH connections to internal
-    addresses. Hostnames are resolved and EVERY address they map to is checked,
-    so a name that resolves to 127.0.0.1 / a private IP / the metadata address
-    cannot be used to bypass the guard (a literal-IP-only check could).
-
-    Note: DNS is resolved here and again by paramiko at connect time, so a host
-    under attacker DNS control could still rebind in between (TOCTOU). Closing
-    that fully would require pinning the connection to the validated IP.
-    """
-    host_str = (host_str or '').strip()
-    if not host_str:
-        return False
-
-    # Literal IP address: check it directly.
-    try:
-        return _ip_is_internal(ipaddress.ip_address(host_str))
-    except ValueError:
-        pass
-
-    if host_str.lower() in ('localhost', 'localhost.localdomain', 'ip6-localhost'):
-        return True
-
-    # Hostname: resolve and reject if ANY resolved address is internal.
-    try:
-        infos = socket.getaddrinfo(host_str, None)
-    except socket.gaierror:
-        # Unresolvable name cannot reach an internal service; let the connect fail.
-        return False
-    for info in infos:
-        try:
-            if _ip_is_internal(ipaddress.ip_address(info[4][0])):
-                return True
-        except ValueError:
-            continue
-    return False
-
-def _validate_ssh_params(host, port, username, allow_internal=False):
+def _validate_ssh_params(host, port, username, allow_internal=False,
+                         allow_tailnet=False):
     """Validate SSH connection parameters. Returns (clean_host, clean_port, clean_username, error).
 
     allow_internal: skip the internal-address block. Used for the *target* of a
     ProxyJump connection — it is reached from the bastion, not from this server,
     so internal targets behind a bastion are legitimate. The bastion itself is
     always validated without this flag (it is reached directly by the server).
+    allow_tailnet: a Tailscale login, whose targets have their own allowlist.
     """
     host = (host or '').strip()
     if not host:
@@ -130,9 +70,10 @@ def _validate_ssh_params(host, port, username, allow_internal=False):
     if not _is_valid_host(host):
         return None, None, None, 'Invalid host format'
 
-    if config.BLOCK_INTERNAL_SSH and not allow_internal and _is_internal_address(host):
+    if (config.BLOCK_INTERNAL_SSH and not allow_internal
+            and _is_internal_address(host, allow_tailnet)):
         log_warning(f"SECURITY: SSH to internal address blocked", host=host)
-        return None, None, None, 'Connections to internal addresses are not allowed'
+        return None, None, None, INTERNAL_ADDRESS_ERROR
 
     try:
         port = int(port)
@@ -728,7 +669,8 @@ def handle_ssh_connect(data, current_user=None):
         # The target may be internal when reached via a bastion (legitimate).
         host, port, username, error = _validate_ssh_params(
             data.get('host'), data.get('port', 22), data.get('username'),
-            allow_internal=bool(proxy_jump)
+            allow_internal=bool(proxy_jump),
+            allow_tailnet=auth_type == 'tailscale'
         )
         if error:
             emit_error(error)

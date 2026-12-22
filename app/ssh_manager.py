@@ -12,6 +12,8 @@ import config
 from pathlib import Path
 from .audit_logger import log_info, log_warning, log_error, log_debug
 from .ssh_key_loader import load_private_key as _load_private_key
+from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
+                         open_public_socket)
 from .startup_commands import to_terminal_input
 from . import tmux_control
 
@@ -962,7 +964,7 @@ def build_tmux_command(tmux_session_name, tmux_version, utf8_locale=None,
     # since nothing ever resizes it) and would pin every real device to that
     # size. Each browser socket attaches for itself instead.
     return prefix + _tmux(f'tmux -u new-session -d{env_args} '
-                          f'-s {tmux_session_name}', tmux_bin)
+                          f'-s {shlex.quote(tmux_session_name)}', tmux_bin)
 
 
 def build_tmux_attach_command(tmux_session_name, tmux_version=None):
@@ -1523,6 +1525,9 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             else:
                 return None, "Jump host authentication method not provided"
 
+            if config.BLOCK_INTERNAL_SSH:
+                bastion_auth['sock'] = open_public_socket(
+                    proxy_jump_host, proxy_jump_port or 22, config.SSH_CONNECT_TIMEOUT)
             bastion_client.connect(**bastion_auth)
             bastion_transport = bastion_client.get_transport()
             if bastion_transport:
@@ -1547,8 +1552,6 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             'banner_timeout': config.SSH_CONNECT_TIMEOUT,
             'auth_timeout': config.SSH_CONNECT_TIMEOUT
         }
-        if sock:
-            auth_kwargs['sock'] = sock
 
         if auth_type == 'tailscale':
             auth_kwargs['auth_strategy'] = TailscaleSSHAuthStrategy(username)
@@ -1564,6 +1567,11 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             else:
                 return None, "No authentication method provided"
 
+        if config.BLOCK_INTERNAL_SSH and not sock:
+            sock = open_public_socket(host, port, config.SSH_CONNECT_TIMEOUT,
+                                      allow_tailnet=auth_type == 'tailscale')
+        if sock:
+            auth_kwargs['sock'] = sock
         client.connect(**auth_kwargs)
 
         transport = client.get_transport()
@@ -1623,8 +1631,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         tmux_session_name = None
         legacy_tmux_locale = None
         if use_tmux:
-            safe_host = host.replace('.', '_').replace(':', '_').replace('-', '_')
-            safe_user = username.replace('.', '_').replace('-', '_')
+            safe_host = re.sub(r'[^A-Za-z0-9_]', '_', host)
+            safe_user = re.sub(r'[^A-Za-z0-9_]', '_', username)
             if reconnect_tmux_name:
                 # The reattach keeps the name EXACTLY so the user's pane,
                 # history and running processes come back untouched. No create

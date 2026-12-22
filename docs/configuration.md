@@ -37,7 +37,7 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 | `REGISTRATION_ENABLED` | No | `True` | Initial self-registration state (can be toggled later in the Admin Panel) |
 | `ADMIN_USERS` | No | - | Comma-separated usernames granted admin on startup (e.g. `alice,bob`) |
 | `SESSION_TIMEOUT` | No | `1800` | Idle SSH session timeout in seconds (30 minutes) |
-| `BLOCK_INTERNAL_SSH` | No | `false` | Block SSH connections to internal/loopback addresses (`true` or `false`) |
+| `BLOCK_INTERNAL_SSH` | No | `false` | Block SSH connections to internal/loopback addresses (`true` or `false`). Tailscale's `100.64.0.0/10` counts as internal, so password and key logins to tailnet machines stop; Tailscale SSH logins that pass their own allowlist keep working |
 | `TMUX_ENABLED` | No | `false` | Show and allow persistent tmux sessions. The provided Compose file sets this to `true` |
 | `TMUX_DEFAULT` | No | `false` | Select persistent tmux for new connections by default. The provided Compose file sets this to `true` |
 | `TMUX_SESSION_PREFIX` | No | `sshdeck` | Prefix used for tmux session names created on remote hosts |

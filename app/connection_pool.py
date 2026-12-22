@@ -21,6 +21,8 @@ from datetime import datetime, timedelta
 import config
 from .ssh_manager import PersistentHostKeyPolicy
 from .ssh_key_loader import load_private_key as _load_private_key
+from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
+                         open_public_socket)
 from .audit_logger import log_info, log_warning, log_error, log_debug
 
 class TemporaryConnectionPool:
@@ -93,6 +95,8 @@ class TemporaryConnectionPool:
             else:
                 return None, "Either password or SSH key is required"
 
+            if config.BLOCK_INTERNAL_SSH:
+                connect_kwargs['sock'] = open_public_socket(host, port, 10)
             client.connect(**connect_kwargs)
 
             transport = client.get_transport()
