@@ -47,6 +47,7 @@ window.__i18n.zh = {
         'terminal.link': '链接',
         'terminal.linkOpen': '打开',
         'terminal.linkCopy': '复制',
+        'terminal.inputStalled': '主机已停止接收输入，其余文本未发送。',
         'terminal.keypadTitle': '终端按键',
         'terminal.keypadPage': '第 {n} / {m} 页',
         'terminal.keypadNext': '下一页 ›',

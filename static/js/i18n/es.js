@@ -47,6 +47,7 @@ window.__i18n.es = {
         'terminal.link': 'Enlace',
         'terminal.linkOpen': 'Abrir',
         'terminal.linkCopy': 'Copiar',
+        'terminal.inputStalled': 'El servidor dejó de aceptar datos. El resto del texto no se envió.',
         'terminal.keypadTitle': 'Teclas del terminal',
         'terminal.keypadPage': 'Página {n} / {m}',
         'terminal.keypadNext': 'Siguiente ›',

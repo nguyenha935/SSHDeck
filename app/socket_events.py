@@ -1436,7 +1436,11 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         success, error = ssh_manager.send_ssh_input(
             session_id, input_data, socket_sid=request.sid)
         if error:
-            emit('ssh_error', {'error': error, 'session_id': session_id})
+            emit('ssh_error', {
+                'error': error, 'session_id': session_id,
+                **({'code': 'input_stalled'}
+                   if error == ssh_manager.INPUT_STALLED else {}),
+            })
             return
 
     except Exception as e:

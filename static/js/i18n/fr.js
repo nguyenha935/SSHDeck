@@ -47,6 +47,7 @@ window.__i18n.fr = {
         'terminal.link': 'Lien',
         'terminal.linkOpen': 'Ouvrir',
         'terminal.linkCopy': 'Copier',
+        'terminal.inputStalled': "L'hôte n'accepte plus de données. Le reste du texte n'a pas été envoyé.",
         'terminal.keypadTitle': 'Touches du terminal',
         'terminal.keypadPage': 'Page {n} / {m}',
         'terminal.keypadNext': 'Suivant ›',

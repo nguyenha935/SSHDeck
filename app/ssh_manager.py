@@ -2000,9 +2000,7 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
 
     if startup_commands and not reconnect_tmux_name:
         terminal_input = to_terminal_input(startup_commands).rstrip('\r') + '\r'
-        delivered, _delivery_error = send_ssh_input(
-            session_id, terminal_input, require_complete=True
-        )
+        delivered, _delivery_error = send_ssh_input(session_id, terminal_input)
         if not delivered:
             close_session(session_id, kill_tmux=use_tmux)
             return None, "Connection failed"
@@ -3522,6 +3520,7 @@ def report_transport_death(session_id, transport_generation, transport,
 # its turn. Per SOCKET, not per session: one device types in order, and a
 # socket can only ever delay itself.
 INPUT_TURN_TIMEOUT_S = 2.0
+INPUT_STALLED = "The host stopped accepting input; the rest of it was not sent"
 _input_turns = {}
 _input_turns_lock = Lock()
 
@@ -3569,7 +3568,33 @@ def forget_input_turns(socket_sid):
         _input_turns.pop(socket_sid, None)
 
 
-def send_ssh_input(session_id, data, require_complete=False, socket_sid=None):
+def _send_all(channel, data):
+    """Write all of `data` to a channel; returns (ok, error).
+
+    One Channel.send takes at most one SSH packet (32 KB) and returns how many
+    bytes it took, and it counts characters when handed a str, so the text is
+    encoded first and sent until none is left. The channel times out after
+    0.1 s so that its reader can poll; for a writer that only means the host's
+    window is full. A host that takes nothing for INPUT_TURN_TIMEOUT_S, when
+    the next keystroke stops waiting for this one, is reported.
+    """
+    remaining = data.encode('utf-8') if isinstance(data, str) else data
+    deadline = time.monotonic() + INPUT_TURN_TIMEOUT_S
+    while remaining:
+        try:
+            sent = channel.send(remaining)
+        except socket.timeout:
+            if time.monotonic() >= deadline:
+                return False, INPUT_STALLED
+            continue
+        if not isinstance(sent, int) or sent <= 0:
+            return False, "Failed to send SSH input"
+        remaining = remaining[sent:]
+        deadline = time.monotonic() + INPUT_TURN_TIMEOUT_S
+    return True, None
+
+
+def send_ssh_input(session_id, data, socket_sid=None):
     """Send user input to the session, from the socket that typed it.
 
     Routing, in order, for a TMUX session:
@@ -3626,15 +3651,9 @@ def send_ssh_input(session_id, data, require_complete=False, socket_sid=None):
                     sessions[session_id]['last_interaction'] = now
             return True, None
 
-        if require_complete:
-            remaining = data.encode('utf-8') if isinstance(data, str) else data
-            while remaining:
-                sent = channel.send(remaining)
-                if not isinstance(sent, int) or sent <= 0:
-                    return False, "Failed to send SSH input"
-                remaining = remaining[sent:]
-        else:
-            channel.send(data)
+        ok, error = _send_all(channel, data)
+        if not ok:
+            return False, error
 
         with sessions_lock:
             if session_id in sessions:

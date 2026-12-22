@@ -1505,7 +1505,8 @@
         // failed, so nothing is reported.
         const superseded = data.code === 'already_live' || data.code === 'in_flight';
         if (!superseded) {
-            showNotification(`SSH Error: ${data.error}`, 'error');
+            showNotification(data.code === 'input_stalled' && window.i18n
+                ? i18n.t('terminal.inputStalled') : `SSH Error: ${data.error}`, 'error');
         }
         if (failedIntent) {
             SessionManager.setChipConnecting(failedIntent.sessionId, false);

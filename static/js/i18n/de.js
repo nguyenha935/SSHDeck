@@ -47,6 +47,7 @@ window.__i18n.de = {
         'terminal.link': 'Link',
         'terminal.linkOpen': 'Öffnen',
         'terminal.linkCopy': 'Kopieren',
+        'terminal.inputStalled': 'Der Host nimmt keine Eingaben mehr an. Der Rest des Textes wurde nicht gesendet.',
         'terminal.keypadTitle': 'Terminaltasten',
         'terminal.keypadPage': 'Seite {n} / {m}',
         'terminal.keypadNext': 'Weiter ›',

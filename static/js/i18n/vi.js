@@ -47,6 +47,7 @@ window.__i18n.vi = {
         'terminal.link': 'Liên kết',
         'terminal.linkOpen': 'Mở',
         'terminal.linkCopy': 'Sao chép',
+        'terminal.inputStalled': 'Máy chủ không nhận thêm dữ liệu. Phần còn lại của đoạn văn bản chưa được gửi.',
         'terminal.keypadTitle': 'Phím terminal',
         'terminal.keypadPage': 'Trang {n} / {m}',
         'terminal.keypadNext': 'Tiếp ›',

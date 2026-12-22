@@ -52,6 +52,7 @@ window.__i18n.en = {
         'terminal.link': 'Link',
         'terminal.linkOpen': 'Open',
         'terminal.linkCopy': 'Copy',
+        'terminal.inputStalled': 'The host stopped accepting input. The rest of the text was not sent.',
         'terminal.keypadTitle': 'Terminal keys',
         'terminal.keypadPage': 'Page {n} / {m}',
         'terminal.keypadNext': 'Next ›',
