@@ -71,7 +71,7 @@ historical upstream repository.
 
 | Feature | Implementation |
 |---------|----------------|
-| Host Key Verification | Trust-on-First-Use (TOFU) with persistent storage |
+| Host Key Verification | Trust-on-First-Use (TOFU) with persistent storage; a changed key is refused and shown with both fingerprints |
 | Host Key Logging | New keys logged with fingerprint for audit |
 | Connection Isolation | Session ownership verified on every operation |
 | Credential Handling | Passwords are not intentionally persisted; Python cannot guarantee memory zeroing |

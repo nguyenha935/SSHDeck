@@ -90,6 +90,11 @@ def _validate_ssh_params(host, port, username, allow_internal=False,
 
     return host, port, username, None
 
+def _audit_host_key(error, username, host, port, ip_address):
+    """A connection refused over its host key goes on the audit log."""
+    if isinstance(error, ssh_manager.HostKeyChanged):
+        log_ssh_connection(username, host, port, False, ip_address, error=error)
+
 def _handshake_evidence(flask_session):
     """What the handshake actually carried, by NAME only.
 
@@ -644,7 +649,8 @@ def handle_ssh_connect(data, current_user=None):
         auth_type = data.get('auth_type') or ('key' if key_id else 'password')
 
         def emit_error(message, code=None):
-            payload = {'error': message, 'client_request_id': client_request_id}
+            payload = {'error': message, 'client_request_id': client_request_id,
+                       **getattr(message, 'details', {})}
             if code:
                 payload['code'] = code
             emit('ssh_error', payload)
@@ -889,6 +895,7 @@ def handle_ssh_connect(data, current_user=None):
             key_content = None
 
         if error:
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
             emit_error(error)
         else:
             created_session = ssh_manager.get_session(session_id)
@@ -1180,6 +1187,8 @@ def handle_ssh_reconnect(data, current_user=None):
         use_tmux = bool(live.get('use_tmux') or tmux_name)
 
         client_sid = request.sid
+        client_ip = request.remote_addr
+        account_name = current_user.username
         app = current_app._get_current_object()
         pending_key_content = key_content
         pending_password = password
@@ -1206,10 +1215,12 @@ def handle_ssh_reconnect(data, current_user=None):
                 if build_error:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
+                    _audit_host_key(build_error, account_name, host, port, client_ip)
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
                         'error': build_error,
                         'code': 'failed',
+                        **getattr(build_error, 'details', {}),
                     }, to=client_sid)
                     return
 
@@ -3327,7 +3338,8 @@ def handle_quick_connect(data, current_user=None):
             key_content = None
 
         if error:
-            emit('quick_connect_error', {'error': error})
+            _audit_host_key(error, current_user.username, host, port, request.remote_addr)
+            emit('quick_connect_error', {'error': error, **getattr(error, 'details', {})})
         else:
             emit('quick_connect_success', {
                 'connection_id': connection_id,

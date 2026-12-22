@@ -134,7 +134,11 @@ room. SSH connection attempts are rate-limited per user. `SESSION_TIMEOUT`
 (default: 1800 seconds) closes idle SSH sessions, with default capacity guards of 100 sessions globally, 50 per user and 8 views per session. Administrators can change these limits.
 
 New host keys use a persistent trust-on-first-use policy: the fingerprint is
-stored and logged. A changed key for a known host is rejected by Paramiko. The
+stored and logged. A changed key for a known host is refused before anything
+is sent, and the page names the host with the stored and the offered
+fingerprint. After a genuine reinstall, delete the host's line from
+`DATA_DIR/known_hosts`; no restart is needed. A host behind a jump host is
+stored as `host@jump-host:port`. The
 optional `BLOCK_INTERNAL_SSH` guard additionally blocks loopback, link-local,
 private, and reserved targets after DNS resolution.
 

@@ -1,4 +1,5 @@
 import codecs
+import os
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
 import re
@@ -15,6 +16,7 @@ from .ssh_key_loader import load_private_key as _load_private_key
 from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
                          open_public_socket)
 from .startup_commands import to_terminal_input
+from .storage_utils import storage_lock
 from . import tmux_control
 
 sessions = {}
@@ -1353,24 +1355,81 @@ class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         self.known_hosts_path = Path(known_hosts_path)
 
     def missing_host_key(self, client, hostname, key):
-        import binascii
-
-        key_type = key.get_name()
-        key_fingerprint = binascii.hexlify(key.get_fingerprint()).decode('utf-8')
-        key_fingerprint_formatted = ':'.join([key_fingerprint[i:i+2] for i in range(0, len(key_fingerprint), 2)])
-
+        """Store a new host's key, in the file as it is NOW: this client read
+        it before a wait on the network, and other connections stored theirs
+        in the meantime."""
         log_warning(f"SECURITY: New SSH host key detected",
-                    host=hostname, key_type=key_type, fingerprint=key_fingerprint_formatted)
+                    host=hostname, key_type=key.get_name(), fingerprint=key.fingerprint)
 
-        host_keys = client.get_host_keys()
-        host_keys.add(hostname, key.get_name(), key)
-        self.known_hosts_path.parent.mkdir(parents=True, exist_ok=True)
+        path = self.known_hosts_path
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with storage_lock('known_hosts'):
+            stored = paramiko.HostKeys(str(path) if path.exists() else None)
+            known = stored.lookup(hostname)
+            if known and not stored.check(hostname, key):
+                raise paramiko.BadHostKeyException(
+                    hostname, key, next(iter(known.values())))
+            stored.add(hostname, key.get_name(), key)
+            tmp = f'{path}.tmp'
+            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
+            stored.save(tmp)
+            os.replace(tmp, path)
+        client.get_host_keys().add(hostname, key.get_name(), key)
 
-        host_keys.save(str(self.known_hosts_path))
-        import os
-        os.chmod(str(self.known_hosts_path), 0o600)
+        log_info(f"Host key stored", path=str(path))
 
-        log_info(f"Host key stored", path=str(self.known_hosts_path))
+
+class HostKeyChanged(str):
+    """The error of a refused host key: the text, and `details` for a page
+    that words it in the reader's language."""
+
+    def __new__(cls, refusal, host, port, jump_host=False):
+        stored = refusal.expected_key.fingerprint
+        offered = refusal.key.fingerprint
+        machine = 'jump host' if jump_host else 'server'
+        error = super().__new__(
+            cls,
+            f'The host key of the {machine} {host}:{port} has changed. '
+            f'Stored: {stored}. Offered now: {offered}. '
+            'Nothing was sent to it. If the machine was reinstalled, remove its '
+            'line from the known_hosts file in the SSHDeck data folder; if not, '
+            'someone may be intercepting the connection.')
+        error.details = {
+            'code': 'host_key_changed', 'host': host, 'port': port,
+            'jump_host': jump_host, 'stored': stored, 'offered': offered,
+        }
+        log_warning("SECURITY: SSH host key changed, connection refused",
+                    host=f'{host}:{port}', jump_host=jump_host,
+                    stored=stored, offered=offered)
+        return error
+
+
+def host_key_client(host, port, jump_host=None, jump_port=None):
+    """An SSH client that accepts only the key stored for this host, and the
+    name to connect under.
+
+    Host names ignore case, so a key is stored under the lower-case name; a
+    target behind a jump host is stored together with that jump host, because
+    two private networks can use the same address. A key stored before these
+    rules, as the name was typed and without the jump host, still binds.
+    """
+    def entry(name):
+        return name if (port or 22) == 22 else f'[{name}]:{port}'
+
+    plain = host.lower()
+    name = f'{plain}@{jump_host.lower()}:{jump_port or 22}' if jump_host else plain
+    client = paramiko.SSHClient()
+    if config.KNOWN_HOSTS_FILE.exists():
+        client.load_host_keys(str(config.KNOWN_HOSTS_FILE))
+        keys = client.get_host_keys()
+        if entry(name) not in keys:
+            older = next((stored for stored in [entry(plain), *keys.keys()]
+                          if stored.lower() == entry(plain) and stored in keys), None)
+            for key_type, key in dict(keys[older] if older else {}).items():
+                keys.add(entry(name), key_type, key)
+    client.set_missing_host_key_policy(PersistentHostKeyPolicy(config.KNOWN_HOSTS_FILE))
+    return client, name
+
 
 def _exec_on_transport(transport, command, timeout=10.0):
     """Run one short command on a transport that has NO session record yet.
@@ -1483,10 +1542,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         # Optional ProxyJump: connect to the bastion first, then tunnel to the target.
         sock = None
         if proxy_jump_host:
-            bastion_client = paramiko.SSHClient()
-            if config.KNOWN_HOSTS_FILE.exists():
-                bastion_client.load_host_keys(str(config.KNOWN_HOSTS_FILE))
-            bastion_client.set_missing_host_key_policy(PersistentHostKeyPolicy(config.KNOWN_HOSTS_FILE))
+            bastion_client, bastion_name = host_key_client(
+                proxy_jump_host, proxy_jump_port)
 
             # `timeout` COVERS ONLY THE TCP CONNECT. paramiko keeps the banner
             # exchange and the auth negotiation on separate clocks
@@ -1509,7 +1566,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             # the user already accepted for connecting is a failure worth reporting
             # NOW, not in half a minute.
             bastion_auth = {
-                'hostname': proxy_jump_host,
+                'hostname': bastion_name,
                 'port': proxy_jump_port or 22,
                 'username': proxy_jump_username,
                 'timeout': config.SSH_CONNECT_TIMEOUT,
@@ -1537,15 +1594,13 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             )
             log_info("Jump host connection established", bastion=proxy_jump_host)
 
-        client = paramiko.SSHClient()
-        if config.KNOWN_HOSTS_FILE.exists():
-            client.load_host_keys(str(config.KNOWN_HOSTS_FILE))
-        client.set_missing_host_key_policy(PersistentHostKeyPolicy(config.KNOWN_HOSTS_FILE))
+        client, host_key_name = host_key_client(
+            host, port, jump_host=proxy_jump_host, jump_port=proxy_jump_port)
 
         # Same two clocks as the jump-host block above, and for the same measured
         # reason: `timeout` alone left a stalling peer mute for 30.5 seconds.
         auth_kwargs = {
-            'hostname': host,
+            'hostname': host_key_name,
             'port': port,
             'username': username,
             'timeout': config.SSH_CONNECT_TIMEOUT,
@@ -1819,6 +1874,15 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
     except paramiko.AuthenticationException:
         return None, "Authentication failed - invalid credentials"
+    except paramiko.BadHostKeyException as e:
+        # `client` is made only once the jump host has let us in.
+        if client is None:
+            return None, HostKeyChanged(e, proxy_jump_host, proxy_jump_port or 22,
+                                        jump_host=True)
+        return None, HostKeyChanged(e, host, port)
+    except InternalAddressError:
+        log_warning("SECURITY: SSH to internal address blocked", host=host)
+        return None, INTERNAL_ADDRESS_ERROR
     except paramiko.SSHException as e:
         # Detail to the server log only; the client gets a generic message so
         # low-level errors cannot be used to probe remote hosts/ports.

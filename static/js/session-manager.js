@@ -2214,7 +2214,7 @@ const SessionManager = {
         const message = window.i18n
             ? i18n.t('session.reconnectFailed').replace('{label}', label)
             : `Reconnect failed for ${label}`;
-        window.showNotification(`${message}: ${data.error || ''}`.trim(), 'error');
+        window.showConnectError(message, data);
     },
 
     /*

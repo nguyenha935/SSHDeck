@@ -1000,7 +1000,7 @@ class SFTPFileManager {
         });
 
         this.socket.on('quick_connect_error', (data) => {
-            this.showNotification(`${this.t('fm.qc.connectionFailed', 'Connection failed')}: ${data.error}`, 'error');
+            window.showConnectError(this.t('fm.qc.connectionFailed', 'Connection failed'), data);
             const btn = document.getElementById('fmQcConnectBtn');
             if (btn) {
                 btn.disabled = false;

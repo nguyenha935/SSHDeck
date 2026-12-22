@@ -19,7 +19,7 @@ import threading
 import paramiko
 from datetime import datetime, timedelta
 import config
-from .ssh_manager import PersistentHostKeyPolicy
+from .ssh_manager import HostKeyChanged, host_key_client, revocation_count
 from .ssh_key_loader import load_private_key as _load_private_key
 from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
                          open_public_socket)
@@ -69,14 +69,12 @@ class TemporaryConnectionPool:
             if len(user_connections) >= self.max_connections_per_user:
                 return None, f"Maximum {self.max_connections_per_user} connections per user exceeded"
 
+        revocations = revocation_count(user_id)
         try:
-            client = paramiko.SSHClient()
-            if config.KNOWN_HOSTS_FILE.exists():
-                client.load_host_keys(str(config.KNOWN_HOSTS_FILE))
-            client.set_missing_host_key_policy(PersistentHostKeyPolicy(config.KNOWN_HOSTS_FILE))
+            client, host_key_name = host_key_client(host, port)
 
             connect_kwargs = {
-                'hostname': host,
+                'hostname': host_key_name,
                 'port': port,
                 'username': username,
                 'timeout': 10,
@@ -110,22 +108,34 @@ class TemporaryConnectionPool:
             conn_id = uuid.uuid4().hex
 
             with self.lock:
-                self.connections[conn_id] = {
-                    'client': client,
-                    'sftp': None,
-                    'created_at': time.time(),
-                    'last_used': time.time(),
-                    'user_id': user_id,
-                    'host': host,
-                    'port': port,
-                    'username': username
-                }
+                # The account may have been locked or deleted meanwhile
+                # (ssh_manager.note_revocation).
+                revoked = revocation_count(user_id) != revocations
+                if not revoked:
+                    self.connections[conn_id] = {
+                        'client': client,
+                        'sftp': None,
+                        'created_at': time.time(),
+                        'last_used': time.time(),
+                        'user_id': user_id,
+                        'host': host,
+                        'port': port,
+                        'username': username
+                    }
+            if revoked:
+                client.close()
+                return None, "Connection failed"
 
             log_info(f"Temporary connection created: {conn_id}", user=username, host=f"{host}:{port}")
             return conn_id, None
 
         except paramiko.AuthenticationException:
             return None, "Authentication failed: Invalid username or password"
+        except paramiko.BadHostKeyException as e:
+            return None, HostKeyChanged(e, host, port)
+        except InternalAddressError:
+            log_warning("SECURITY: SSH to internal address blocked", host=host)
+            return None, INTERNAL_ADDRESS_ERROR
         except paramiko.SSHException as e:
             # Keep the raw error in the server log only; a generic client message
             # avoids leaking remote details that could aid host/port scanning.
