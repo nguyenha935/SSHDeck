@@ -44,6 +44,7 @@ window.__i18n.es = {
         'terminal.notepadGlobal': 'Global',
         'terminal.notepadPerServer': 'Por servidor',
         'terminal.replayTruncated': 'La salida más antigua se recortó para restaurar esta sesión más rápido.',
+        'terminal.inputTooLarge': 'No enviado: como máximo 1 MB de texto a la vez.',
         'terminal.link': 'Enlace',
         'terminal.linkOpen': 'Abrir',
         'terminal.linkCopy': 'Copiar',

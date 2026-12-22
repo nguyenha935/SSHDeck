@@ -380,6 +380,10 @@ def cached_pool_sftp(connection_id):
         return _sftp_pool_cache.get(connection_id)
 
 
+# PATH_MAX on Linux: no host accepts a longer one.
+MAX_PATH_LENGTH = 4096
+
+
 def sanitize_path(remote_path):
     """Sanitize and validate remote path to prevent path traversal attacks.
 
@@ -389,6 +393,10 @@ def sanitize_path(remote_path):
     """
     if not remote_path or remote_path.strip() == '':
         return '.'
+
+    if len(remote_path) > MAX_PATH_LENGTH:
+        log_warning("Path longer than any host accepts refused", length=len(remote_path))
+        return None
 
     if '\x00' in remote_path:
         log_warning(f"SECURITY: Null byte in path BLOCKED", path=repr(remote_path))

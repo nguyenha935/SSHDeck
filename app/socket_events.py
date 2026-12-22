@@ -1359,6 +1359,10 @@ def handle_ssh_reconnect(data, current_user=None):
         if claimed and session_id:
             ssh_manager.end_reconnect(session_id)
 
+# One `ssh_input` event. A paste is one event, so this is also the largest paste.
+SSH_INPUT_MAX_CHARS = 1024 * 1024
+
+
 @socketio.on('ssh_input')
 def handle_ssh_input(data=None):
     """Handle user input to SSH session, in the order the events arrived.
@@ -1419,6 +1423,12 @@ def _handle_ssh_input_in_turn(data, current_user=None):
             return
 
         if not isinstance(input_data, str):
+            return
+
+        if len(input_data) > SSH_INPUT_MAX_CHARS:
+            emit('ssh_error', {
+                'error': 'Too much text at once (at most 1 MB)',
+                'code': 'input_too_large', 'session_id': session_id})
             return
 
         release_db_connection()

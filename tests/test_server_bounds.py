@@ -518,3 +518,49 @@ def test_a_handler_waiting_for_a_host_holds_no_database_connection(
         _finish(event, 'the handler')
         with ssh_manager.sessions_lock:
             ssh_manager.sessions.pop(SESSION, None)
+
+
+# ---- one event may not carry any amount of text -----------------------------
+
+@pytest.mark.parametrize('extra, sent', [(0, 1), (1, 0)])
+def test_input_past_one_megabyte_is_refused_and_the_page_is_told(
+        app, monkeypatch, extra, sent):
+    import app.socket_events as socket_events
+    from app.auth import register_socket_session, register_user
+
+    user, _error = register_user('paster', 'paster-password-1')
+    register_socket_session(user.id, 'paste-sock')
+    emitted, delivered = [], []
+    monkeypatch.setattr(socket_events, 'emit',
+                        lambda event, payload=None, **kw: emitted.append((event, payload)))
+    monkeypatch.setattr(ssh_manager, 'send_ssh_input',
+                        lambda *a, **k: delivered.append(a) or (True, None))
+    with ssh_manager.sessions_lock:
+        ssh_manager.sessions['paste'] = {'connected': True, 'user_id': user.id}
+    try:
+        with app.test_request_context('/socket.io'):
+            request.sid = 'paste-sock'
+            socket_events.handle_ssh_input(
+                {'session_id': 'paste', 'data': 'x' * (1024 * 1024 + extra)})
+    finally:
+        with ssh_manager.sessions_lock:
+            ssh_manager.sessions.pop('paste', None)
+    assert len(delivered) == sent
+    assert [(event, payload['code'], payload['session_id'])
+            for event, payload in emitted] == (
+        [] if sent else [('ssh_error', 'input_too_large', 'paste')])
+
+
+def test_a_path_no_host_accepts_is_refused():
+    assert sftp_handler.sanitize_path('/' + 'a' * 4095) == '/' + 'a' * 4095
+    assert sftp_handler.sanitize_path('/' + 'a' * 4096) is None
+
+
+def test_a_log_line_stays_short_whatever_a_page_sent(monkeypatch):
+    from app import audit_logger
+    records = []
+    monkeypatch.setattr(audit_logger.app_logger, 'handle', records.append)
+    audit_logger.log_info('listed', path='a' * 1024 * 1024 + '\n', files=3)
+    line = audit_logger.StructuredFormatter().format(records[0])
+    assert len(line) < 1024
+    assert records[0].extra_data['files'] == 3

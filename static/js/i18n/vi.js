@@ -44,6 +44,7 @@ window.__i18n.vi = {
         'terminal.notepadGlobal': 'Toàn cục',
         'terminal.notepadPerServer': 'Theo máy',
         'terminal.replayTruncated': 'Phần output cũ hơn đã được lược bớt để khôi phục phiên nhanh hơn.',
+        'terminal.inputTooLarge': 'Chưa gửi: mỗi lần chỉ gửi được tối đa 1 MB văn bản.',
         'terminal.link': 'Liên kết',
         'terminal.linkOpen': 'Mở',
         'terminal.linkCopy': 'Sao chép',

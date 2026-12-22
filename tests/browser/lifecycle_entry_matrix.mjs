@@ -1508,6 +1508,20 @@ for (const [label, state, expected] of [
     check('§9 an uncorrelated error keeps the modal owner',
         afterBare.modalOwner, owners.modalOwner);
 
+    // A paste past the server's bound is refused in the reader's own words, and
+    // it is no connection's failure.
+    const tooLarge = await page.evaluate(() => {
+        const toasts = () => [...document.querySelectorAll('.notification')]
+            .map(n => n.textContent.trim());
+        window.__server('ssh_error', { error: 'Too much text at once (at most 1 MB)',
+            code: 'input_too_large', session_id: 'OA' });
+        return { said: toasts().some(text => text.includes(i18n.t('terminal.inputTooLarge'))),
+            raw: toasts().some(text => text.includes('Too much text')),
+            intents: Object.keys(SessionManager.reconnectIntents).length };
+    });
+    check('§9 an oversized input is refused in the reader\'s language, abandoning nothing',
+        tooLarge, { said: true, raw: false, intents: 1 });
+
     // Dismissal releases the owner it captured, and only that one.
     const afterDismiss = await page.evaluate(() => {
         document.getElementById('closeConnectionModal').click();

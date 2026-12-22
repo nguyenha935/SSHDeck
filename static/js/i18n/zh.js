@@ -44,6 +44,7 @@ window.__i18n.zh = {
         'terminal.notepadGlobal': '全局',
         'terminal.notepadPerServer': '按服务器',
         'terminal.replayTruncated': '较早的输出已被裁剪，以便更快恢复此会话。',
+        'terminal.inputTooLarge': '未发送：每次最多发送 1 MB 文本。',
         'terminal.link': '链接',
         'terminal.linkOpen': '打开',
         'terminal.linkCopy': '复制',

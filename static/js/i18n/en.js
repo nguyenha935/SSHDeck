@@ -49,6 +49,7 @@ window.__i18n.en = {
         'terminal.notepadGlobal': 'Global',
         'terminal.notepadPerServer': 'Per-server',
         'terminal.replayTruncated': 'Earlier output was trimmed to restore this session faster.',
+        'terminal.inputTooLarge': 'Not sent: at most 1 MB of text can be sent at once.',
         'terminal.link': 'Link',
         'terminal.linkOpen': 'Open',
         'terminal.linkCopy': 'Copy',
