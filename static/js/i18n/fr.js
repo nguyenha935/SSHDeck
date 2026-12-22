@@ -726,5 +726,6 @@ window.__i18n.fr = {
         'terminal.searchNext': 'Résultat suivant',
         'terminal.searchClose': 'Fermer la recherche',
         'terminal.searchPlaceholder': 'Rechercher dans le terminal…',
-        'terminal.searchNoMatches': 'Aucun résultat'
+        'terminal.searchNoMatches': 'Aucun résultat',
+        'terminal.searchNotOnScreen': 'Pas à l\'écran'
     };

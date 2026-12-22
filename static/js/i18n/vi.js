@@ -725,5 +725,6 @@ window.__i18n.vi = {
         'terminal.searchNext': 'Kết quả tiếp theo',
         'terminal.searchClose': 'Đóng tìm kiếm',
         'terminal.searchPlaceholder': 'Tìm trong terminal…',
-        'terminal.searchNoMatches': 'Không có kết quả'
+        'terminal.searchNoMatches': 'Không có kết quả',
+        'terminal.searchNotOnScreen': 'Màn hình không có'
     };

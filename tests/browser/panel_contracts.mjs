@@ -337,6 +337,26 @@ console.log('\n== §1 P4 terminal search counter ==');
             document.getElementById('terminalSearchCount').textContent),
         'Không có kết quả');
 
+    // tmux keeps the history of its sessions, so there the search has seen the
+    // visible screen only and must not claim more than that -- in no more room
+    // than the ordinary answer takes, or it squeezes the field on a phone.
+    const answer = () => page.evaluate(() => ({
+        text: document.getElementById('terminalSearchCount').textContent,
+        field: Math.round(document.getElementById('terminalSearchInput')
+            .getBoundingClientRect().width) }));
+    const plain = await answer();
+    await page.evaluate(() => { SessionManager.sessions.s1.useTmux = true; });
+    await page.fill('#terminalSearchInput', 'zzzz-no-such-word');
+    await page.waitForTimeout(400);
+    const inTmux = await answer();
+    check('§1 in a tmux session it says the screen was searched, not the history',
+        inTmux.text, 'Màn hình không có');
+    check('§1 and the field keeps its width', plain.field - inTmux.field <= 16, true);
+    if (process.env.SHOT_DIR) {
+        await page.screenshot({ path: `${process.env.SHOT_DIR}/search_tmux.png` });
+    }
+    await page.evaluate(() => { SessionManager.sessions.s1.useTmux = false; });
+
     await page.fill('#terminalSearchInput', '');
     await page.waitForTimeout(300);
     check('§1 an empty term shows no counter at all',

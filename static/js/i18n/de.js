@@ -723,5 +723,6 @@ window.__i18n.de = {
         'terminal.searchNext': 'Nächster Treffer',
         'terminal.searchClose': 'Suche schließen',
         'terminal.searchPlaceholder': 'Im Terminal suchen…',
-        'terminal.searchNoMatches': 'Keine Treffer'
+        'terminal.searchNoMatches': 'Keine Treffer',
+        'terminal.searchNotOnScreen': 'Nicht im Bild'
     };

@@ -723,5 +723,6 @@ window.__i18n.zh = {
         'terminal.searchNext': '下一个匹配',
         'terminal.searchClose': '关闭搜索',
         'terminal.searchPlaceholder': '在终端中搜索…',
-        'terminal.searchNoMatches': '无匹配结果'
+        'terminal.searchNoMatches': '无匹配结果',
+        'terminal.searchNotOnScreen': '屏幕上没有'
     };

@@ -482,9 +482,12 @@
                 return;
             }
             if (!found) {
-                this.searchCount.textContent = window.i18n
-                    ? i18n.t('terminal.searchNoMatches')
-                    : 'No matches';
+                // tmux keeps the history itself, so in its sessions the search
+                // sees the visible screen and nothing above it.
+                const [key, fallback] = SessionManager.sessions[activeSession]?.useTmux
+                    ? ['terminal.searchNotOnScreen', 'Not on screen']
+                    : ['terminal.searchNoMatches', 'No matches'];
+                this.searchCount.textContent = window.i18n ? i18n.t(key) : fallback;
                 return;
             }
             const results = TerminalManager.getSearchResults(activeSession);

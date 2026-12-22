@@ -726,5 +726,6 @@ window.__i18n.es = {
         'terminal.searchNext': 'Resultado siguiente',
         'terminal.searchClose': 'Cerrar búsqueda',
         'terminal.searchPlaceholder': 'Buscar en la terminal…',
-        'terminal.searchNoMatches': 'Sin resultados'
+        'terminal.searchNoMatches': 'Sin resultados',
+        'terminal.searchNotOnScreen': 'No en pantalla'
     };

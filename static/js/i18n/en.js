@@ -745,5 +745,6 @@ window.__i18n.en = {
         'terminal.searchNext': 'Next match',
         'terminal.searchClose': 'Close search',
         'terminal.searchPlaceholder': 'Search in terminal…',
-        'terminal.searchNoMatches': 'No matches'
+        'terminal.searchNoMatches': 'No matches',
+        'terminal.searchNotOnScreen': 'Not on screen'
     };
