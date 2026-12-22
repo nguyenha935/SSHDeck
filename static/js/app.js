@@ -3901,10 +3901,11 @@
                 ? SessionManager.getActiveSession() : null;
             // getActiveSession returns the ID, not the record (session-manager.js:2495).
             const s = id && SessionManager.sessions ? SessionManager.sessions[id] : null;
-            const host = s && (s.displayName || s.host);
             const prevTarget = currentNotepadTarget;
-            currentNotepadTarget = host || id || null;
-            notepadMetaHost.textContent = host ? ` · ${host}` : '';
+            // The bucket is the endpoint, which a rename does not move; the
+            // name is only what the subtitle shows.
+            currentNotepadTarget = s ? `${s.username}@${s.host}:${s.port}` : null;
+            notepadMetaHost.textContent = s ? ` · ${s.displayName || s.host}` : '';
 
             // Per-server notes are keyed by target, so a connection switch must
             // rebind the content. Global notes are the same text everywhere and
@@ -3971,6 +3972,7 @@
             }
         });
         document.addEventListener('sshdeck:active-session-changed', refreshNotepadHost);
+        document.addEventListener('sshdeck:session-renamed', refreshNotepadHost);
 
         const updateSaveStatus = (status) => {
             if (!saveStatus) return;

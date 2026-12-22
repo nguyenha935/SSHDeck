@@ -8,7 +8,8 @@ from .auth import register_socket_session, get_user_from_socket, check_socket_ra
 from .models import db, SSHSession, SocketSession, release_db_connection
 from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
                             get_notepad, save_notepad_revision,
-                            effective_notepad_mode, stored_notepad_mode)
+                            effective_notepad_mode, stored_notepad_mode,
+                            adopt_server_notes)
 from .audit_logger import (log_info, log_warning, log_error, log_debug,
                               log_ssh_connection, log_ssh_disconnect,
                               log_file_upload, log_file_download,
@@ -2377,6 +2378,7 @@ def handle_get_notepad(data=None, current_user=None):
         # Absent key means "no preference"; an explicit value still wins.
         requested_mode = payload.get('mode')
         target_id = payload.get('target_id')
+        adopt_server_notes(current_user.id)
         stored_mode = stored_notepad_mode(current_user.id)
         mode = effective_notepad_mode(requested_mode, stored_mode, target_id)
         text, revision = get_notepad(current_user.id, mode=mode, target_id=target_id)

@@ -160,12 +160,14 @@ const bindSession = (page) => page.evaluate(() => {
     console.log('      get_notepad emits = ' + JSON.stringify(asked));
     check('§B and it asks for THAT scope\'s note', asked.length, 2);
     check('§B with the active session as the target',
-        asked[1], { mode: 'per_server', target_id: 'goclaw' });
+        // The endpoint, not the chip's name this row used to pin: a rename
+        // moved the note's key and the note seemed gone.
+        asked[1], { mode: 'per_server', target_id: 'root@goclaw:22' });
 
     // The per-server text arrives and lands in the box.
     await page.evaluate(() => window.__server('notepad_data', {
         notepad: 'ghi chú của goclaw', revision: 9, mode: 'per_server',
-        target_id: 'goclaw', stored_mode: 'per_server',
+        target_id: 'root@goclaw:22', stored_mode: 'per_server',
     }));
     await page.waitForTimeout(300);
     check('§C the box shows the per-server note', await boxText(page), 'ghi chú của goclaw');
