@@ -363,6 +363,20 @@ for (const type of [chromium, webkit]) {
     check(`§10 [${name}] xterm's textarea never took focus, through every tap here or terminal.focus()`,
         await page.evaluate(() => window.__focusins.filter(f => f === 'xterm-textarea').length), 0);
 
+    // Android raises a context menu on a long press, and xterm answers one with
+    // textarea.select(), which focuses it without a focus() call.
+    await composer.tap();
+    const menuAt = await rowPoint(page, CURSOR + 6);
+    await page.mouse.click(menuAt.x, menuAt.y, { button: 'right' });
+    await page.waitForTimeout(100);
+    check(`§10 [${name}] a context menu on the terminal leaves the focus in the composer`,
+        (await state(page)).focused, '#mobileInput');
+    await page.keyboard.type('X');
+    check(`§10 [${name}] and what is typed next lands in the box`,
+        await composer.inputValue().then(value => value.endsWith('X')), true);
+    await composer.fill('');
+    await page.waitForTimeout(300);
+
     await page.evaluate(() => {
         document.getElementById('notepadPanel').classList.add('mobile-open');
         document.getElementById('sessionNotepad').focus();

@@ -37,6 +37,7 @@ window.__i18n.fr = {
         'terminal.mobileInputPlaceholder': 'Commande…',
         'terminal.mobileInputLabel': 'Saisie de commande',
         'terminal.composerHelp': 'Modifier, envoyer.',
+        'composer.sendUnconfirmed': 'La connexion a été coupée avant la confirmation du serveur : ceci n’a peut-être pas été exécuté. Le texte est revenu dans le champ ; vérifiez le terminal avant de le renvoyer.',
         'commandPanel.send': 'Envoyer',
         'terminal.keypad': 'Touches de fonction',
         'terminal.notepad': 'Notes',

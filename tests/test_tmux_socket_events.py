@@ -414,6 +414,25 @@ def test_ssh_input_takes_its_turn_before_writing_and_ends_it_after(app, monkeypa
             socket_client.disconnect()
 
 
+@pytest.mark.parametrize('stem, outcome, ok', [
+    ('input_ack_user', (True, None), True),
+    ('input_ack_dead_user', (False, 'Session not connected'), False),
+])
+def test_ssh_input_acknowledges_what_it_wrote(app, monkeypatch, stem, outcome, ok):
+    # The composer empties its box on Send, so the ack is the only thing that
+    # tells it the bytes were written and not lost with the connection.
+    socket_client, user_id = _authenticated_socket(app, stem)
+    session_id = f'sess-{stem}'
+    _install_owned_session(session_id, user_id)
+    monkeypatch.setattr(ssh_manager, 'send_ssh_input', lambda *a, **k: outcome)
+    try:
+        assert socket_client.emit('ssh_input', {'session_id': session_id, 'data': '\r'},
+                                  callback=True) == {'ok': ok}
+    finally:
+        if socket_client.is_connected():
+            socket_client.disconnect()
+
+
 def test_ssh_input_ends_its_turn_when_the_session_is_not_owned(app, monkeypatch):
     socket_client, _user_id = _authenticated_socket(app, 'input_turn_refused_user')
     calls = _capture_turns(monkeypatch)

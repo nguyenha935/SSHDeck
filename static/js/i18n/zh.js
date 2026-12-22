@@ -37,6 +37,7 @@ window.__i18n.zh = {
         'terminal.mobileInputPlaceholder': '输入命令…',
         'terminal.mobileInputLabel': '命令输入框',
         'terminal.composerHelp': '编辑后发送。',
+        'composer.sendUnconfirmed': '连接在服务器确认之前中断，该内容可能没有执行。文字已放回输入框：重新发送前请先查看终端。',
         'commandPanel.send': '发送',
         'terminal.keypad': '功能键',
         'terminal.notepad': '记事本',

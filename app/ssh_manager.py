@@ -4419,6 +4419,14 @@ _PENDING_LINE_CONTEXT_ROWS = 4
 # tmux format string -- bounded, but not by a bound sized for 64 bytes.
 _PENDING_LINE_MAX_OUTPUT = 4096
 
+# The state query's own cap: its last field is a program's name.
+_PENDING_LINE_STATE_MAX_OUTPUT = 512
+
+# Shells by the name tmux gives the pane. The first group never asks for
+# bracketed paste.
+_PLAIN_SHELL_COMMANDS = frozenset(('sh', 'dash', 'ash', 'ksh', 'mksh', 'csh', 'tcsh'))
+_SHELL_COMMANDS = _PLAIN_SHELL_COMMANDS | {'bash', 'zsh', 'fish'}
+
 # The ONE refusal reason that means "the pane is on the alternate screen".
 #
 # `read_tmux_pending_line` already reads `#{alternate_on}` as the first of its two
@@ -4451,10 +4459,12 @@ def read_tmux_pending_line(session_id):
     Two commands run on two short-lived exec channels:
 
       1. `display-message -p` answers `pane_in_mode`, `alternate_on`,
-         `cursor_y` and `cursor_x`. The read FAILS CLOSED on the alternate
-         screen and at column 0: on the alternate screen the row belongs to
-         vim/nano/less, and at column 0 the row holds nothing while reporting
-         the row ABOVE it would hand back a FINISHED command as pending input.
+         `cursor_y`, `cursor_x`, `pane_width`, `bracket_paste_flag` and
+         `pane_current_command`. The read FAILS CLOSED on the alternate
+         screen, while a command runs, and at column 0: on the alternate
+         screen the row belongs to vim/nano/less, and at column 0 the row
+         holds nothing while reporting the row ABOVE it would hand back a
+         FINISHED command as pending input.
          Copy mode is NOT a refusal (S17 FIX 4c): `cursor_y`/`cursor_x` keep
          describing the real shell cursor there -- the overlay's own cursor is
          the separate `copy_cursor_y` format -- and with tmux `mouse on` as the
@@ -4470,10 +4480,11 @@ def read_tmux_pending_line(session_id):
     returned as (False, reason, None). A caller must treat "cannot read" as
     "no terminal truth available", never as an empty line.
 
-    Returns (True, None, {'line': str, 'cursor_x': int, 'cursor_y': int}) on
-    success. `line` carries the prompt WITH the typed text exactly as painted;
-    separating the prompt from the typed text is the CLIENT's job (it knows
-    the sentLen boundary), so nothing here guesses a prompt shape.
+    Returns (True, None, {'line': str, 'cursor_x': int, 'cursor_y': int,
+    'pane_width': int}) on success. `cursor_x` is the column in the last row of
+    a wrapped line, so the width goes with it. `line` carries the prompt WITH
+    the typed text exactly as painted; separating the prompt from the typed text
+    is the CLIENT's job, so nothing here guesses a prompt shape.
     """
     # Query -> read under the per-session control lock, so two concurrent
     # samples cannot interleave their two channels (the same discipline
@@ -4485,14 +4496,16 @@ def read_tmux_pending_line(session_id):
     with control_lock:
         ok, error, output = _exec_tmux_control(
             session_id, 'display-message',
-            ['-p', '#{pane_in_mode},#{alternate_on},#{cursor_y},#{cursor_x}'],
-            exact_target=True, capture_output=True
+            ['-p', '#{pane_in_mode},#{alternate_on},#{cursor_y},#{cursor_x},'
+                   '#{pane_width},#{bracket_paste_flag},#{pane_current_command}'],
+            exact_target=True, capture_output=True,
+            max_output=_PENDING_LINE_STATE_MAX_OUTPUT
         )
         if not ok:
             return False, error, None
 
-        parts = output.strip().split(',')
-        if len(parts) != 4:
+        parts = output.strip().split(',', 6)
+        if len(parts) != 7:
             # WARNING, not DEBUG: production runs at INFO
             # (audit_logger.py:146), so this refusal was invisible while the
             # composer silently had no terminal truth to work from.
@@ -4500,13 +4513,14 @@ def read_tmux_pending_line(session_id):
                         session_id=session_id, output=output[:32])
             return False, "Unexpected tmux state", None
         try:
-            in_mode, alternate_on, cursor_y, cursor_x = (
-                int(value) for value in parts)
+            in_mode, alternate_on, cursor_y, cursor_x, pane_width = (
+                int(value) for value in parts[:5])
         except ValueError:
             log_warning("tmux pending-line state not numeric",
                         session_id=session_id, output=output[:32])
             return False, "Unexpected tmux state", None
-        if min(in_mode, alternate_on, cursor_y, cursor_x) < 0:
+        paste_flag, command = parts[5:]
+        if min(in_mode, alternate_on, cursor_y, cursor_x, pane_width) < 0:
             return False, "Unexpected tmux state", None
         if alternate_on:
             # Fail closed: a full-screen application (vim/nano/less) owns the
@@ -4515,6 +4529,13 @@ def read_tmux_pending_line(session_id):
             # The string below IS the screen fact for socket_events to publish;
             # see PENDING_LINE_ALTERNATE_REASON so a second read is not paid.
             return False, PENDING_LINE_ALTERNATE_REASON, None
+        if paste_flag == '0' and command.lstrip('-') not in _SHELL_COMMANDS:
+            # A line editor asks for bracketed paste while it waits for input,
+            # through a nested ssh too, and withdraws it to run a command. A
+            # shell without it (dash, bash 4) is known by name. What is left is
+            # a program printing, and its output is not typed text. A tmux
+            # older than the format answers '' and is not judged.
+            return False, "A program is running", None
         # Copy mode is NOT a refusal, for the same reason it was
         # removed from read_tmux_history -- and here it is measured directly
         # on a scratch tmux 3.4 server (/tmp/s16work/s17_copymode_keys.py, own
@@ -4546,7 +4567,8 @@ def read_tmux_pending_line(session_id):
             # Answering with the row above would report a finished command as
             # pending input, so the honest answer is an empty line.
             return True, None, {'line': '', 'cursor_x': 0,
-                                'cursor_y': cursor_y}
+                                'cursor_y': cursor_y,
+                                'pane_width': pane_width}
 
         window_start = max(0, cursor_y - _PENDING_LINE_CONTEXT_ROWS)
 
@@ -4565,7 +4587,30 @@ def read_tmux_pending_line(session_id):
         return True, None, {
             'line': lines[-1] if lines else '',
             'cursor_x': cursor_x, 'cursor_y': cursor_y,
+            'pane_width': pane_width,
         }
+
+
+def read_tmux_bracketed_paste(session_id):
+    """Whether the program in the pane takes a bracketed paste: True, False, or
+    None when it cannot be told.
+
+    The composer may put a newline on the line only on True: anywhere else that
+    byte is Enter and would run it. tmux asks every client for bracketed paste
+    whatever runs inside, so only the pane's own flag answers this, and a tmux
+    without the format (3.5 and older) leaves the shells known by name.
+    """
+    ok, _error, output = _exec_tmux_control(
+        session_id, 'display-message',
+        ['-p', '#{bracket_paste_flag},#{pane_current_command}'],
+        exact_target=True, capture_output=True,
+        max_output=_PENDING_LINE_STATE_MAX_OUTPUT)
+    if not ok:
+        return None
+    flag, _, command = output.strip().partition(',')
+    if flag in ('0', '1'):
+        return flag == '1'
+    return False if command.lstrip('-') in _PLAIN_SHELL_COMMANDS else None
 
 
 # The client-tty listing's own output cap. It must exceed the format-string cap

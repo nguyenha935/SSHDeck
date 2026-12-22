@@ -1359,20 +1359,20 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         input_data = data.get('data')
 
         if not session_id or input_data is None:
-            return
+            return {'ok': False}
 
         if not verify_session_ownership(session_id, current_user.id):
             emit('ssh_error', {'error': 'Unauthorized access to session', 'session_id': session_id})
-            return
+            return {'ok': False}
 
         if not isinstance(input_data, str):
-            return
+            return {'ok': False}
 
         if len(input_data) > SSH_INPUT_MAX_CHARS:
             emit('ssh_error', {
                 'error': 'Too much text at once (at most 1 MB)',
                 'code': 'input_too_large', 'session_id': session_id})
-            return
+            return {'ok': False}
 
         release_db_connection()
         if data.get('leave_scroll') is True:
@@ -1404,11 +1404,13 @@ def _handle_ssh_input_in_turn(data, current_user=None):
                 **({'code': 'input_stalled'}
                    if error == ssh_manager.INPUT_STALLED else {}),
             })
-            return
+        # The ack of a composer's write: its text is given back without one.
+        return {'ok': not error}
 
     except Exception as e:
         log_error(f"SSH input error", error=str(e))
         emit('ssh_error', {'error': 'Input error'})
+        return {'ok': False}
 
 @socketio.on('tmux_exit_copy_mode')
 @socket_login_required
@@ -2455,7 +2457,20 @@ def handle_get_terminal_line(data, current_user=None):
         'line': pending['line'],
         'cursor_x': pending['cursor_x'],
         'cursor_y': pending['cursor_y'],
+        'pane_width': pending['pane_width'],
     })
+
+
+@socketio.on('get_paste_mode')
+@socket_login_required
+def handle_get_paste_mode(data, current_user=None):
+    """Ack whether the program in an owned session takes a bracketed paste."""
+    session_id = data.get('session_id') if isinstance(data, dict) else None
+    if not isinstance(session_id, str) \
+            or not verify_session_ownership(session_id, current_user.id):
+        return {'bracketed': None}
+    return {'bracketed': ssh_manager.read_tmux_bracketed_paste(session_id)}
+
 
 @socketio.on('kbdebug_log')
 @socket_login_required
