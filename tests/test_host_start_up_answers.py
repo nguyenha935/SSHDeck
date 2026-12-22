@@ -222,3 +222,29 @@ def test_a_program_left_running_by_a_start_file_does_not_hold_the_answer(host):
     result, error, seconds = build(host, use_tmux=False)
     assert error is None and result['login_shell'] == '/bin/bash'
     assert seconds < 3 + SLACK
+
+
+def test_a_tmux_that_cannot_start_leaves_a_plain_shell_and_its_reason(host):
+    """A full disk: tmux cannot make its socket directory. The user must still
+    get in to free it, and be told why the session is not kept."""
+    def full_disk(command):
+        if 'new-session' in command:
+            return b'', 1
+        if 'has-session' in command:
+            return b'', 1
+        return healthy(command)
+
+    host.script = full_disk
+    result, error, _seconds = build(host, use_tmux=True)
+    assert error is None
+    assert result['use_tmux'] is False and result['tmux_session_name'] is None
+    assert result['tmux_unavailable'] == {
+        'code': 'create_failed', 'platform': '', 'reason': 'exit status 1'}
+
+
+def test_a_create_the_host_did_not_confirm_is_not_replaced_by_a_shell(host):
+    """The session may be there: a plain shell would leave it running unseen."""
+    host.script = lambda command: ((b'', 127) if 'new-session' in command
+                                   or 'has-session' in command else healthy(command))
+    result, error, _seconds = build(host, use_tmux=True)
+    assert (result, error) == (None, 'Failed to create the tmux session')

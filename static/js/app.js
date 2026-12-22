@@ -1292,12 +1292,20 @@
                 'This host had no tmux: SSHDeck put tmux {version} in ~/.local/share/sshdeck/bin, so this session is kept when you close the page.')
                 .replace('{version}', data.tmux_provisioned), 'info');
         } else if (data.tmux_unavailable) {
-            const unsupported = data.tmux_unavailable.code === 'unsupported';
-            showNotification(text(unsupported ? 'tmux.unsupported' : 'tmux.installFailed',
-                unsupported
-                    ? 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck has none for it.'
-                    : 'This session is not kept: the host ({platform}) has no tmux, and SSHDeck could not put its own there.')
-                .replace('{platform}', data.tmux_unavailable.platform || '?'), 'warning');
+            const { code, platform, reason } = data.tmux_unavailable;
+            const [key, fallback] = {
+                unsupported: ['tmux.unsupported',
+                    'This session is not kept: the host ({platform}) has no tmux, and SSHDeck has none for it.'],
+                failed: ['tmux.installFailed',
+                    'This session is not kept: the host ({platform}) has no tmux, and SSHDeck could not put its own there.'],
+                no_answer: ['tmux.noAnswer',
+                    'This session is not kept: the host did not answer the check for tmux, so this is a plain shell.'],
+                create_failed: ['tmux.createFailed',
+                    'This session is not kept: tmux could not start on the host ({reason}), so this is a plain shell.'],
+            }[code];
+            showNotification(text(key, fallback)
+                .replace('{platform}', platform || '?')
+                .replace('{reason}', () => reason || '?'), 'warning');
         }
     }
 

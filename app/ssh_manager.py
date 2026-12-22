@@ -1640,6 +1640,29 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
             log_info(f"Using tmux persistent session", tmux_session=tmux_session_name, host=f"{host}:{port}")
 
+            if tmux_available and not reconnect_tmux_name:
+                created_ok, created_error = _exec_on_transport(
+                    transport,
+                    build_tmux_command(tmux_session_name, tmux_version,
+                                       utf8_locale=utf8_locale,
+                                       tmux_bin=tmux_bin))
+                if not created_ok:
+                    log_warning("Could not create the tmux session",
+                                tmux_session=tmux_session_name,
+                                error=created_error)
+                    # A create that ran out of time may still have made the
+                    # session, so tmux is asked. Where it is not there -- a full
+                    # disk, a /tmp tmux may not write -- the user still gets
+                    # into the host, in a plain shell.
+                    exists = tmux_session_exists(transport, tmux_session_name,
+                                                 tmux_bin=tmux_bin)
+                    if exists is None:
+                        return None, "Failed to create the tmux session"
+                    if exists is False:
+                        tmux_available = False
+                        tmux_unavailable = {'code': 'create_failed', 'platform': '',
+                                            'reason': created_error[:200]}
+
             if not tmux_available:
                 if reconnect_tmux_name:
                     # FAIL CLOSED. A retained reattach whose host has no tmux
@@ -1721,7 +1744,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
 
                 # NO session-level client is launched here.
                 #
-                # A brand-new connection CREATES the session detached; a
+                # A brand-new connection CREATED the session detached above; a
                 # reattach was just proven to exist and needs no command at
                 # all. Either way this transport ends up holding a tmux
                 # SESSION and no attached client, and every browser socket
@@ -1730,17 +1753,6 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 # An attached client launched here would be permanent and
                 # invisible: nothing resizes it, so `window-size smallest`
                 # would pin every real device to its 80x24 default forever.
-                if not reconnect_tmux_name:
-                    created_ok, created_error = _exec_on_transport(
-                        transport,
-                        build_tmux_command(tmux_session_name, tmux_version,
-                                           utf8_locale=utf8_locale,
-                                           tmux_bin=tmux_bin))
-                    if not created_ok:
-                        log_warning("Could not create the tmux session",
-                                    tmux_session=tmux_session_name,
-                                    error=created_error)
-                        return None, "Failed to create the tmux session"
                 channel = None
 
                 # A FRESH session is MEASURED too, not assumed good.

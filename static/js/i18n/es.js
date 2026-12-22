@@ -120,6 +120,8 @@ window.__i18n.es = {
         'tmux.provisioned': 'Este host no tenía tmux: SSHDeck colocó tmux {version} en ~/.local/share/sshdeck/bin, así que esta sesión se conserva al cerrar la página.',
         'tmux.unsupported': 'Esta sesión no se conserva: el host ({platform}) no tiene tmux y SSHDeck no tiene uno para él.',
         'tmux.installFailed': 'Esta sesión no se conserva: el host ({platform}) no tiene tmux y SSHDeck no pudo colocar el suyo.',
+        'tmux.noAnswer': 'Esta sesión no se conserva: el host no respondió a la comprobación de tmux, así que es un shell normal.',
+        'tmux.createFailed': 'Esta sesión no se conserva: tmux no pudo iniciarse en el host ({reason}), así que es un shell normal.',
         'tmux.installed': 'Este host no tenía tmux: SSHDeck instaló tmux {version} con {manager}, así que esta sesión se conserva al cerrar la página.',
         'connect.installingTmux': 'Instalando tmux...',
 

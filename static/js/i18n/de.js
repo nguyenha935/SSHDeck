@@ -108,6 +108,8 @@ window.__i18n.de = {
         'tmux.provisioned': 'Auf diesem Host fehlte tmux: SSHDeck hat tmux {version} in ~/.local/share/sshdeck/bin abgelegt, damit diese Sitzung beim Schließen der Seite erhalten bleibt.',
         'tmux.unsupported': 'Diese Sitzung bleibt nicht erhalten: Der Host ({platform}) hat kein tmux, und SSHDeck hat keines dafür.',
         'tmux.installFailed': 'Diese Sitzung bleibt nicht erhalten: Der Host ({platform}) hat kein tmux, und SSHDeck konnte sein eigenes dort nicht ablegen.',
+        'tmux.noAnswer': 'Diese Sitzung bleibt nicht erhalten: Der Host hat die Prüfung auf tmux nicht beantwortet, daher ist dies eine einfache Shell.',
+        'tmux.createFailed': 'Diese Sitzung bleibt nicht erhalten: tmux konnte auf dem Host nicht starten ({reason}), daher ist dies eine einfache Shell.',
         'tmux.installed': 'Auf diesem Host fehlte tmux: SSHDeck hat tmux {version} mit {manager} installiert, damit diese Sitzung beim Schließen der Seite erhalten bleibt.',
         'connect.installingTmux': 'tmux wird installiert...',
 
