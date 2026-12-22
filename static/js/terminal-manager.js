@@ -903,6 +903,11 @@ const TerminalManager = {
             }
         });
         this.detachViews(drop);
+        // null: created or dropped off screen, or the context was taken away.
+        Object.keys(this.terminals)
+            .filter(key => this.terminals[key]?.__sshdeckWebgl === null
+                && !this.isTerminalParked(key))
+            .forEach(key => this.useWebglRenderer(key, this.sessionIdForTerminalKey(key)));
     },
 
     // The sessions this page displays right now; none while the document is hidden.
@@ -1542,8 +1547,18 @@ const TerminalManager = {
      * to every open terminal, and the addon is only fetched for it. If WebGL
      * cannot start, or the GPU drops the context later, the terminal goes back
      * to the DOM renderer where it stands.
+     *
+     * Chromium keeps 16 contexts per page and takes the oldest away for the
+     * 17th, whichever terminal it draws. So a terminal gets one when a pane
+     * shows it, and those no pane shows keep theirs only while there is room
+     * (at most 6 panes are on screen).
      */
     _webglLoad: null,
+    WEBGL_PARKED_MAX: 8,
+
+    isTerminalParked(terminalKey) {
+        return !!this.terminals[terminalKey]?.element?.closest('.terminal-wrapper.unassigned');
+    },
 
     // Settings changed the renderer: every open terminal follows, in place.
     applyRendererSetting() {
@@ -1603,10 +1618,19 @@ const TerminalManager = {
                     || window.DeviceSettings?.renderer() !== 'webgl') {
                 return;
             }
+            if (this.isTerminalParked(terminalKey)) {
+                terminal.__sshdeckWebgl = null; // starts when shown (syncViews)
+                return;
+            }
+            Object.keys(this.terminals)
+                .filter(key => this.terminals[key]?.__sshdeckWebgl && this.isTerminalParked(key))
+                .slice(0, -this.WEBGL_PARKED_MAX)
+                .forEach(key => this.dropWebglRenderer(key, 'parked'));
             const addon = new lib.WebglAddon();
             try {
                 terminal.loadAddon(addon);
             } catch (e) {
+                delete terminal.__sshdeckWebgl;
                 this.noteTimeline(sessionId, 'renderer', { to: 'dom', why: 'no-webgl' });
                 return;
             }
@@ -1628,11 +1652,15 @@ const TerminalManager = {
             return;
         }
         terminal.__sshdeckWebgl = null;
+        const canvases = [...terminal.element.querySelectorAll('.xterm-screen canvas')];
         try {
             addon.dispose();
         } catch (e) {
             // The context is already gone; there is nothing left to release.
         }
+        // Disposing alone leaves the context counted until garbage collection.
+        canvases.forEach(canvas => canvas.getContext('webgl2')
+            ?.getExtension('WEBGL_lose_context')?.loseContext());
         const sessionId = this.sessionIdForTerminalKey(terminalKey);
         this.noteTimeline(sessionId, 'renderer', { to: 'dom', why });
         if (sessionId) {
