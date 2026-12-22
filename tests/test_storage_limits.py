@@ -157,7 +157,7 @@ def test_notes_are_bounded(app, user_id, monkeypatch):
     assert 'error' in save(text='x' * 100001)
     assert user_settings.get_notepad(user_id)[0] == 'kept'
 
-    assert 'error' in per_server('h' * 256)
+    assert 'error' in per_server('h' * 301)
     assert 'error' in per_server(['h'])
     assert per_server('one')['applied'] is True
     assert per_server('two') == {'error': 'At most 1 per-server notes can be saved'}
