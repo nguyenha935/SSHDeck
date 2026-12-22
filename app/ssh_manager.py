@@ -3572,6 +3572,16 @@ def end_input_turn(socket_sid, ticket):
         state['cond'].notify_all()
 
 
+def note_input_device(session_id, socket_sid):
+    """Record the socket this session was last used from; True if it changed."""
+    with sessions_lock:
+        session = sessions.get(session_id)
+        if session is None or session.get('input_sid') == socket_sid:
+            return False
+        session['input_sid'] = socket_sid
+        return True
+
+
 def forget_input_turns(socket_sid):
     """The socket is gone; drop its counters."""
     with _input_turns_lock:

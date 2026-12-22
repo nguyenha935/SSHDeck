@@ -1427,6 +1427,13 @@ def _handle_ssh_input_in_turn(data, current_user=None):
                 log_warning("leave_scroll exit copy-mode failed",
                             session_id=session_id, error=str(exit_err))
 
+        # Told before the write: the program's answer can be an OSC 52, which
+        # reaches every page showing the session, and only the page in use may
+        # put it on its clipboard.
+        if ssh_manager.note_input_device(session_id, request.sid):
+            emit('session_used_elsewhere', {'session_id': session_id},
+                 room=f'user_{current_user.id}', include_self=False)
+
         # The bytes go to THIS socket's own tmux client when it has one, so a
         # keystroke reaches the pane as a keystroke from that device's terminal.
         # That is what makes IME and multi-byte input behave like a real
@@ -1612,6 +1619,9 @@ def handle_view_attach(data, current_user=None):
             emit('view_error', {'session_id': session_id,
                                 'error': 'Session is not connected'})
             return
+        # This page has not been told which device is in use: the next input
+        # from any of them is announced again.
+        ssh_manager.note_input_device(session_id, None)
         use_tmux = bool(session.get('use_tmux'))
         if not use_tmux:
             # A plain shell has one PTY that every tab already receives through

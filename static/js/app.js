@@ -1708,6 +1708,7 @@
      */
     window.emitTerminalInput = (sessionId, data) => {
         if (!window.socket || !sessionId) return false;
+        TerminalManager.usedElsewhere.delete(sessionId);
         const payload = { session_id: sessionId, data };
         /*
          * A mouse tracking report is NOT a deliberate write, so it never
@@ -1735,6 +1736,10 @@
         }
         return true;
     };
+
+    socket.on('session_used_elsewhere', (data) => {
+        TerminalManager.usedElsewhere.add(data.session_id);
+    });
 
     socket.on('ssh_disconnected', (data) => {
         showNotification(`Session disconnected: ${data.reason}`, 'warning');
