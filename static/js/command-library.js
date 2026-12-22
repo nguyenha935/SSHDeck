@@ -18,15 +18,15 @@ const CommandLibrary = {
             });
 
             window.socket.on('command_added', (data) => {
-                window.showNotification('Command added successfully', 'success');
+                window.showNotification(i18n.t('commands.added'), 'success');
             });
 
             window.socket.on('command_updated', (data) => {
-                window.showNotification('Command updated successfully', 'success');
+                window.showNotification(i18n.t('commands.updated'), 'success');
             });
 
             window.socket.on('command_deleted', (data) => {
-                window.showNotification('Command deleted successfully', 'success');
+                window.showNotification(i18n.t('commands.deleted'), 'success');
             });
 
             window.socket.on('os_detection_started', (data) => {
@@ -467,7 +467,7 @@ const CommandLibrary = {
 
         const activeSessionId = SessionManager.getActiveSession();
         if (!activeSessionId) {
-            window.showNotification('No active session', 'warning');
+            window.showNotification(i18n.t('session.noActive'), 'warning');
             return;
         }
 
@@ -505,7 +505,8 @@ const CommandLibrary = {
                 window.socket.emit('ssh_input',
                                    { session_id: activeSessionId, data: text });
             }
-            window.showNotification(`Inserted at prompt, not sent: ${cmd.name}`, 'success');
+            window.showNotification(
+                i18n.t('commands.insertedPrompt').replace('{name}', cmd.name), 'success');
             return;
         }
 
@@ -528,13 +529,14 @@ const CommandLibrary = {
         composer.dispatchEvent(new Event('input', { bubbles: true }));
         // Selection must not summon the soft keyboard, so focus is NOT taken here.
 
-        window.showNotification(`Inserted, not sent: ${cmd.name}`, 'success');
+        window.showNotification(
+            i18n.t('commands.inserted').replace('{name}', cmd.name), 'success');
     },
 
     showAddCommandForm(options = {}) {
         this.editingCommandId = null;
         this.pendingSaveCallback = typeof options.onSaved === 'function' ? options.onSaved : null;
-        document.getElementById('commandFormTitle').textContent = 'Add New Command';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.addCommand');
         document.getElementById('commandFormName').value = options.name || '';
         document.getElementById('commandFormCommand').value = options.command || '';
         document.getElementById('commandFormParams').value = '';
@@ -556,7 +558,7 @@ const CommandLibrary = {
         if (!cmd) return;
 
         this.editingCommandId = null;
-        document.getElementById('commandFormTitle').textContent = 'Copy Command to My Library';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.copyCommand');
         document.getElementById('commandFormName').value = cmd.name;
         document.getElementById('commandFormCommand').value = cmd.command;
         document.getElementById('commandFormParams').value = cmd.parameters;
@@ -579,7 +581,7 @@ const CommandLibrary = {
         if (!cmd || cmd.isSystem) return;
 
         this.editingCommandId = commandId;
-        document.getElementById('commandFormTitle').textContent = 'Edit Command';
+        document.getElementById('commandFormTitle').textContent = i18n.t('commands.editCommand');
         document.getElementById('commandFormName').value = cmd.name;
         document.getElementById('commandFormCommand').value = cmd.command;
         document.getElementById('commandFormParams').value = cmd.parameters;
@@ -610,12 +612,12 @@ const CommandLibrary = {
         });
 
         if (!name || !command || !description) {
-            window.showNotification('Name, command, and description are required', 'error');
+            window.showNotification(i18n.t('commands.needFields'), 'error');
             return;
         }
 
         if (osList.length === 0) {
-            window.showNotification('Select at least one OS', 'error');
+            window.showNotification(i18n.t('commands.needOs'), 'error');
             return;
         }
 

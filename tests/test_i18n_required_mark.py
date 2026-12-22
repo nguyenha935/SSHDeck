@@ -43,9 +43,9 @@ VALUE = re.compile(
 MARKED = {
     ('index.html', 'connectionForm'): {
         'hostInput', 'portInput', 'usernameInput',
-        'passwordInput',            # app.js "Password is required" (password auth)
-        'keySelect',                # app.js "SSH key is required" (key auth)
-        'jumpHostPasswordInput',    # app.js "Jump host password is required"
+        'passwordInput',            # app.js connect.needPassword (password auth)
+        'keySelect',                # app.js connect.needKey (key auth)
+        'jumpHostPasswordInput',    # app.js connect.needJumpPassword
         'commandSetSelect',         # server "Command set not found"
         'connectionCommandSelect',  # server "Command not found"
     },

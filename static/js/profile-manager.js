@@ -861,7 +861,7 @@ const ProfileManager = {
     },
 
     deleteKey(keyId) {
-        if (confirm('Are you sure you want to delete this SSH key?')) {
+        if (confirm(i18n.t('keys.confirmDelete'))) {
             if (window.socket) {
                 window.socket.emit('delete_key', { key_id: keyId });
             }

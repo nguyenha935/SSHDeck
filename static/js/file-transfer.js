@@ -68,19 +68,19 @@ const FileTransferManager = {
                 data = null;
             }
             if (!response.ok || !data || !data.success) {
-                const msg = (data && data.error) || `Upload failed (${response.status})`;
+                const msg = (data && data.error) || `${i18n.t('files.uploadFailed')} (${response.status})`;
                 throw new Error(msg);
             }
             this.hideUploadProgress();
             if (!this._completedBySocket.has(key) && !window._currentUploadBatchId) {
-                window.showNotification(`Uploaded: ${file.name}`, 'success');
+                window.showNotification(i18n.t('files.uploadedName').replace('{name}', file.name), 'success');
             }
             document.getElementById('uploadForm')?.reset();
             return data;
         })
         .catch((err) => {
             this.hideUploadProgress();
-            window.showNotification(err?.message || 'Upload failed', 'error');
+            window.showNotification(err?.message || i18n.t('files.uploadFailed'), 'error');
             return null;
         })
         .finally(() => {
@@ -119,7 +119,7 @@ const FileTransferManager = {
         URL.revokeObjectURL(url);
 
         this.hideDownloadProgress();
-        window.showNotification(`Downloaded: ${data.filename}`, 'success');
+        window.showNotification(i18n.t('files.downloadedName').replace('{name}', data.filename), 'success');
     },
 
     showUploadProgress(percent) {
@@ -174,7 +174,7 @@ const FileTransferManager = {
             }
 
             if (!window._currentUploadBatchId) {
-                window.showNotification(`Uploaded: ${data.filename}`, 'success');
+                window.showNotification(i18n.t('files.uploadedName').replace('{name}', data.filename), 'success');
             }
 
             document.getElementById('uploadForm')?.reset();

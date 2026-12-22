@@ -184,3 +184,34 @@ def test_every_page_loads_english_plus_the_readers_language():
     app_source = Path('app/__init__.py').read_text(encoding='utf-8')
     assert "request.cookies.get('lang')" in app_source
     assert app_source.count('lang=reader_language()') >= 5
+
+
+def _page_scripts():
+    return sorted(Path('static/js').glob('*.js'))
+
+
+def test_every_key_a_page_asks_for_exists():
+    """A key no language has is painted as itself: the recent list read
+    "root@host:22 time.justNow"."""
+    english = locale_keys()['en']
+    asked = {}
+    for path in [*_page_scripts(), *sorted(Path('templates').glob('*.html'))]:
+        source = path.read_text(encoding='utf-8')
+        for pattern in (r"\b(?:t|tt|st|T|text)\(\s*'([a-zA-Z]+\.[\w.]+)'",
+                        r'data-i18n(?:-(?:title|aria-label|placeholder|label))?="([\w.]+)"',
+                        r"(?:labelKey|headingKey): '([\w.]+)'"):
+            for key in re.findall(pattern, source):
+                asked.setdefault(key, path.name)
+    assert len(asked) > 300, 'the search itself found nothing'
+    assert {k: v for k, v in asked.items() if k not in english} == {}
+
+
+def test_no_message_is_written_in_one_language_only():
+    """A toast or a question given as a literal stays English in every language."""
+    call = re.compile(
+        r"(?:showNotification|\bconfirm)\(\s*('[^']*'|\"[^\"]*\"|`[^`]*`)")
+    found = [f'{path.name}: {match.group(1)}'
+             for path in _page_scripts()
+             for match in call.finditer(path.read_text(encoding='utf-8'))
+             if re.search('[A-Za-z]{3}', re.sub(r'\$\{[^}]*\}', '', match.group(1)))]
+    assert found == []
