@@ -362,3 +362,111 @@ def test_a_quick_connect_whose_user_left_is_not_kept(remote, pool):
             None, 'Connection has been closed')
     assert pool.connections == {}
     assert _until(lambda: not remote.sides[-1].is_active())
+
+
+# ---- no handler keeps a database connection while it waits for a host -------
+
+SESSION = 'waiting'
+WAITS = [
+    ('handle_ssh_connect', 'app.ssh_manager.create_ssh_connection',
+     {'host': 'h', 'port': 22, 'username': 'u', 'password': 'pw'}),
+    ('handle_quick_connect',
+     'app.connection_pool.temp_connection_pool.create_connection',
+     {'host': 'h', 'port': 22, 'username': 'u', 'password': 'pw'}),
+    ('handle_ssh_input', 'app.ssh_manager.send_ssh_input',
+     {'session_id': SESSION, 'data': 'x'}),
+    ('handle_ssh_input', 'app.ssh_manager.exit_tmux_copy_mode',
+     {'session_id': SESSION, 'data': 'x', 'leave_scroll': True}),
+    ('handle_ssh_resize', 'app.ssh_manager.resize_session_view',
+     {'session_id': SESSION, 'rows': 24, 'cols': 80}),
+    ('handle_view_attach', 'app.socket_events.prepare_attach_replay',
+     {'session_id': SESSION, 'rows': 24, 'cols': 80, 'history': True}),
+    ('handle_view_attach', 'app.ssh_manager.open_session_view',
+     {'session_id': SESSION, 'rows': 24, 'cols': 80}),
+    ('handle_view_detach', 'app.ssh_manager.close_session_view',
+     {'session_ids': [SESSION]}),
+    ('handle_ssh_disconnect', 'app.ssh_manager.kill_tmux_session',
+     {'session_id': SESSION}),
+    ('handle_ssh_disconnect', 'app.ssh_manager.close_session',
+     {'session_id': SESSION}),
+    ('handle_tmux_orphans_list', 'app.ssh_manager.list_tmux_sessions',
+     {'session_id': SESSION}),
+    ('handle_tmux_orphan_kill', 'app.ssh_manager.kill_tmux_session',
+     {'session_id': SESSION, 'name': 'sshdeck_orphan'}),
+    ('handle_get_terminal_line', 'app.ssh_manager.read_tmux_pending_line',
+     {'session_id': SESSION}),
+    ('handle_screen_diagnostic', 'app.ssh_manager.capture_screen_for_diagnostic',
+     {'session_id': SESSION}),
+    ('handle_session_latency', 'app.ssh_manager.measure_session_latency',
+     {'session_id': SESSION}),
+    ('handle_list_directory', 'app.exec_fs.list_directory',
+     {'session_id': SESSION, 'remote_path': '/', 'transport': 'exec'}),
+    ('handle_get_home_directory', 'app.exec_fs.get_home_directory',
+     {'session_id': SESSION, 'transport': 'exec'}),
+    ('handle_list_directory', 'app.sftp_handler.get_any_sftp_client',
+     {'session_id': SESSION, 'remote_path': '/'}),
+    ('handle_download_folder_binary', 'app.sftp_handler.get_any_sftp_client',
+     {'session_id': SESSION, 'remote_path': '/'}),
+]
+
+
+@pytest.mark.parametrize(
+    'handler, wait, payload', WAITS,
+    ids=[f'{handler}-{wait.rsplit(".", 1)[1]}' for handler, wait, _p in WAITS])
+def test_a_handler_waiting_for_a_host_holds_no_database_connection(
+        app, monkeypatch, handler, wait, payload):
+    """The outage of 2026-10-08: about fifteen of these at once empty the pool
+    (5 + 10), and every page of every account then answers 500. The real login
+    check and the real release run; only the remote wait itself is replaced."""
+    import app.socket_events as socket_events
+    from app.auth import register_socket_session, register_user
+    from app.models import SSHSession, db
+
+    user, error = register_user('waiter', 'waiter-password-1')
+    assert error is None
+    register_socket_session(user.id, 'waiting-sock')
+    db.session.add(SSHSession(
+        session_id=SESSION, user_id=user.id, host='h', port=22, username='u',
+        connected=True, is_persistent=True, tmux_session_name='sshdeck_u_h_22_a'))
+    db.session.commit()
+    user_id = str(user.id)
+    db.session.commit()
+    with ssh_manager.sessions_lock:
+        ssh_manager.sessions[SESSION] = {
+            'connected': True, 'user_id': user_id, 'use_tmux': True, 'views': {},
+            'tmux_session_name': 'sshdeck_u_h_22_a', 'client': None,
+            'channel': None, 'host': 'h', 'port': 22, 'username': 'u'}
+
+    waiting, answer = threading.Event(), threading.Event()
+
+    def host_that_does_not_answer(*args, **kwargs):
+        waiting.set()
+        answer.wait(10)
+        raise OSError('gone')
+
+    monkeypatch.setattr(wait, host_that_does_not_answer)
+    monkeypatch.setattr(socket_events, 'emit', lambda *a, **k: None)
+    monkeypatch.setattr(socket_events.socketio, 'emit', lambda *a, **k: None)
+
+    def one_event():
+        with app.test_request_context('/socket.io',
+                                      environ_base={'REMOTE_ADDR': '127.0.0.1'}):
+            request.sid = 'waiting-sock'
+            try:
+                getattr(socket_events, handler)(payload)
+            except OSError:
+                pass
+
+    if wait.endswith('close_session'):
+        monkeypatch.setattr(ssh_manager, 'kill_tmux_session', lambda *a: (True, None))
+    db_pool = db.engine.pool
+    before = db_pool.checkedout()
+    event = _start(one_event)
+    try:
+        assert waiting.wait(SLACK), 'the handler never reached its remote wait'
+        assert db_pool.checkedout() == before
+    finally:
+        answer.set()
+        _finish(event, 'the handler')
+        with ssh_manager.sessions_lock:
+            ssh_manager.sessions.pop(SESSION, None)

@@ -19,10 +19,12 @@ def release_db_connection():
     came back took the whole pool (5 + 10 overflow): every page, which loads
     its user from the same pool, then failed with 500.
 
-    Ending the transaction returns the connection; an attribute read afterwards
-    checks one out again for as long as that read takes. Nothing is committed on
-    a caller's behalf: with changes pending the session is left alone, and the
-    wait keeps its connection as before.
+    Ending the transaction returns the connection, and expires every object
+    loaded in it: reading so much as current_user.id afterwards checks one out
+    again and KEEPS it until the next release or the handler's end. So call this
+    directly before the wait, with what the wait needs already read. Nothing is
+    committed on a caller's behalf: with changes pending the session is left
+    alone, and the wait keeps its connection as before.
     """
     if not has_app_context():
         return

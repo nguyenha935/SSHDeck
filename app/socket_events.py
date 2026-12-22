@@ -913,7 +913,9 @@ def handle_ssh_connect(data, current_user=None):
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
-        # check took goes back first (models.release_db_connection).
+        # check took goes back first. The id is read before that: a read after
+        # it takes a connection again (models.release_db_connection).
+        user_id = current_user.id
         release_db_connection()
         session_id, error = ssh_manager.create_ssh_connection(
             host=host,
@@ -923,7 +925,7 @@ def handle_ssh_connect(data, current_user=None):
             key_content=key_content,
             socketio_instance=socketio,
             app=current_app._get_current_object(),
-            user_id=current_user.id,
+            user_id=user_id,
             proxy_jump_host=bastion_host,
             proxy_jump_port=bastion_port,
             proxy_jump_username=bastion_username,
@@ -1419,6 +1421,7 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         if not isinstance(input_data, str):
             return
 
+        release_db_connection()
         if data.get('leave_scroll') is True:
             try:
                 ssh_manager.exit_tmux_copy_mode(session_id)
@@ -1558,6 +1561,7 @@ def handle_ssh_resize(data, current_user=None):
         if not verify_session_ownership(session_id, current_user.id):
             return
 
+        release_db_connection()
         ok, error = ssh_manager.resize_session_view(
             session_id, request.sid, cols, rows, socketio_instance=socketio)
         if not ok:
@@ -1616,6 +1620,7 @@ def handle_view_attach(data, current_user=None):
                                    'shared': True})
             return
 
+        release_db_connection()
         if data.get('history'):
             chunks, meta = prepare_attach_replay(session_id, True)
             if chunks:
@@ -1666,6 +1671,7 @@ def handle_view_detach(data, current_user=None):
                 continue
             if not verify_session_ownership(session_id, current_user.id):
                 continue
+            release_db_connection()
             ssh_manager.close_session_view(session_id, request.sid,
                                            reason='client detached',
                                            socketio_instance=socketio)
@@ -1709,6 +1715,7 @@ def handle_ssh_disconnect(data, current_user=None):
         live = ssh_manager.get_session(session_id) is not None
         killed, kill_error = False, None
         if persistent and live:
+            release_db_connection()
             killed, kill_error = ssh_manager.kill_tmux_session(session_id)
         keep_row = persistent and live and not killed
         if ssh_session:
@@ -1842,6 +1849,7 @@ def handle_tmux_orphans_list(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id,
                                     'error': 'Session is not a live tmux session'})
         return
+    release_db_connection()
     ok, error, rows = ssh_manager.list_tmux_sessions(session_id)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'error': error})
@@ -1881,6 +1889,7 @@ def handle_tmux_orphan_kill(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
                                     'error': 'That tmux session belongs to a saved session'})
         return
+    release_db_connection()
     ok, error = ssh_manager.kill_tmux_session(session_id, name)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
@@ -2284,6 +2293,7 @@ def handle_list_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             files, error = sftp_handler.list_directory_exec(
                 session_id, remote_path)
         else:
@@ -2475,6 +2485,7 @@ def handle_get_terminal_line(data, current_user=None):
         emit('error', {'error': 'Unauthorized access to session'})
         return
 
+    release_db_connection()
     ok, reason, pending = ssh_manager.read_tmux_pending_line(session_id)
     if not ok:
         emit('terminal_line_unavailable',
@@ -2664,6 +2675,7 @@ def handle_screen_diagnostic(data, current_user=None):
     tail = tail[-SCREEN_DIAGNOSTIC_TAIL_MAX:] if isinstance(tail, str) else ''
     engine = data.get('engine')
     engine = _bounded_engine_report(engine if isinstance(engine, dict) else {})
+    release_db_connection()
     host = ssh_manager.capture_screen_for_diagnostic(session_id)
     record = {
         'version': 1,
@@ -3370,13 +3382,15 @@ def handle_quick_connect(data, current_user=None):
                 emit('quick_connect_error', {'error': f'SSH key error: {key_error}'})
                 return
 
+        user_id = str(current_user.id)
+        release_db_connection()
         connection_id, error = connection_pool.temp_connection_pool.create_connection(
             host=host,
             port=port,
             username=username,
             password=password,
             key_content=key_content,
-            user_id=str(current_user.id)
+            user_id=user_id
         )
 
         if password:
@@ -3650,6 +3664,7 @@ def handle_get_home_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             home_path, error = sftp_handler.get_home_directory_exec(session_id)
         else:
             home_path, error = sftp_handler.get_home_directory(session_id)
