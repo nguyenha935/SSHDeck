@@ -349,6 +349,7 @@
             too_long: ['settings.pwTooLong', 'At most {n} bytes'],
             unchanged: ['settings.pwUnchanged', 'Choose a password you are not using now'],
             rate_limited: ['settings.pwRateLimited', 'Too many attempts. Wait a minute and try again.'],
+            signed_out: ['session.signInAgain', 'Session expired. Sign in again.'],
             failed: ['settings.pwFailed', 'The password was not changed. Try again.'],
         },
 
@@ -391,13 +392,9 @@
             let status = 0;
             try {
                 const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
-                const response = await fetch(`${root}/api/account/password`, {
+                const response = await csrfFetch(`${root}/api/account/password`, {
                     method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Accept: 'application/json',
-                        'X-CSRFToken': document.querySelector('meta[name="csrf-token"]')?.content || '',
-                    },
+                    headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
                     body: JSON.stringify({
                         current_password: current.value,
                         new_password: next.value,
@@ -406,8 +403,8 @@
                 });
                 status = response.status;
                 reply = await response.json().catch(() => null);
-            } catch {
-                reply = null;
+            } catch (error) {
+                reply = error.loginUrl ? { error: 'signed_out' } : null;
             } finally {
                 button.disabled = false;
             }

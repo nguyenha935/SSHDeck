@@ -4499,8 +4499,9 @@
         const form = document.getElementById('dropUploadForm');
         const fileNameInput = document.getElementById('dropUploadFileName');
         const pathInput = document.getElementById('dropUploadPath');
+        const pathLabel = document.querySelector('label[for="dropUploadPath"]');
         const modal = document.getElementById('dropUploadModal');
-        let pendingFile = null;
+        let pending = null;     // { sessionId, items, file }: file for a single one
 
         if (!overlay || !form || !modal) {
             return;
@@ -4583,13 +4584,22 @@
                 return;
             }
 
-            const file = e.dataTransfer.files && e.dataTransfer.files[0];
-            if (!file) {
+            const files = ensureFileManager();
+            const items = files.droppedItems(e.dataTransfer);
+            if (!items.length) {
                 return;
             }
-            pendingFile = file;
-            fileNameInput.value = file.name;
-            pathInput.value = `./${file.name}`;
+            // Into the folder on screen; without one, the home directory.
+            const shown = files.isInlineOpen() && files.panes.inline.sessionId === active
+                ? files.panes.inline.path : '.';
+            const single = items.length === 1 && !items[0].isDirectory;
+            pending = { sessionId: active, items, file: single ? e.dataTransfer.files[0] : null };
+            const names = items.map(item => item.name).join(', ');
+            fileNameInput.value = items.length > 1 ? `${items.length}: ${names}` : names;
+            pathInput.value = single ? files.joinPath(shown, items[0].name) : files.joinPath(shown, '');
+            pathLabel.dataset.i18n = single ? 'files.remotePath' : 'files.remoteFolder';
+            pathLabel.textContent = window.i18n ? i18n.t(pathLabel.dataset.i18n)
+                : (single ? 'Remote Path' : 'Remote Folder');
 
             if (window.ModalManager) {
                 window.ModalManager.open(modal);
@@ -4600,8 +4610,7 @@
 
         form.addEventListener('submit', (e) => {
             e.preventDefault();
-            const active = SessionManager.getActiveSession();
-            if (!active || !pendingFile) {
+            if (!pending) {
                 showNotification('No active session for upload', 'warning');
                 return;
             }
@@ -4610,8 +4619,13 @@
                 showNotification('Remote path required', 'error');
                 return;
             }
-            FileTransferManager.uploadFile(active, pendingFile, remotePath);
-            pendingFile = null;
+            const { sessionId, items, file } = pending;
+            if (file) {
+                FileTransferManager.uploadFile(sessionId, file, remotePath);
+            } else {
+                ensureFileManager().uploadDesktopItemsToSSH(items, { sessionId, path: remotePath });
+            }
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4620,7 +4634,7 @@
         });
 
         document.getElementById('cancelDropUploadBtn').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4629,7 +4643,7 @@
         });
 
         document.getElementById('closeDropUploadModal').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -5369,28 +5383,12 @@
         async function submitLogout() {
             if (logoutSubmitting) return;
             logoutSubmitting = true;
-            let csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            let csrfToken;
             try {
-                const resp = await fetch(APP_ROOT + '/api/auth/csrf', {
-                    method: 'GET',
-                    credentials: 'same-origin',
-                    cache: 'no-store',
-                    headers: { 'Accept': 'application/json' },
-                });
-                if (resp.redirected && /\/login(\b|\?|#|$)/.test(resp.url)) {
-                    window.location.assign(resp.url);
-                    return;
-                }
-                if (resp.ok) {
-                    const data = await resp.json().catch(() => null);
-                    if (data && typeof data.csrf_token === 'string' && data.csrf_token) {
-                        csrfToken = data.csrf_token;
-                        const meta = document.querySelector('meta[name="csrf-token"]');
-                        if (meta) meta.setAttribute('content', csrfToken);
-                    }
-                }
-            } catch (_e) {
-                // Offline or static fixture: fall back to the meta CSRF token.
+                csrfToken = await freshCsrfToken();
+            } catch (error) {
+                window.location.assign(error.loginUrl);
+                return;
             }
             const form = document.createElement('form');
             form.method = 'POST';

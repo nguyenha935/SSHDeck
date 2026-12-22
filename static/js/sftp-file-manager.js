@@ -107,9 +107,6 @@ class SFTPFileManager {
         this.batchEpoch = 0;
         this.activeBatch = null;
 
-        this.conflictAction = null;
-        this.applyToAll = false;
-
         this.contextMenu = null;
 
         this.draggedItems = [];
@@ -641,7 +638,7 @@ class SFTPFileManager {
         document.getElementById('fmLeftHome').addEventListener('click', () => this.navigatePaneHome('left'));
         document.getElementById('fmLeftRefresh').addEventListener('click', () => this.refreshPane('left'));
         document.getElementById('fmLeftPath').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') this.navigatePaneTo('left', e.target.value);
+            if (e.key === 'Enter') this.navigateTyped('left', e.target);
         });
         document.getElementById('fmLeftPane').addEventListener('click', (e) => {
             if (!e.target.closest('.fm-file-item') && !e.target.closest('.fm-pane-header') && !e.target.closest('.fm-pane-nav')) {
@@ -654,7 +651,7 @@ class SFTPFileManager {
         document.getElementById('fmRightHome').addEventListener('click', () => this.navigatePaneHome('right'));
         document.getElementById('fmRightRefresh').addEventListener('click', () => this.refreshPane('right'));
         document.getElementById('fmRightPath').addEventListener('keypress', (e) => {
-            if (e.key === 'Enter') this.navigatePaneTo('right', e.target.value);
+            if (e.key === 'Enter') this.navigateTyped('right', e.target);
         });
         document.getElementById('fmRightPane').addEventListener('click', (e) => {
             if (!e.target.closest('.fm-file-item') && !e.target.closest('.fm-pane-header') && !e.target.closest('.fm-pane-nav')) {
@@ -945,23 +942,24 @@ class SFTPFileManager {
             this.updateTransferProgress(data);
         });
 
-        this.socket.on('file_complete', (data) => {
-            this.completeTransfer(data, 'upload');
-
-            if (this.currentUploadBatch && data.type === 'upload') {
-                this.currentUploadBatch.completed++;
-                this.showUploadProgress();
-
-                if (this.currentUploadBatch.completed >= this.currentUploadBatch.total) {
-                    this.showUploadComplete();
-                    window._currentUploadBatchId = null;
-                    this.currentUploadBatch = null;
-                }
-            }
-        });
-
         this.socket.on('file_download_ready_binary', (data) => {
             this.handleDownloadReady(data);
+        });
+
+        /*
+         * The server stops every transfer of a socket that goes away, and the
+         * socket that comes back is a new one it cannot tell. So the page ends
+         * them itself, or the rows would stay at their last percentage and the
+         * batch would wait on them for ever.
+         */
+        this.socket.on('disconnect', () => {
+            const cut = this.transferQueue.filter(t => t.type === 's2s'
+                && !this.isTerminalStatus(t.status));
+            if (!cut.length && this.activeBatch?.transferType !== 'ssh-to-ssh') return;
+            this.batchEpoch += 1;
+            const error = this.t('fm.transferCut', 'The connection was lost, so the copy was stopped');
+            cut.forEach(t => this.failS2STransfer({ transfer_id: t.id, error }));
+            this.showNotification(error, 'error');
         });
 
         this.socket.on('s2s_transfer_started', (data) => {
@@ -1139,8 +1137,6 @@ class SFTPFileManager {
 
         this.draggedItems = [];
         this.dragSource = null;
-        this.conflictAction = null;
-        this.applyToAll = false;
 
         /*
          * IN-FLIGHT ROWS SURVIVE; terminal rows do not.
@@ -1498,7 +1494,7 @@ class SFTPFileManager {
                 ?.addEventListener('keydown', (e) => {
                     if (e.key === 'Enter') {
                         e.preventDefault();
-                        this.navigatePaneTo('inline', e.target.value);
+                        this.navigateTyped('inline', e.target);
                         e.target.blur();
                     }
                 });
@@ -1517,7 +1513,7 @@ class SFTPFileManager {
             });
 
             // Upload button: make the inline pane active then trigger the file
-            // picker.  The existing uploadFileToBrowser path handles the rest.
+            // picker; uploadFilesTo handles the rest.
             document.getElementById('fmInlineUpload')
                 ?.addEventListener('click', () => {
                     this.activePane = 'inline';
@@ -1530,9 +1526,7 @@ class SFTPFileManager {
                     const state = this.panes['inline'];
                     const sessionId = state.sessionId || state.connectionId;
                     if (!sessionId) return;
-                    [...e.target.files].forEach(file => {
-                        this.uploadFileToBrowser(file, state.path || '/', sessionId, 'inline');
-                    });
+                    this.uploadFilesTo(e.target.files, state.path, sessionId, 'inline');
                     e.target.value = '';
                 });
 
@@ -1702,6 +1696,9 @@ class SFTPFileManager {
                 option.textContent = `${qc.username}@${qc.host} (quick)`;
                 group.appendChild(option);
             });
+            // Rebuilding the options drops the choice.
+            document.getElementById(`fm${side}Source`).value =
+                this.sourceValue(this.panes[side.toLowerCase()]);
         });
     }
 
@@ -1721,29 +1718,27 @@ class SFTPFileManager {
     async onSourceChange(pane, value) {
         const state = this.panes[pane];
 
-        if (state.loadingTimeout) {
-            clearTimeout(state.loadingTimeout);
-            state.loadingTimeout = null;
+        if (value === 'quick-connect') {
+            // The pane keeps its source until the new connection is up.
+            this.pendingQuickConnectPane = pane;
+            this.openQuickConnect();
+            const select = document.getElementById(`fm${this.capitalize(pane)}Source`);
+            select.value = this.sourceValue(state);
+            return;
         }
 
-        state.files = [];
-        state.selected.clear();
-        state.loading = true;
-        state.error = null;
         /*
-         * A new source means every earlier request is void. Carrying the old
-         * pane's pendingPath over would make guard 1 reject the new source's
-         * own first listing, so the pane would never show anything.
+         * A clean slate, as bindInlineSession: a path, $HOME or pendingPath
+         * kept from the source before belongs to another host. With the old
+         * $HOME the pane stayed at '/' and its Home button led to a folder
+         * the new host may not have.
          */
-        state.pendingPath = null;
+        clearTimeout(state.loadingTimeout);
+        Object.assign(state, this.createEmptyPaneState(), { loading: !!value });
+        this.updatePathInput(pane, state.path);
         this.renderPane(pane);
 
         if (!value) {
-            state.type = null;
-            state.sessionId = null;
-            state.connectionId = null;
-            state.loading = false;
-            this.renderPane(pane);
             this.updatePaneBadge(pane);
             return;
         }
@@ -1769,13 +1764,6 @@ class SFTPFileManager {
                 this.renderPane(pane);
             }
             this.updatePaneBadge(pane);
-
-        } else if (value === 'quick-connect') {
-            this.pendingQuickConnectPane = pane;
-            this.openQuickConnect();
-            const select = document.getElementById(`fm${this.capitalize(pane)}Source`);
-            select.value = state.type === 'ssh' ? `ssh:${state.sessionId || state.connectionId}` : '';
-            state.loading = false;
 
         } else if (value.startsWith('ssh:')) {
             const sessionId = value.substring(4);
@@ -1826,6 +1814,35 @@ class SFTPFileManager {
 
             this.setLoadingTimeout(pane);
         }
+    }
+
+    // The value of the source list for what a pane shows.
+    sourceValue(state) {
+        if (state.sessionId) return `ssh:${state.sessionId}`;
+        if (state.connectionId) return `qc:${state.connectionId}`;
+        return state.type || '';
+    }
+
+    /*
+     * Room for one more quick connection. The server allows a user three and
+     * ends one only after five idle minutes, so the oldest that neither a pane
+     * nor a running copy or upload uses makes way.
+     */
+    async makeRoomForQuickConnection() {
+        const MAX_QUICK_CONNECTIONS = 3;    // app/connection_pool.py
+        if (this.quickConnections.length < MAX_QUICK_CONNECTIONS) return;
+        const inUse = new Set([
+            this.panes.left.connectionId, this.panes.right.connectionId,
+            this.activeBatch?.sourceSessionId, this.activeBatch?.destSessionId,
+            ...this.transferQueue.filter(t => !this.isTerminalStatus(t.status))
+                .flatMap(t => t.sessions || []),
+            ...(this._uploadQueues?.keys() || []),
+        ]);
+        const spare = this.quickConnections.find(qc => !inUse.has(qc.connectionId));
+        if (!spare) return;
+        this.quickConnections = this.quickConnections.filter(qc => qc !== spare);
+        this.updateSessionLists();
+        await this.emitWithAck('quick_disconnect', { connection_id: spare.connectionId }, 3000);
     }
 
     setLoadingTimeout(pane, timeout = 10000) {
@@ -1993,7 +2010,7 @@ class SFTPFileManager {
         document.getElementById('fmQcKeyGroup').classList.add('hidden');
     }
 
-    submitQuickConnect() {
+    async submitQuickConnect() {
         const host = document.getElementById('fmQcHost').value.trim();
         const port = parseInt(document.getElementById('fmQcPort').value) || 22;
         const username = document.getElementById('fmQcUsername').value.trim();
@@ -2023,8 +2040,9 @@ class SFTPFileManager {
             data.key_id = keyId;
         }
 
-        this.socket.emit('quick_connect', data);
         this.showNotification(this.t('fm.connecting', 'Connecting...'), 'info');
+        await this.makeRoomForQuickConnection();
+        this.socket.emit('quick_connect', data);
     }
 
     handleQuickConnectSuccess(data) {
@@ -2044,10 +2062,12 @@ class SFTPFileManager {
             const pane = this.pendingQuickConnectPane;
             const state = this.panes[pane];
 
-            state.type = 'ssh';
-            state.sessionId = null;
-            state.connectionId = data.connection_id;
-            state.hostInfo = { host: data.host, username: data.username, port: data.port };
+            clearTimeout(state.loadingTimeout);
+            Object.assign(state, this.createEmptyPaneState(), {
+                type: 'ssh',
+                connectionId: data.connection_id,
+                hostInfo: { host: data.host, username: data.username, port: data.port },
+            });
 
             const select = document.getElementById(`fm${this.capitalize(pane)}Source`);
             select.value = `qc:${data.connection_id}`;
@@ -2065,6 +2085,28 @@ class SFTPFileManager {
         }
 
         this.closeQuickConnect();
+    }
+
+    // A path as typed: from the folder on screen unless it is absolute, with
+    // ~ for home, and without '.', '..' or a slash at the end.
+    resolveTypedPath(pane, typed) {
+        const state = this.panes[pane];
+        const home = typed.match(/^~(?=\/|$)/) ? state.homePath : null;
+        const full = home ? home + typed.slice(1)
+            : typed.startsWith('/') ? typed : `${state.path || '/'}/${typed}`;
+        const parts = [];
+        full.split('/').forEach(part => {
+            if (part === '..') parts.pop();
+            else if (part && part !== '.') parts.push(part);
+        });
+        return '/' + parts.join('/');
+    }
+
+    navigateTyped(pane, input) {
+        const typed = input.value.trim();
+        if (!typed) return;
+        this.navigatePaneTo(pane, this.panes[pane].type === 'ssh'
+            ? this.resolveTypedPath(pane, typed) : typed);
     }
 
     async navigatePaneTo(pane, path) {
@@ -2632,9 +2674,7 @@ class SFTPFileManager {
 
             this.showNotification(`${this.t('fm.uploading', 'Uploading')} ${files.length} ${this.t('fm.files', 'file(s)')}...`, 'info');
 
-            Array.from(files).forEach(file => {
-                this.uploadFileToBrowser(file, state.path, sessionId);
-            });
+            this.uploadFilesTo(files, state.path, sessionId, this.activePane);
         } else {
             this.showNotification(this.t('fm.uploadSSHOnly', 'Upload only available for SSH connections'), 'warning');
         }
@@ -2705,18 +2745,17 @@ class SFTPFileManager {
         });
     }
 
-    _postFileUpload(file, fullRemotePath, sessionId, options = {}) {
-        const {
-            pane = null,
-            refreshOnDone = false,
-            notify = false,
-            isBatchUpload = false,
-        } = options;
-        const self = this;
+    /*
+     * One file, in this session's queue. `batch` is the action it belongs to
+     * (see askReplace). A dropped folder counts its files and reports once
+     * (`batch.counted`); anything else has a row in the queue and a toast.
+     * Resolves true when the file is on the server.
+     */
+    _postFileUpload(file, fullRemotePath, sessionId, batch = { total: 1 }) {
         return this._enqueueUpload(sessionId, async () => {
             const transferId = `upload-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
-            if (!isBatchUpload) {
-                self.queueTransfer({
+            if (!batch.counted) {
+                this.queueTransfer({
                     id: transferId,
                     type: 'upload',
                     filename: file.name,
@@ -2725,69 +2764,38 @@ class SFTPFileManager {
                     destination: fullRemotePath,
                 });
             }
-
-            const formData = new FormData();
-            formData.append('file', file);
-            formData.append('file_size', String(file.size ?? 0));
-            formData.append('session_id', sessionId);
-            formData.append('remote_path', fullRemotePath);
-            if (self.socket && self.socket.id) {
-                formData.append('socket_sid', self.socket.id);
-            }
-
-            const csrfToken = document.querySelector('meta[name="csrf-token"]')?.content
-                || document.querySelector('input[name="csrf_token"]')?.value;
-            const headers = {};
-            if (csrfToken) {
-                headers['X-CSRFToken'] = csrfToken;
-            }
-
+            let outcome;
+            let error = '';
             try {
-                const response = await fetch((window.APP_ROOT || '') + '/api/upload', {
-                    method: 'POST',
-                    body: formData,
-                    headers: headers,
-                    credentials: 'same-origin',
-                });
-                let data = null;
-                try {
-                    data = await response.json();
-                } catch (_e) {
-                    data = null;
-                }
-                if (response.ok && data && data.success) {
-                    if (!isBatchUpload) self.completeTransferById(transferId);
-                    if (refreshOnDone && pane) self.refreshPane(pane);
-                    if (notify) {
-                        self.showNotification(
-                            `${file.name} ${self.t('fm.uploaded', 'uploaded')}`, 'success');
-                    }
-                    return true;
-                }
-                const errMsg = (data && data.error) || `Upload failed (${response.status})`;
-                if (!isBatchUpload) self.failTransferById(transferId, errMsg);
-                self.showNotification(
-                    `${self.t('fm.uploadError', 'Upload error')}: ${errMsg}`, 'error');
-                return false;
-            } catch (err) {
-                if (!isBatchUpload) self.failTransferById(transferId, err.message);
-                self.showNotification(
-                    `${self.t('fm.uploadError', 'Upload error')}: ${err.message}`, 'error');
-                return false;
+                outcome = await postUpload(file, fullRemotePath, sessionId, batch);
+            } catch (e) {
+                outcome = 'failed';
+                error = e.message;
             }
+            if (batch.counted) {
+                this.countUpload(batch, outcome, error);
+            } else if (outcome === 'uploaded') {
+                this.completeTransferById(transferId);
+                this.showNotification(`${file.name} ${this.t('fm.uploaded', 'uploaded')}`, 'success');
+            } else if (outcome === 'skipped') {
+                this.cancelS2STransfer({ transfer_id: transferId });
+            } else {
+                this.failTransferById(transferId, error);
+                this.showNotification(
+                    `${this.t('fm.uploadError', 'Upload error')}: ${error}`, 'error');
+            }
+            return outcome === 'uploaded';
         });
     }
 
-    // `pane` is the surface that started the upload, which is the one to
-    // refresh when it lands -- activePane may have moved on by then.
-    uploadFileToBrowser(file, remotePath, sessionId, pane = this.activePane) {
-        const fullRemotePath = remotePath.endsWith('/')
-            ? remotePath + file.name
-            : remotePath + '/' + file.name;
-        return this._postFileUpload(file, fullRemotePath, sessionId, {
-            pane,
-            refreshOnDone: true,
-            notify: true,
+    // Files picked in one go. `pane` is the surface that started the upload,
+    // which is the one to refresh as they land -- activePane may have moved on.
+    uploadFilesTo(files, folder, sessionId, pane) {
+        const batch = { total: files.length };
+        Array.from(files).forEach(async (file) => {
+            const done = await this._postFileUpload(
+                file, this.joinPath(folder, file.name), sessionId, batch);
+            if (done) this.refreshPane(pane);
         });
     }
 
@@ -2915,8 +2923,10 @@ class SFTPFileManager {
         const sourcePane = 'left';
         const targetPane = 'right';
 
-        const source = this.panes[sourcePane];
-        const target = this.panes[targetPane];
+        // Copies: the panes stay usable while a batch runs, and looking into
+        // another folder or host must not redirect the rest of it.
+        const source = { ...this.panes[sourcePane] };
+        const target = { ...this.panes[targetPane] };
 
         if (!source.type || !target.type) {
             this.showNotification(this.t('fm.bothPanesRequired', 'Both panes must have a source selected'), 'warning');
@@ -2941,11 +2951,9 @@ class SFTPFileManager {
         this.showNotification(`${this.t('fm.startingTransfer', 'Starting transfer of')} ${selectedItems.length} ${this.t('fm.items', 'item(s)')}...`, 'info');
 
         /*
-         * Fence this batch to the surface state it was started against. `source`
-         * and `target` above are the pane objects as they are RIGHT NOW; a reopen
-         * swaps in fresh ones (resetTransferSurfaceState). Re-checking the epoch
-         * before every item is what stops this loop from continuing to copy
-         * against hosts and paths that are no longer on screen.
+         * Fence this batch to the surface it was started on. Re-checking the
+         * epoch before every item is what stops this loop after a reopen
+         * (resetTransferSurfaceState) or a lost connection.
          */
         const epoch = this.batchEpoch;
         // Identity, not just the epoch: two batches can legitimately run in the
@@ -2971,7 +2979,7 @@ class SFTPFileManager {
 
             switch (transferType) {
                 case 'browser-local-to-ssh':
-                    await this.transferBrowserToSSH(item, targetPath, target);
+                    await this.transferBrowserToSSH(item, targetPath, target, batch);
                     break;
 
                 case 'ssh-to-browser-local':
@@ -2979,17 +2987,13 @@ class SFTPFileManager {
                     break;
 
                 case 'ssh-to-ssh': {
-                    const transferId = await this.transferSSHtoSSH(
-                        sourcePath, source, targetPath, target, item);
-                    if (!transferId) {
-                        // This item never started. Earlier items keep whatever
-                        // state they reached; later items are still attempted,
-                        // because one rejected file (a name clash, a size limit)
-                        // is not a reason to silently drop the rest of the
-                        // selection.
-                        break;
+                    let outcome = await this.runS2S(sourcePath, source, targetPath, target,
+                        item, batch.answer === 'replace');
+                    if (outcome === 'conflict' && await askReplace(item.name, batch) === 'replace'
+                            && this.batchEpoch === epoch) {
+                        outcome = await this.runS2S(sourcePath, source, targetPath, target,
+                            item, true);
                     }
-                    const outcome = await this.waitForS2STerminal(transferId);
                     if (outcome === 'cancelled') {
                         // A cancel is a deliberate stop of THIS batch: continuing
                         // would start the very copies the user just stopped.
@@ -2999,6 +3003,8 @@ class SFTPFileManager {
                         if (this.activeBatch === batch) this.activeBatch = null;
                         return;
                     }
+                    // Anything else -- refused, failed, skipped -- is this item's
+                    // own outcome and no reason to drop the rest of the selection.
                     break;
                 }
 
@@ -3012,35 +3018,56 @@ class SFTPFileManager {
         if (this.activeBatch === batch) this.activeBatch = null;
     }
 
-    async transferBrowserToSSH(item, targetPath, targetPane) {
+    /*
+     * One server-to-server copy from request to outcome: 'complete', 'error',
+     * 'cancelled', 'conflict' (the name is taken and `overwrite` was not asked
+     * for; its row is gone again), or null when it never started.
+     */
+    async runS2S(sourcePath, source, targetPath, target, item, overwrite) {
+        const transferId = await this.transferSSHtoSSH(
+            sourcePath, source, targetPath, target, item, overwrite);
+        if (!transferId) return null;
+        const outcome = await this.waitForS2STerminal(transferId);
+        const row = this.transferQueue.find(t => t.id === transferId);
+        if (!row?.conflict) return outcome;
+        this.transferQueue = this.transferQueue.filter(t => t !== row);
+        this.renderTransferQueue();
+        return 'conflict';
+    }
+
+    async transferBrowserToSSH(item, targetPath, targetPane, batch) {
         const sessionId = targetPane.sessionId || targetPane.connectionId;
 
         if (item.is_dir) {
-            await this.uploadBrowserFolderToSSH(item.handle, targetPath, sessionId);
+            try {
+                await this.uploadBrowserFolderToSSH(item.handle, targetPath, sessionId, batch);
+            } catch (e) {
+                this.showNotification(`${this.t('fm.uploadError', 'Upload error')}: ${item.name}: ${e.message}`, 'error');
+            }
         } else {
             try {
                 const file = item.handle?.getFile
                     ? await item.handle.getFile()
                     : new File([await this.browserFS.readFile(item.handle)], item.name);
-                await this._postFileUpload(file, targetPath, sessionId);
+                await this._postFileUpload(file, targetPath, sessionId, batch);
             } catch (e) {
                 this.showNotification(`${this.t('fm.failedToRead', 'Failed to read')} ${item.name}: ${e.message}`, 'error');
             }
         }
     }
 
-    async uploadBrowserFolderToSSH(dirHandle, remotePath, sessionId) {
+    async uploadBrowserFolderToSSH(dirHandle, remotePath, sessionId, batch) {
         await this._mkdirRemoteAwait(sessionId, remotePath);
 
         for await (const entry of dirHandle.values()) {
             const entryPath = remotePath + '/' + entry.name;
 
             if (entry.kind === 'directory') {
-                await this.uploadBrowserFolderToSSH(entry, entryPath, sessionId);
+                await this.uploadBrowserFolderToSSH(entry, entryPath, sessionId, batch);
             } else {
                 try {
                     const file = await entry.getFile();
-                    await this._postFileUpload(file, entryPath, sessionId);
+                    await this._postFileUpload(file, entryPath, sessionId, batch);
                 } catch (e) {
                     this.showNotification(`${this.t('fm.uploadError', 'Upload error')}: ${entry.name}`, 'error');
                 }
@@ -3090,7 +3117,7 @@ class SFTPFileManager {
      * Resolves to the server transfer id, or null when the transfer never
      * started (same host, refused ack, missing ack, dead socket).
      */
-    async transferSSHtoSSH(sourcePath, sourcePane, targetPath, targetPane, item) {
+    async transferSSHtoSSH(sourcePath, sourcePane, targetPath, targetPane, item, overwrite) {
         const sourceSessionId = sourcePane.sessionId || sourcePane.connectionId;
         const targetSessionId = targetPane.sessionId || targetPane.connectionId;
 
@@ -3104,7 +3131,8 @@ class SFTPFileManager {
             source_path: sourcePath,
             dest_session_id: targetSessionId,
             dest_path: targetPath,
-            is_dir: item.is_dir
+            is_dir: item.is_dir,
+            overwrite
         }, this.EARLY_ACK_TIMEOUT_MS);
 
         // A refused or absent ack means no record exists server-side. Queueing a
@@ -3123,6 +3151,7 @@ class SFTPFileManager {
             filename: item.name,
             sourcePath: sourcePath,
             targetPath: targetPath,
+            sessions: [sourceSessionId, targetSessionId],
             size: item.size || 0
         });
 
@@ -3249,13 +3278,18 @@ class SFTPFileManager {
     // The completion and error effects, split out of the socket listeners so the
     // buffer drain runs exactly the same code an on-time event would.
     applyS2SComplete(data) {
-        this.showNotification(`${this.t('fm.transferComplete', 'Transfer complete')}: ${data.filename}`, 'success');
+        const skipped = this.transferQueue.find(t => t.id === data.transfer_id)?.skipped;
+        const note = skipped ? ` · ${this.t('fm.linksSkipped',
+            '{n} links or special files were not copied').replace('{n}', skipped)}` : '';
+        this.showNotification(`${this.t('fm.transferComplete', 'Transfer complete')}: ${data.filename}${note}`,
+            skipped ? 'warning' : 'success');
         this.refreshOpenPanes();
         this.completeS2STransfer(data);
     }
 
     applyS2SError(data) {
-        this.showNotification(`${this.t('fm.transferFailed', 'Transfer failed')}: ${data.error}`, 'error');
+        // A taken name is a question for the user, not a failure (runS2S).
+        if (!data.conflict) this.showNotification(`${this.t('fm.transferFailed', 'Transfer failed')}: ${data.error}`, 'error');
         this.failS2STransfer(data);
     }
 
@@ -3327,8 +3361,6 @@ class SFTPFileManager {
     }
 
     handleDrop(e, targetPane) {
-        const files = e.dataTransfer.files;
-        const items = e.dataTransfer.items;
         const target = this.panes[targetPane];
 
         /*
@@ -3370,20 +3402,8 @@ class SFTPFileManager {
                 return;
             }
 
-            if (items && items.length > 0) {
-                const entries = Array.from(items)
-                    .filter(item => item.kind === 'file')
-                    .map(item => item.webkitGetAsEntry())
-                    .filter(entry => entry !== null);
-
-                if (entries.length > 0) {
-                    this.uploadDesktopItemsToSSH(entries, target);
-                } else if (files && files.length > 0) {
-                    this.uploadDesktopFilesToSSH(Array.from(files), target);
-                }
-            } else if (files && files.length > 0) {
-                this.uploadDesktopFilesToSSH(Array.from(files), target);
-            }
+            const dropped = this.droppedItems(e.dataTransfer);
+            if (dropped.length) this.uploadDesktopItemsToSSH(dropped, target);
         } else if (target.type === 'browser-local') {
             this.showNotification(this.t('fm.useFilesystemForLocal', 'Use your file system to add files to your local folder'), 'info');
         } else {
@@ -3394,105 +3414,93 @@ class SFTPFileManager {
         this.dragSource = null;
     }
 
-    async uploadDesktopItemsToSSH(entries, targetPane) {
-        const sessionId = targetPane.sessionId || targetPane.connectionId;
-        const basePath = targetPane.path;
-
-        const countFiles = async (entry) => {
-            if (entry.isFile) {
-                return 1;
-            } else if (entry.isDirectory) {
-                const reader = entry.createReader();
-                const subEntries = await new Promise((resolve, reject) => {
-                    reader.readEntries(resolve, reject);
-                });
-                let count = 0;
-                for (const subEntry of subEntries) {
-                    count += await countFiles(subEntry);
-                }
-                return count;
-            }
-            return 0;
-        };
-
-        let totalFiles = 0;
-        for (const entry of entries) {
-            totalFiles += await countFiles(entry);
-        }
-
-        const batchId = `batch_${Date.now()}_${Math.random().toString(36).substr(2, 9)}`;
-        this.currentUploadBatch = {
-            id: batchId,
-            total: totalFiles,
-            completed: 0,
-            sessionId: sessionId
-        };
-
-        window._currentUploadBatchId = batchId;
-
-        this.showUploadProgress();
-
-        for (const entry of entries) {
-            if (entry.isFile) {
-                entry.file(file => {
-                    this.uploadSingleFileToSSH(file, basePath, sessionId, true);
-                });
-            } else if (entry.isDirectory) {
-                await this.uploadDirectoryToSSH(entry, basePath, sessionId, true);
-            }
-        }
-
-        if (this.uploadRefreshTimer) {
-            clearTimeout(this.uploadRefreshTimer);
-        }
-        this.uploadRefreshTimer = setTimeout(() => {
-            this.refreshPane(this.getPaneForSession(sessionId));
-            this.uploadRefreshTimer = null;
-        }, 2000);
+    // What a drop from the desktop holds: the browser's file-system entries, or
+    // plain files where it gives none. Only readable during the drop event.
+    droppedItems(dataTransfer) {
+        const entries = Array.from(dataTransfer.items || [])
+            .filter(item => item.kind === 'file')
+            .map(item => item.webkitGetAsEntry?.())
+            .filter(Boolean);
+        return entries.length ? entries : Array.from(dataTransfer.files || []);
     }
 
-    uploadSingleFileToSSH(file, basePath, sessionId, isBatchUpload = false) {
-        const remotePath = this.joinPath(basePath, file.name);
-        return this._postFileUpload(file, remotePath, sessionId, { isBatchUpload });
-    }
-
-    async uploadDirectoryToSSH(directoryEntry, basePath, sessionId, isBatchUpload = false) {
-        const dirPath = this.joinPath(basePath, directoryEntry.name);
-        await this._mkdirRemoteAwait(sessionId, dirPath);
-
+    // readEntries gives a hundred entries at a time, then an empty list.
+    async readAllEntries(directoryEntry) {
         const reader = directoryEntry.createReader();
-        const entries = await new Promise((resolve, reject) => {
-            reader.readEntries(resolve, reject);
-        });
+        const entries = [];
+        for (;;) {
+            const some = await new Promise((resolve, reject) => {
+                reader.readEntries(resolve, reject);
+            });
+            if (!some.length) return entries;
+            entries.push(...some);
+        }
+    }
 
-        for (const entry of entries) {
-            if (entry.isFile) {
-                const file = await new Promise((resolve, reject) => entry.file(resolve, reject));
-                await this.uploadSingleFileToSSH(file, dirPath, sessionId, isBatchUpload);
-            } else if (entry.isDirectory) {
-                await this.uploadDirectoryToSSH(entry, dirPath, sessionId, isBatchUpload);
+    async countFiles(item) {
+        if (!item.isDirectory) return 1;
+        let count = 0;
+        for (const entry of await this.readAllEntries(item)) {
+            count += await this.countFiles(entry);
+        }
+        return count;
+    }
+
+    /*
+     * Upload what was dropped, folders with everything in them, into
+     * `target.path` as it was at the drop. One drop at a time: they share one
+     * progress bar, which always ends with what really happened.
+     */
+    uploadDesktopItemsToSSH(items, target) {
+        const sessionId = target.sessionId || target.connectionId;
+        const folder = target.path;
+        const run = async () => {
+            const batch = { counted: true, total: 0, completed: 0, uploaded: 0,
+                skipped: 0, failed: 0, error: '' };
+            this.currentUploadBatch = batch;
+            this.uploadProgressNotification?.remove();
+            this.uploadProgressNotification = null;
+            for (const item of items) {
+                batch.total += await this.countFiles(item).catch(() => 1);
             }
+            this.showUploadProgress();
+            for (const item of items) {
+                await this.uploadDroppedItem(item, folder, sessionId, batch);
+            }
+            this.showUploadComplete();
+            this.currentUploadBatch = null;
+            this.refreshOpenPanes();
+        };
+        this._drops = (this._drops || Promise.resolve()).then(run, run);
+        return this._drops;
+    }
+
+    async uploadDroppedItem(item, folder, sessionId, batch) {
+        const path = this.joinPath(folder, item.name);
+        try {
+            if (!item.isDirectory) {
+                const file = item instanceof File
+                    ? item : await new Promise((resolve, reject) => item.file(resolve, reject));
+                await this._postFileUpload(file, path, sessionId, batch);
+                return;
+            }
+            await this._mkdirRemoteAwait(sessionId, path);
+            for (const entry of await this.readAllEntries(item)) {
+                await this.uploadDroppedItem(entry, path, sessionId, batch);
+            }
+        } catch (e) {
+            // An unreadable file, or a folder that cannot be made: everything
+            // in it is not going to be there.
+            const missing = await this.countFiles(item).catch(() => 1);
+            this.countUpload(batch, 'failed', `${item.name}: ${e.message}`, missing);
         }
     }
 
-    async uploadDesktopFilesToSSH(files, targetPane) {
-        const sessionId = targetPane.sessionId || targetPane.connectionId;
-
-        for (const file of files) {
-            await this.uploadSingleFileToSSH(file, targetPane.path, sessionId);
-        }
-
-        this.refreshPane(this.getPaneForSession(sessionId));
-    }
-
-    getPaneForSession(sessionId) {
-        if (this.panes.left.sessionId === sessionId || this.panes.left.connectionId === sessionId) {
-            return 'left';
-        }
-        if (this.panes.right.sessionId === sessionId || this.panes.right.connectionId === sessionId) {
-            return 'right';
-        }
-        return 'left';
+    countUpload(batch, outcome, error = '', files = 1) {
+        batch[outcome] += files;
+        batch.completed += files;
+        batch.error ||= error;
+        this.showUploadProgress();
     }
 
     handleDragStart(e, pane, index) {
@@ -3556,6 +3564,7 @@ class SFTPFileManager {
 
         if (transfer) {
             transfer.progress = data.percent || 0;
+            if (data.skipped) transfer.skipped = data.skipped;
             this.renderTransferQueue();
         }
     }
@@ -3634,6 +3643,7 @@ class SFTPFileManager {
         }
         transfer.status = 'error';
         transfer.error = data.error;
+        transfer.conflict = !!data.conflict;
         this.activeTransfers.delete(transfer.id);
         this.isTransferring = false;
         this.renderTransferQueue();
@@ -3683,6 +3693,9 @@ class SFTPFileManager {
         }, (acknowledgement) => {
             if (acknowledgement?.success) {
                 this.cancelS2STransfer({ transfer_id: transfer.id });
+            } else if (!this.isTerminalStatus(transfer.status)) {
+                this.showNotification(this.t('fm.cancelRefused',
+                    'The copy could not be cancelled'), 'error');
             }
         });
     }
@@ -4165,7 +4178,7 @@ class SFTPFileManager {
         if (!this.currentUploadBatch) return;
 
         const { completed, total } = this.currentUploadBatch;
-        const percent = Math.round((completed / total) * 100);
+        const percent = total ? Math.round((completed / total) * 100) : 100;
 
         if (!this.uploadProgressNotification) {
             this.uploadProgressNotification = document.createElement('div');
@@ -4206,6 +4219,17 @@ class SFTPFileManager {
     }
 
     showUploadComplete() {
+        const { total, uploaded = total, skipped = 0, failed = 0, error } = this.currentUploadBatch;
+        const skippedText = skipped
+            ? ` · ${this.t('fm.uploadSkipped', '{n} skipped').replace('{n}', skipped)}` : '';
+        if (failed) {
+            this.uploadProgressNotification?.remove();
+            this.uploadProgressNotification = null;
+            const text = this.t('fm.uploadPartial', '{uploaded} of {total} files uploaded, {failed} failed')
+                .replace('{uploaded}', uploaded).replace('{total}', total).replace('{failed}', failed);
+            this.showNotification(`${text}${skippedText}: ${error}`, 'error');
+            return;
+        }
         if (!this.uploadProgressNotification) return;
 
         this.uploadProgressNotification.classList.add('success');
@@ -4217,28 +4241,26 @@ class SFTPFileManager {
                 <div class="upload-progress-info">
                     <div class="upload-progress-text">${this.t('fm.uploadComplete', 'Upload complete')}!</div>
                     <div class="upload-progress-stats">
-                        <span>${this.currentUploadBatch ? this.currentUploadBatch.total : 0} ${this.t('fm.filesUploaded', 'files uploaded')}</span>
+                        <span>${uploaded} ${this.t('fm.filesUploaded', 'files uploaded')}${skippedText}</span>
                     </div>
                 </div>
             </div>
         `;
 
+        const shown = this.uploadProgressNotification;
         setTimeout(() => {
-            if (this.uploadProgressNotification) {
-                // The shared keyframes in style.css, not the private pair this
-                // file used to inject. They were byte-identical to the toast
-                // ones, and a duplicate @keyframes name replaces the earlier
-                // definition document-wide -- so both toast systems were already
-                // animating off whichever block happened to load last.
-                this.uploadProgressNotification.style.animation =
-                    'notificationSlideOut 0.3s ease';
-                setTimeout(() => {
-                    if (this.uploadProgressNotification) {
-                        this.uploadProgressNotification.remove();
-                        this.uploadProgressNotification = null;
-                    }
-                }, 300);
-            }
+            // The shared keyframes in style.css, not the private pair this
+            // file used to inject. They were byte-identical to the toast
+            // ones, and a duplicate @keyframes name replaces the earlier
+            // definition document-wide -- so both toast systems were already
+            // animating off whichever block happened to load last.
+            shown.style.animation = 'notificationSlideOut 0.3s ease';
+            setTimeout(() => {
+                shown.remove();
+                if (this.uploadProgressNotification === shown) {
+                    this.uploadProgressNotification = null;
+                }
+            }, 300);
         }, 3000);
     }
 
