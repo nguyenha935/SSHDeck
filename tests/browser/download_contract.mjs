@@ -12,6 +12,7 @@
  *   §7 the image preview fills its <img> from the link; a refusal is shown
  *   §8 into a local folder: the bytes are written as they come, and a download
  *      that broke leaves no half file behind
+ *   §9 a page left open renews its sign-in cookie, which a download needs
  *   §Z no file travels on the socket, no page errors
  */
 import { chromium } from 'playwright';
@@ -41,6 +42,7 @@ function renderTemplate() {
     html = html.replace(/\{\{\s*theme(\s*\|\s*default\([^)]*\))?\s*\}\}/g, 'glass');
     return html.replace(/\{\{[^}]*\}\}/g, '');
 }
+let renewals = 0;      // GET /api/auth/csrf
 const followed = [];   // the links the browser asked for
 const html = renderTemplate();
 const server = await new Promise(resolve => {
@@ -48,6 +50,11 @@ const server = await new Promise(resolve => {
         const rel = decodeURIComponent(req.url.split('?')[0]);
         if (rel === '/' || rel === '/index.html') {
             res.writeHead(200, { 'Content-Type': MIME['.html'] }); res.end(html); return;
+        }
+        if (rel === '/api/auth/csrf') {
+            renewals++;
+            res.writeHead(200, { 'Content-Type': MIME['.json'] });
+            res.end('{"csrf_token":"t"}'); return;
         }
         if (rel.startsWith('/api/files/download/')) {
             followed.push(rel.split('/download/')[1]);
@@ -89,13 +96,14 @@ const INIT = `
 
 const browser = await chromium.launch();
 const errors = [];
-async function openPage() {
+async function openPage(prepare = async () => {}) {
     const ctx = await browser.newContext({ viewport: { width: 1440, height: 900 }, acceptDownloads: true });
     const page = await ctx.newPage();
     page.setDefaultTimeout(5000);
     page.on('pageerror', e => errors.push(String(e)));
     await page.route('**/socket.io.min.js*', r => r.fulfill({ status: 200, contentType: 'text/javascript', body: '' }));
     await page.addInitScript(INIT);
+    await prepare(page);
     await page.goto(base, { waitUntil: 'load' });
     await page.waitForFunction(() => typeof FileTransferManager !== 'undefined' && window.sftpFileManager !== undefined
         || typeof SFTPFileManager !== 'undefined');
@@ -288,6 +296,21 @@ await section('§8', async (page) => {
     check('§8 the rows say what happened', await rows(page),
         [['new.txt', '✓ Done'], ['cut.txt', '✗ Failed'], ['new.txt', '✗ Failed']]);
 });
+
+{
+    const page = await openPage(p => p.clock.install());
+    renewals = 0;
+    await page.clock.runFor(61 * 1000);
+    await page.waitForTimeout(100);
+    const first = renewals;
+    for (let minute = 0; minute < 28; minute++) {
+        await page.clock.runFor(60 * 1000);
+        await page.waitForTimeout(20);
+    }
+    check('§9 the cookie is renewed at once, then every ten minutes or so, never every minute',
+        [first, renewals >= 3 && renewals <= 4], [1, true]);
+    await page.context().close();
+}
 
 check('§Z no page errors', errors, []);
 await browser.close();

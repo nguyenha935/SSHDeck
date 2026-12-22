@@ -29,7 +29,7 @@
     <link rel="alternate icon" type="image/x-icon" href="{{ url_for('static', filename='icons/favicon.ico') }}?v=3">
     <link rel="apple-touch-icon" href="{{ url_for('static', filename='icons/apple-touch-icon.png') }}?v=3">
     <link rel="manifest" href="{{ url_for('static', filename='app.webmanifest') }}?v=1">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=77">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=78">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deck-tokens.css') }}?v=1">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/auth-v5.css') }}?v=5">
 </head>
@@ -149,14 +149,14 @@
          gates render this template with a plain substitution that cannot
          evaluate Jinja expressions, and a computed src would reach them as an
          empty one. -->
-    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=13"></script>
-{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=13"></script>
-{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=13"></script>
-{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=13"></script>
-{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=13"></script>
-{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=13"></script>
-{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="13"></script>
-    <script src="{{ url_for('static', filename='js/auth.js') }}?v=5"></script>
+    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=14"></script>
+{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=14"></script>
+{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=14"></script>
+{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=14"></script>
+{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=14"></script>
+{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=14"></script>
+{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="14"></script>
+    <script src="{{ url_for('static', filename='js/auth.js') }}?v=6"></script>
     <script src="{{ url_for('static', filename='js/auth-lang.js') }}?v=1"></script>
 </body>
 </html>

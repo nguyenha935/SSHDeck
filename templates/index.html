@@ -35,14 +35,14 @@
 
     <link rel="stylesheet" href="{{ url_for('static', filename='vendor/material-icons/material-icons.css') }}?v=1">
 
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=77">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}?v=78">
     <!-- deck.css owns the v5 shell and MUST load after style.css: it supersedes
          rather than merges, and the cascade order is what lets it win without
          !important. Superseded rules are deleted from style.css as each region
          lands, so the two files never both own the same property. -->
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deck-tokens.css') }}?v=1">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/deck.css') }}?v=45">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/sftp-file-manager.css') }}?v=9">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/deck.css') }}?v=46">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/sftp-file-manager.css') }}?v=10">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/files-browser.css') }}?v=2">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=2">
 </head>
@@ -1932,48 +1932,48 @@
          gates render this template with a plain substitution that cannot
          evaluate Jinja expressions, and a computed src would reach them as an
          empty one. -->
-    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=13"></script>
-{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=13"></script>
-{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=13"></script>
-{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=13"></script>
-{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=13"></script>
-{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=13"></script>
-{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="13"></script>
+    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=14"></script>
+{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=14"></script>
+{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=14"></script>
+{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=14"></script>
+{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=14"></script>
+{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=14"></script>
+{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="14"></script>
 
     <!-- Data, not code: the policy (app/__init__.py) runs no inline script. app.js shows them. -->
     <script type="application/json" id="flashedMessages">{{ get_flashed_messages(with_categories=true) | tojson }}</script>
     <script src="{{ url_for('static', filename='js/escape-html.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/command-set-utils.js') }}?v=1"></script>
     <script src="{{ url_for('static', filename='js/profile-launcher-utils.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/command-workspace.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/command-workspace.js') }}?v=5"></script>
 
     <script src="{{ url_for('static', filename='js/device-settings.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/terminal-manager.js') }}?v=112"></script>
-    <script src="{{ url_for('static', filename='js/session-manager.js') }}?v=74"></script>
-    <script src="{{ url_for('static', filename='js/broadcast-input.js') }}?v=9"></script>
-    <script src="{{ url_for('static', filename='js/profile-manager.js') }}?v=7"></script>
+    <script src="{{ url_for('static', filename='js/terminal-manager.js') }}?v=113"></script>
+    <script src="{{ url_for('static', filename='js/session-manager.js') }}?v=75"></script>
+    <script src="{{ url_for('static', filename='js/broadcast-input.js') }}?v=10"></script>
+    <script src="{{ url_for('static', filename='js/profile-manager.js') }}?v=8"></script>
     <script src="{{ url_for('static', filename='js/jump-host-manager.js') }}?v=4"></script>
-    <script src="{{ url_for('static', filename='js/command-library.js') }}?v=14"></script>
-    <script src="{{ url_for('static', filename='js/command-set-manager.js') }}?v=2"></script>
+    <script src="{{ url_for('static', filename='js/command-library.js') }}?v=15"></script>
+    <script src="{{ url_for('static', filename='js/command-set-manager.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/connection-command-manager.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/file-transfer.js') }}?v=3"></script>
-    <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=2"></script>
-    <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=3"></script>
-    <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=22"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=112"></script>
+    <script src="{{ url_for('static', filename='js/file-transfer.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=3"></script>
+    <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=4"></script>
+    <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=23"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=113"></script>
     <script src="{{ url_for('static', filename='js/perf-probe.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/header-menus.js') }}?v=14"></script>
     <!-- After header-menus.js and app.js: Settings opens from the account menu
          and reads the scrollback app.js has set (settings-view.js). -->
-    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=2"></script>
+    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=3"></script>
     <!-- The administration sections: an administrator's page only, after the
          view whose events they follow. The server refuses /admin/api/* to
          anyone else regardless. -->
-{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=1"></script>
+{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=2"></script>
 {% endif %}    <!-- After header-menus.js: it owns #mobileMoreBtn's listeners, and this
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->
-    <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=9"></script>
+    <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=10"></script>
 
 </body>
 </html>

@@ -1112,6 +1112,10 @@
         keepAliveInterval = setInterval(() => {
             if (socket.connected) {
                 socket.emit('keep_alive');
+                // The sign-in cookie lasts 30 minutes and only an HTTP reply
+                // renews it. Downloads and image previews need it, and a page
+                // of terminals makes no request of its own.
+                freshCsrfToken().catch(() => {});
             }
         }, 60000);
     };
