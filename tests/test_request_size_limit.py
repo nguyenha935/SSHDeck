@@ -387,3 +387,80 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
         assert written == {}
     finally:
         app.before_request_funcs[None].remove(_widen_request_cap)
+
+
+# ---- a WebSocket is asked who it is before it may send anything -------------
+
+WEBSOCKET = {'Upgrade': 'websocket', 'Connection': 'Upgrade'}
+
+
+def in_place_of_engineio(app, monkeypatch):
+    """The list of paths that got past the guard."""
+    passed = []
+
+    def inner(environ, start_response):
+        passed.append(environ['PATH_INFO'])
+        start_response('200 OK', [('Content-Type', 'text/plain')])
+        return [b'ok']
+
+    monkeypatch.setattr(app.wsgi_app, 'wsgi_app', inner)
+    return passed
+
+
+@pytest.mark.parametrize('url', [
+    '/socket.io/?EIO=4&transport=websocket',
+    '/socket.io/?EIO=4&transport=websocket&sid=a-polling-sid',
+    '/socket.io/below?EIO=4&transport=websocket',
+])
+def test_a_websocket_nobody_signed_in_for_is_refused(app, client, monkeypatch, url):
+    """Its frames were decoded under the 10 MB signed-in limit from the first."""
+    passed = in_place_of_engineio(app, monkeypatch)
+    assert client.get(url, headers=WEBSOCKET).status_code == 401
+    assert passed == []
+
+
+@pytest.mark.parametrize('cookies_gone, status', [
+    ([], 200),
+    (['session'], 200),
+    (['remember_token'], 200),
+    (['session', 'remember_token'], 401),
+])
+def test_a_signed_in_websocket_passes_by_either_cookie(
+        app, client, monkeypatch, cookies_gone, status):
+    """The Flask session ends after 30 minutes; a page then reconnects with the
+    remember cookie alone."""
+    from flask import g
+    from app.auth import register_user
+    from app.models import User, db
+
+    def handshake():
+        # The app fixture keeps one application context for the whole test, and
+        # Flask-Login its answer in it; a real handshake has a context of its own.
+        g.pop('_login_user', None)
+        return client.get('/socket.io/?EIO=4&transport=websocket',
+                          headers=WEBSOCKET).status_code
+
+    register_user('sockuser', PASSWORD)
+    client.post('/login', data={'username': 'sockuser', 'password': PASSWORD,
+                                'remember': 'on'})
+    for name in cookies_gone:
+        client.delete_cookie(name)
+    in_place_of_engineio(app, monkeypatch)
+    assert handshake() == status
+
+    User.query.filter_by(username='sockuser').update({'is_locked': True})
+    db.session.commit()
+    assert handshake() == 401
+
+
+def test_a_page_whose_sign_in_lapsed_still_gets_its_answer_by_polling(app, client, monkeypatch):
+    passed = in_place_of_engineio(app, monkeypatch)
+    assert client.get('/socket.io/?EIO=4&transport=polling').status_code == 200
+    assert passed == ['/socket.io/']
+
+
+def test_the_polling_cap_covers_everything_engineio_answers(client):
+    response, body = post_body(client, '/socket.io/below?EIO=4&transport=polling',
+                               128 * 1024, 'text/plain')
+    assert response.status_code == 413
+    assert body.read_bytes == 0

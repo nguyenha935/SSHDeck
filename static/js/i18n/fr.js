@@ -44,6 +44,7 @@ window.__i18n.fr = {
         'terminal.notepadGlobal': 'Global',
         'terminal.notepadPerServer': 'Par serveur',
         'terminal.replayTruncated': 'La sortie plus ancienne a été tronquée pour restaurer cette session plus vite.',
+        'terminal.inputTooLarge': 'Non envoyé : 1 Mo de texte au maximum à la fois.',
         'terminal.link': 'Lien',
         'terminal.linkOpen': 'Ouvrir',
         'terminal.linkCopy': 'Copier',

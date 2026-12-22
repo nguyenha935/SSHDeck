@@ -1,5 +1,8 @@
 import json
-from .storage_utils import storage_lock, atomic_write_json
+from .storage_utils import (LimitExceeded, atomic_write_json, check_room,
+                            check_text, storage_lock)
+
+MAX_SERVER_NOTES = 200
 
 
 def effective_notepad_mode(requested, stored, target_id):
@@ -73,7 +76,8 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
 
     Returns ``(ok, result)``: ``ok`` is False on storage failure; ``result``
     is either ``{'applied': True, 'notepad', 'revision'}`` or
-    ``{'applied': False, 'notepad', 'revision'}`` (the server truth).
+    ``{'applied': False, 'notepad', 'revision'}`` (the server truth). Raises
+    LimitExceeded for a note that may not be stored.
     """
     from .models import User
     user = User.query.get(user_id)
@@ -92,7 +96,11 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
                 mode, current.get('notepad_mode', 'global'), target_id)
 
             if effective_mode == 'per_server':
+                # The page names a server by its host; DNS allows 253.
+                check_text('Notepad target', target_id, 255)
                 server_notes = current.setdefault('server_notepads', {})
+                if target_id not in server_notes:
+                    check_room(server_notes, 'per-server notes', MAX_SERVER_NOTES)
                 note_entry = server_notes.setdefault(str(target_id), {'notepad': '', 'revision': 0})
                 current_text = note_entry.get('notepad', '')
                 current_revision = note_entry.get('revision', 0)
@@ -139,6 +147,8 @@ def save_notepad_revision(user_id, text, base_revision=None, mode='global', targ
                 'mode': effective_mode,
                 'target_id': target_id,
             }
+    except LimitExceeded:
+        raise
     except Exception:
         return False, None
 

@@ -55,6 +55,10 @@ class TransferMemberLimitExceeded(ExecFSError):
     """A recursive transfer exceeded its entry-count limit (preflight walker)."""
 
 
+class RemoteSilent(ExecFSError):
+    """No byte moved for _RELAY_SILENCE_S: one of the two hosts stopped answering."""
+
+
 class UnsupportedRemote(ExecFSError):
     """Remote host lacks a required capability (python3, tar, cat)."""
 
@@ -64,6 +68,9 @@ class UnsupportedRemote(ExecFSError):
 _EXEC_TIMEOUT_S = 300.0
 _PROBE_TIMEOUT_S = 8.0
 _LIST_TIMEOUT_S = 30.0
+# Longer than the Files pane's 20 s (sftp_handler.SFTP_IO_TIMEOUT_S): tar may
+# be waiting for a sleeping disk, or the destination for a slow one to flush.
+_RELAY_SILENCE_S = 60.0
 _MAX_LIST_BYTES = 8 * 1024 * 1024
 _MAX_PROBE_BYTES = 64 * 1024
 _MAX_WALK_DEPTH = 50
@@ -709,11 +716,19 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
     fully written into the destination channel. Cancellation is checked before
     each read AND after each write, so a stop lands within one chunk in both
     directions. The byte ceiling is enforced before the write, so an oversized
-    source never lands bytes past the limit.
+    source never lands bytes past the limit. A stream on which nothing moves
+    for _RELAY_SILENCE_S ends in RemoteSilent.
     """
     transferred = 0
+    last_moved = time.monotonic()
+
+    def check_silence():
+        if time.monotonic() - last_moved > _RELAY_SILENCE_S:
+            raise RemoteSilent('The server stopped answering (nothing moved '
+                               f'for {_RELAY_SILENCE_S:.0f} s)')
+
     # Short channel timeouts keep cancel checks responsive even on an idle or
-    # slow stream; the overall deadline belongs to the caller.
+    # slow stream.
     try:
         src_channel.settimeout(1.0)
         dst_channel.settimeout(1.0)
@@ -726,12 +741,14 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
         try:
             chunk = src_channel.recv(chunk_size)
         except socket.timeout:
+            check_silence()
             continue
         except EOFError:
             return transferred
 
         if not chunk:
             return transferred
+        last_moved = time.monotonic()
 
         next_size = transferred + len(chunk)
         if next_size > max_bytes:
@@ -747,10 +764,12 @@ def _relay_with_backpressure(src_channel, dst_channel, *, cancel_event, max_byte
             except socket.timeout:
                 if _is_cancelled(cancel_event):
                     raise TransferCancelled()
+                check_silence()
                 continue
             if not isinstance(sent, int) or sent <= 0:
                 raise ExecFSError('destination write failed')
             view = view[sent:]
+            last_moved = time.monotonic()
 
         if hasher is not None:
             hasher.update(chunk)
@@ -1256,6 +1275,11 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
     except TransferMemberLimitExceeded:
         log_warning('S2S transfer exceeded member limit', transfer_id=transfer_id)
         return False, 'Transfer exceeds configured member limit'
+
+    except RemoteSilent as exc:
+        log_warning('S2S transfer stopped: a host went silent',
+                    transfer_id=transfer_id, error=str(exc))
+        return False, str(exc)
 
     except UnsupportedRemote as exc:
         # Clear, honest unsupported: name the missing capability, never fake it.

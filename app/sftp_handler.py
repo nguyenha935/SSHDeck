@@ -369,6 +369,21 @@ def close_sftp_cache(session_id, expected_owner=None):
         return _close_sftp_cache_locked(session_id, expected_owner)
 
 
+def sftp_operation_running(identifier):
+    """Whether an SFTP operation holds this connection's Lock right now."""
+    return _get_sftp_lock(identifier).locked()
+
+
+def cached_pool_sftp(connection_id):
+    """The SFTP handle a quick connection keeps open between operations."""
+    with _sftp_cache_lock:
+        return _sftp_pool_cache.get(connection_id)
+
+
+# PATH_MAX on Linux: no host accepts a longer one.
+MAX_PATH_LENGTH = 4096
+
+
 def sanitize_path(remote_path):
     """Sanitize and validate remote path to prevent path traversal attacks.
 
@@ -378,6 +393,10 @@ def sanitize_path(remote_path):
     """
     if not remote_path or remote_path.strip() == '':
         return '.'
+
+    if len(remote_path) > MAX_PATH_LENGTH:
+        log_warning("Path longer than any host accepts refused", length=len(remote_path))
+        return None
 
     if '\x00' in remote_path:
         log_warning(f"SECURITY: Null byte in path BLOCKED", path=repr(remote_path))

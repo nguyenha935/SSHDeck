@@ -10,6 +10,9 @@ from .storage_utils import atomic_write_json, storage_lock
 
 
 COMMAND_SET_NAME_MAX = 128
+COMMAND_SET_DESCRIPTION_MAX = 1000
+MAX_COMMAND_SETS = 200
+COMMAND_SETS_FULL = f'At most {MAX_COMMAND_SETS} command sets can be saved'
 SUDO_TOKEN_BOUNDARIES = ' \t;&|()<>'
 
 
@@ -292,6 +295,8 @@ def _validate_payload(user_id, payload, existing_sets):
     description = payload.get('description', '')
     if not isinstance(description, str):
         return None, 'Command set description must be text'
+    if len(description) > COMMAND_SET_DESCRIPTION_MAX:
+        return None, f'Command set description must be {COMMAND_SET_DESCRIPTION_MAX} characters or fewer'
     use_sudo = payload.get('use_sudo', False)
     if not isinstance(use_sudo, bool):
         return None, 'Command set sudo option must be a boolean'
@@ -356,6 +361,8 @@ def upsert_command_set(user_id, payload):
                 else:
                     return None, 'Command set not found'
                 result = updated
+            elif len(command_sets) >= MAX_COMMAND_SETS:
+                return None, COMMAND_SETS_FULL
             else:
                 result = {
                     **validated,
@@ -378,6 +385,8 @@ def duplicate_command_set(user_id, command_set_id):
             source = next((item for item in command_sets if item.get('id') == command_set_id), None)
             if not source:
                 return None, 'Command set not found'
+            if len(command_sets) >= MAX_COMMAND_SETS:
+                return None, COMMAND_SETS_FULL
             existing_names = {str(item.get('name', '')).casefold() for item in command_sets}
             suffix = ' Copy'
             copy_number = 1

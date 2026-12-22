@@ -1504,7 +1504,9 @@
         // doing so, and its announcement turns the chip live here. Nothing
         // failed, so nothing is reported.
         const superseded = data.code === 'already_live' || data.code === 'in_flight';
-        if (!superseded) {
+        if (data.code === 'input_too_large') {
+            showNotification(window.i18n ? i18n.t('terminal.inputTooLarge') : data.error, 'error');
+        } else if (!superseded) {
             showNotification(`SSH Error: ${data.error}`, 'error');
         }
         if (failedIntent) {

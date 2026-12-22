@@ -1,10 +1,11 @@
 import codecs
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
+from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
 import re
 import shlex
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import uuid
 import socket
 from threading import Condition, Lock, Thread, Timer
@@ -18,6 +19,8 @@ from . import tmux_control
 sessions = {}
 sessions_lock = Lock()
 _pending_connections = 0
+# user id -> that user's share of the attempts still in progress.
+_pending_by_user = Counter()
 
 # ============================================================================
 # ONE TMUX CLIENT PER BROWSER SOCKET ("views"). redesign.
@@ -422,13 +425,15 @@ def _close_retired_parts(session_id, parts):
         return
     # parts is (client, channel, bastion_client, sftp_owner_token)
     sftp_owner = parts[3] if len(parts) > 3 else None
+    # The transport first: closing it ends a running file operation, and the
+    # SFTP cache waits for that operation.
+    _close_transport_parts(parts[0], parts[1], parts[2])
     try:
         from .sftp_handler import close_sftp_cache
         close_sftp_cache(session_id, expected_owner=sftp_owner)
     except Exception as e:
         log_debug("Error closing SFTP cache", session_id=session_id,
                   error=str(e))
-    _close_transport_parts(parts[0], parts[1], parts[2])
 
 # Logical session ids with a prepare-and-swap reconnect currently building
 # its replacement transport. One lifecycle owner: a second reconnect request
@@ -1329,6 +1334,38 @@ class TailscaleSSHAuthStrategy(AuthStrategy):
         yield NoneAuth(self.username)
 
 
+class SSHTransport(paramiko.Transport):
+    """The transport of every SSH connection this server opens.
+
+    An open the host has not confirmed within the connect budget is given up
+    (paramiko's own default is an hour), and one it confirms AFTER that is
+    closed again. paramiko forgets the channel at the timeout and only logs the
+    late confirmation, so the host goes on counting it: one that froze for half
+    a minute answered every open it had been sent, reached its limit
+    (MaxSessions, 10 by default) and refused every later view, Files request
+    and tmux command until the connection was rebuilt.
+    """
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.channel_timeout = config.SSH_CONNECT_TIMEOUT
+
+    def _parse_channel_open_success(self, m):
+        chanid, server_chanid = m.get_int(), m.get_int()
+        if self._channels.get(chanid) is None:
+            close = paramiko.Message()
+            close.add_byte(cMSG_CHANNEL_CLOSE)
+            close.add_int(server_chanid)
+            self._send_message(close)
+        m.rewind()
+        super()._parse_channel_open_success(m)
+
+    def open_channels(self):
+        """The channels open on this connection now."""
+        return [channel for channel in self._channels.values()
+                if not channel.closed]
+
+
 class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
     """Secure host key policy with logging and audit trail."""
     def __init__(self, known_hosts_path):
@@ -1497,6 +1534,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 'timeout': config.SSH_CONNECT_TIMEOUT,
                 'banner_timeout': config.SSH_CONNECT_TIMEOUT,
                 'auth_timeout': config.SSH_CONNECT_TIMEOUT,
+                'transport_factory': SSHTransport,
                 'look_for_keys': False,
                 'allow_agent': False,
             }
@@ -1511,10 +1549,21 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             bastion_transport = bastion_client.get_transport()
             if bastion_transport:
                 bastion_transport.set_keepalive(30)
-            sock = bastion_transport.open_channel(
-                'direct-tcpip', (host, port), ('127.0.0.1', 0)
-            )
             log_info("Jump host connection established", bastion=proxy_jump_host)
+            # The target is what fails here, so it fails in the words a direct
+            # connection uses; a jump host that went away itself is not that.
+            try:
+                sock = bastion_transport.open_channel(
+                    'direct-tcpip', (host, port), ('127.0.0.1', 0)
+                )
+            except paramiko.ChannelException as e:
+                if e.code != OPEN_FAILED_CONNECT_FAILED:
+                    raise
+                raise socket.error(str(e)) from e
+            except paramiko.SSHException as e:
+                if not bastion_transport.is_active():
+                    raise
+                raise socket.timeout(str(e)) from e
 
         client = paramiko.SSHClient()
         if config.KNOWN_HOSTS_FILE.exists():
@@ -1529,7 +1578,8 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             'username': username,
             'timeout': config.SSH_CONNECT_TIMEOUT,
             'banner_timeout': config.SSH_CONNECT_TIMEOUT,
-            'auth_timeout': config.SSH_CONNECT_TIMEOUT
+            'auth_timeout': config.SSH_CONNECT_TIMEOUT,
+            'transport_factory': SSHTransport
         }
         if sock:
             auth_kwargs['sock'] = sock
@@ -1793,14 +1843,17 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
         bastion_client = None
         return result, None
 
-    except paramiko.AuthenticationException:
+    except paramiko.AuthenticationException as e:
+        log_warning("SSH authentication failed", host=f"{host}:{port}",
+                    username=username, error=str(e))
         return None, "Authentication failed - invalid credentials"
     except paramiko.SSHException as e:
         # Detail to the server log only; the client gets a generic message so
         # low-level errors cannot be used to probe remote hosts/ports.
         log_warning("SSH connection failed", host=f"{host}:{port}", error=str(e))
         return None, "SSH connection failed"
-    except socket.timeout:
+    except socket.timeout as e:
+        log_warning("SSH connection timed out", host=f"{host}:{port}", error=str(e))
         return None, "Connection timeout - host unreachable"
     except socket.error as e:
         log_warning("SSH network error", host=f"{host}:{port}", error=str(e))
@@ -1857,7 +1910,9 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
             (see _build_transport).
     """
     # S2 step 6 (R6-A): per-user ceiling BEFORE any transport work or global
-    # reservation. Count this user's live registry entries under the lock.
+    # reservation. Count this user's live registry entries under the lock, and
+    # the attempts still connecting: each holds one of the MAX_SESSIONS places
+    # for as long as its host takes, so uncounted they let one account take all.
     # Distinct error string so the client can tell per-user from global.
     # _build_transport has no user_id (shared with prepare-and-swap), so the
     # per-user check lives here, where user_id is known.
@@ -1866,18 +1921,28 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
             user_live = sum(
                 1 for s in sessions.values()
                 if str(s.get('user_id')) == str(user_id))
-            if user_live >= config.MAX_SESSIONS_PER_USER:
+            if (user_live + _pending_by_user[str(user_id)]
+                    >= config.MAX_SESSIONS_PER_USER):
                 return None, "Per-user session limit reached"
+            _pending_by_user[str(user_id)] += 1
 
-    transport_result, error = _build_transport(
-        host, port, username,
-        password=password, key_path=key_path, key_content=key_content,
-        proxy_jump_host=proxy_jump_host, proxy_jump_port=proxy_jump_port,
-        proxy_jump_username=proxy_jump_username,
-        proxy_jump_password=proxy_jump_password,
-        proxy_jump_key_content=proxy_jump_key_content,
-        use_tmux=use_tmux, reconnect_tmux_name=reconnect_tmux_name,
-        auth_type=auth_type, login_shell=login_shell, on_progress=on_progress)
+    try:
+        transport_result, error = _build_transport(
+            host, port, username,
+            password=password, key_path=key_path, key_content=key_content,
+            proxy_jump_host=proxy_jump_host, proxy_jump_port=proxy_jump_port,
+            proxy_jump_username=proxy_jump_username,
+            proxy_jump_password=proxy_jump_password,
+            proxy_jump_key_content=proxy_jump_key_content,
+            use_tmux=use_tmux, reconnect_tmux_name=reconnect_tmux_name,
+            auth_type=auth_type, login_shell=login_shell,
+            on_progress=on_progress)
+    finally:
+        if user_id is not None:
+            with sessions_lock:
+                _pending_by_user[str(user_id)] -= 1
+                if not _pending_by_user[str(user_id)]:
+                    del _pending_by_user[str(user_id)]
     if error:
         return None, error
 
@@ -4414,12 +4479,6 @@ def close_session(session_id, kill_tmux=False, expected_session=None):
         # All network I/O happens after removing the session from the shared
         # registry, so a slow or half-open SSH transport cannot block unrelated
         # session operations behind sessions_lock.
-        try:
-            from .sftp_handler import close_sftp_cache
-            close_sftp_cache(session_id, expected_owner=sftp_owner)
-        except Exception as e:
-            log_debug(f"Error closing SFTP cache", session_id=session_id, error=str(e))
-
         if kill_tmux and session.get('use_tmux') and session.get('tmux_session_name') and session['client']:
             kill_channel = None
             try:
@@ -4476,6 +4535,14 @@ def close_session(session_id, kill_tmux=False, expected_session=None):
                 session['bastion_client'].close()
             except Exception as e:
                 log_debug(f"Error closing jump host client", session_id=session_id, error=str(e))
+
+        # Last, because it waits for the file operation running on this session:
+        # closing the client above is what ends that operation.
+        try:
+            from .sftp_handler import close_sftp_cache
+            close_sftp_cache(session_id, expected_owner=sftp_owner)
+        except Exception as e:
+            log_debug(f"Error closing SFTP cache", session_id=session_id, error=str(e))
 
         return True
     except Exception as e:

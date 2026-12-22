@@ -7,7 +7,8 @@ from datetime import datetime, timezone
 from .audit_logger import log_error
 from .key_encryption import decrypt_key_content, encrypt_key_content
 from .post_connect_manager import validate_configuration
-from .storage_utils import storage_lock, atomic_write_json
+from .storage_utils import (LimitExceeded, atomic_write_json, check_room,
+                            check_text, storage_lock)
 from .startup_commands import normalize_startup_commands
 
 
@@ -83,6 +84,7 @@ def save_profiles(user_id, profiles):
         log_error(f"Error saving profiles", user_id=user_id, error=str(e))
         return False
 
+MAX_PROFILES = 200
 SECRET_FIELDS = {'password': 'password_enc', 'jump_password': 'jump_password_enc'}
 MAX_SECRET_LENGTH = 1024
 
@@ -261,6 +263,8 @@ def _validate_profile_payload(user_id, payload):
     key_id = payload.get('key_id')
     if auth_type == 'key' and not key_id:
         return None, 'key_id required for key authentication'
+    if auth_type == 'key':
+        check_text('SSH key id', key_id, 64)
 
     post_connect, error = validate_configuration(user_id, payload)
     if error:
@@ -324,6 +328,7 @@ def upsert_profile(user_id, payload, preserve_legacy_fallback=False):
                     else:
                         return None, 'Profile not found'
                 else:
+                    check_room(profiles, 'profiles', MAX_PROFILES)
                     result = {
                         **validated,
                         'id': str(uuid.uuid4()),
@@ -335,6 +340,8 @@ def upsert_profile(user_id, payload, preserve_legacy_fallback=False):
                 if save_profiles(user_id, profiles):
                     return result, None
                 return None, 'Failed to save profile'
+    except LimitExceeded as exc:
+        return None, str(exc)
     except Exception as exc:
         log_error('Error saving profile', user_id=user_id, error=str(exc))
         return None, 'Failed to save profile'

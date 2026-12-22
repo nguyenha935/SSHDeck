@@ -358,6 +358,8 @@ def test_direct_password_connect_preserves_connect_contract(monkeypatch):
         # Connect and nothing happens". Both clocks share the connect budget.
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        # Restated: the transport that gives late-confirmed channels back.
+        'transport_factory': ssh_manager.SSHTransport,
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'secret',
@@ -474,6 +476,8 @@ def test_tailscale_tmux_uses_the_shared_utf8_session_env(monkeypatch):
         # Connect and nothing happens". Both clocks share the connect budget.
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        # Restated: the transport that gives late-confirmed channels back.
+        'transport_factory': ssh_manager.SSHTransport,
         'auth_strategy': strategy,
     }
     assert ssh_manager.sessions[session_id]['auth_type'] == 'tailscale'
@@ -1703,6 +1707,8 @@ def test_proxy_jump_password_opens_direct_tcpip_channel(monkeypatch):
         # Connect and nothing happens". Both clocks share the connect budget.
         'banner_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
         'auth_timeout': ssh_manager.config.SSH_CONNECT_TIMEOUT,
+        # Restated: the transport that gives late-confirmed channels back.
+        'transport_factory': ssh_manager.SSHTransport,
         'look_for_keys': False,
         'allow_agent': False,
         'password': 'jump-password',

@@ -89,29 +89,45 @@ class SocketPollingSizeGuard:
     ``max_unauth_bytes`` (default 64 KiB) with HTTP 413 without reading the
     body when Content-Length exceeds the cap, and aborts chunked/dishonest
     streams at byte ``max_unauth_bytes + 1``.
+
+    A WebSocket is asked who it is at the handshake, ``signed_in(environ)``,
+    and refused with 401 otherwise: every frame on it is decoded under the
+    signed-in limit (SOCKETIO_MAX_HTTP_BUFFER_SIZE) from the first one, before
+    any connect packet has said who sent it. The page itself starts on polling,
+    so one whose sign-in lapsed still gets its `unauthenticated` answer there.
     """
 
-    def __init__(self, wsgi_app, max_unauth_bytes=65536, url_prefix=''):
+    def __init__(self, wsgi_app, max_unauth_bytes=65536, url_prefix='',
+                 signed_in=lambda environ: False):
         self.wsgi_app = wsgi_app
         self.max_unauth_bytes = int(max_unauth_bytes)
+        self.signed_in = signed_in
         prefix = (url_prefix or '').rstrip('/')
-        self._targets = {'/socket.io'}
-        if prefix:
-            self._targets.add(f'{prefix}/socket.io')
+        # Engine.IO answers everything below its path, not that path alone.
+        self._targets = ('/socket.io/', f'{prefix}/socket.io/')
 
     @staticmethod
-    def _reject_413(start_response):
-        body = b'{"error":"Payload too large"}'
-        start_response('413 Payload Too Large', [
+    def _reject(start_response, status, body):
+        start_response(status, [
             ('Content-Type', 'application/json'),
             ('Content-Length', str(len(body))),
         ])
         return [body]
 
+    def _reject_413(self, start_response):
+        return self._reject(start_response, '413 Payload Too Large',
+                            b'{"error":"Payload too large"}')
+
     def __call__(self, environ, start_response):
         method = (environ.get('REQUEST_METHOD') or '').upper()
-        path = (environ.get('PATH_INFO') or '').rstrip('/')
-        if method == 'POST' and path in self._targets:
+        path = environ.get('PATH_INFO') or ''
+        if not f'{path}/'.startswith(self._targets):
+            return self.wsgi_app(environ, start_response)
+        if ((environ.get('HTTP_UPGRADE') or '').lower() == 'websocket'
+                and not self.signed_in(environ)):
+            return self._reject(start_response, '401 Unauthorized',
+                                b'{"error":"Sign in first"}')
+        if method == 'POST':
             from .socket_events import is_authenticated_eio_sid
             qs = parse_qs(environ.get('QUERY_STRING') or '', keep_blank_values=False)
             sids = qs.get('sid') or []
@@ -319,12 +335,19 @@ def create_app():
         engineio_logger=False
     )
 
+    def signed_in(environ):
+        """Whether the session or remember cookie of this request names a user,
+        by the same rules as every page."""
+        with app.request_context(environ):
+            return current_user.is_authenticated
+
     # WSGI chain (inner -> outer):
     # Flask app -> _SocketIOMiddleware -> SocketPollingSizeGuard -> outer ProxyFix.
     app.wsgi_app = SocketPollingSizeGuard(
         app.wsgi_app,
         max_unauth_bytes=config.SOCKETIO_UNAUTH_MAX_BODY,
         url_prefix=url_prefix,
+        signed_in=signed_in,
     )
     if trusted_proxies > 0:
         app.wsgi_app = ProxyFix(

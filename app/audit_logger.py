@@ -111,7 +111,7 @@ def log_info(message, **kwargs):
         record = logging.LogRecord(
             'sshdeck', logging.INFO, '', 0, safe_message, (), None
         )
-        record.extra_data = kwargs
+        record.extra_data = _sanitize_extra(kwargs)
         app_logger.handle(record)
     else:
         app_logger.info(safe_message)
@@ -123,7 +123,7 @@ def log_warning(message, **kwargs):
         record = logging.LogRecord(
             'sshdeck', logging.WARNING, '', 0, safe_message, (), None
         )
-        record.extra_data = kwargs
+        record.extra_data = _sanitize_extra(kwargs)
         app_logger.handle(record)
     else:
         app_logger.warning(safe_message)
@@ -135,7 +135,7 @@ def log_error(message, exc_info=False, **kwargs):
         record = logging.LogRecord(
             'sshdeck', logging.ERROR, '', 0, safe_message, (), None
         )
-        record.extra_data = kwargs
+        record.extra_data = _sanitize_extra(kwargs)
         if exc_info:
             import sys
             record.exc_info = sys.exc_info()
@@ -150,7 +150,7 @@ def log_debug(message, **kwargs):
         record = logging.LogRecord(
             'sshdeck', logging.DEBUG, '', 0, safe_message, (), None
         )
-        record.extra_data = kwargs
+        record.extra_data = _sanitize_extra(kwargs)
         app_logger.handle(record)
     else:
         app_logger.debug(safe_message)
@@ -166,6 +166,12 @@ def _sanitize_log_value(value):
     s = str(value)
     s = s.replace('\n', '\\n').replace('\r', '\\r').replace('\x00', '\\x00')
     return s[:512]
+
+def _sanitize_extra(values):
+    """Structured values under the message's own rule; numbers and nested data
+    are the caller's, which bounds them."""
+    return {key: _sanitize_log_value(value) if isinstance(value, str) else value
+            for key, value in values.items()}
 
 def log_login_attempt(username, success, ip_address, user_agent=None):
     status = "SUCCESS" if success else "FAILED"

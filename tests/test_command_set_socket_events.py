@@ -559,10 +559,9 @@ def test_unresolvable_saved_set_stops_before_connection_validation(
         if mode == 'missing_reference':
             assert command_manager.save_user_commands(user_id, []) is True
         else:
-            assert command_manager.update_user_command(
-                user_id, command['id'], 'Mutable', 'x' * 4097, '',
-                'Mutable command', ['all'], 'custom'
-            ) is True
+            # Written to storage: a command stored before the limit on writes.
+            assert command_manager.save_user_commands(
+                user_id, [{**command, 'command': 'x' * 4097}]) is True
 
     monkeypatch.setattr(
         socket_events,

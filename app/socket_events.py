@@ -18,7 +18,7 @@ from .tailscale_ssh import (
     profile_is_authorized_for_launch,
     validate_tailscale_ssh_access,
 )
-from .storage_utils import storage_lock
+from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
 from . import binary_transfer, connection_pool
 import base64
@@ -913,7 +913,9 @@ def handle_ssh_connect(data, current_user=None):
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
-        # check took goes back first (models.release_db_connection).
+        # check took goes back first. The id is read before that: a read after
+        # it takes a connection again (models.release_db_connection).
+        user_id = current_user.id
         release_db_connection()
         session_id, error = ssh_manager.create_ssh_connection(
             host=host,
@@ -923,7 +925,7 @@ def handle_ssh_connect(data, current_user=None):
             key_content=key_content,
             socketio_instance=socketio,
             app=current_app._get_current_object(),
-            user_id=current_user.id,
+            user_id=user_id,
             proxy_jump_host=bastion_host,
             proxy_jump_port=bastion_port,
             proxy_jump_username=bastion_username,
@@ -1357,6 +1359,10 @@ def handle_ssh_reconnect(data, current_user=None):
         if claimed and session_id:
             ssh_manager.end_reconnect(session_id)
 
+# One `ssh_input` event. A paste is one event, so this is also the largest paste.
+SSH_INPUT_MAX_CHARS = 1024 * 1024
+
+
 @socketio.on('ssh_input')
 def handle_ssh_input(data=None):
     """Handle user input to SSH session, in the order the events arrived.
@@ -1419,6 +1425,13 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         if not isinstance(input_data, str):
             return
 
+        if len(input_data) > SSH_INPUT_MAX_CHARS:
+            emit('ssh_error', {
+                'error': 'Too much text at once (at most 1 MB)',
+                'code': 'input_too_large', 'session_id': session_id})
+            return
+
+        release_db_connection()
         if data.get('leave_scroll') is True:
             try:
                 ssh_manager.exit_tmux_copy_mode(session_id)
@@ -1558,6 +1571,7 @@ def handle_ssh_resize(data, current_user=None):
         if not verify_session_ownership(session_id, current_user.id):
             return
 
+        release_db_connection()
         ok, error = ssh_manager.resize_session_view(
             session_id, request.sid, cols, rows, socketio_instance=socketio)
         if not ok:
@@ -1616,6 +1630,7 @@ def handle_view_attach(data, current_user=None):
                                    'shared': True})
             return
 
+        release_db_connection()
         if data.get('history'):
             chunks, meta = prepare_attach_replay(session_id, True)
             if chunks:
@@ -1666,6 +1681,7 @@ def handle_view_detach(data, current_user=None):
                 continue
             if not verify_session_ownership(session_id, current_user.id):
                 continue
+            release_db_connection()
             ssh_manager.close_session_view(session_id, request.sid,
                                            reason='client detached',
                                            socketio_instance=socketio)
@@ -1709,6 +1725,7 @@ def handle_ssh_disconnect(data, current_user=None):
         live = ssh_manager.get_session(session_id) is not None
         killed, kill_error = False, None
         if persistent and live:
+            release_db_connection()
             killed, kill_error = ssh_manager.kill_tmux_session(session_id)
         keep_row = persistent and live and not killed
         if ssh_session:
@@ -1842,6 +1859,7 @@ def handle_tmux_orphans_list(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id,
                                     'error': 'Session is not a live tmux session'})
         return
+    release_db_connection()
     ok, error, rows = ssh_manager.list_tmux_sessions(session_id)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'error': error})
@@ -1881,6 +1899,7 @@ def handle_tmux_orphan_kill(data, current_user=None):
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
                                     'error': 'That tmux session belongs to a saved session'})
         return
+    release_db_connection()
     ok, error = ssh_manager.kill_tmux_session(session_id, name)
     if not ok:
         emit('tmux_orphans_error', {'session_id': session_id, 'name': name,
@@ -2164,15 +2183,6 @@ def handle_upload_key(data, current_user=None):
             emit('error', {'error': 'Name and key content required'})
             return
 
-        # SSH private keys are a few KB at most; reject oversized input outright
-        # so a client cannot force large writes to disk.
-        if len(name) > 128:
-            emit('error', {'error': 'Key name too long (max 128 characters)'})
-            return
-        if len(key_content) > 64 * 1024:
-            emit('error', {'error': 'Key content too large (max 64KB)'})
-            return
-
         key_meta, error = key_manager.save_key(current_user.id, name, key_content)
         if error:
             log_key_upload(current_user.username, name, False, request.remote_addr)
@@ -2284,6 +2294,7 @@ def handle_list_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             files, error = sftp_handler.list_directory_exec(
                 session_id, remote_path)
         else:
@@ -2418,8 +2429,7 @@ def handle_save_notepad(data, current_user=None):
     """
     try:
         text = data.get('text', '')
-        if len(text) > 100000:
-            return {'error': 'Notepad content too large (max 100KB)'}
+        check_text('Notepad content', text, 100000)
 
         base_revision = data.get('base_revision')
         mode = data.get('mode', 'global')
@@ -2442,6 +2452,8 @@ def handle_save_notepad(data, current_user=None):
                  skip_sid=request.sid)
         # The saver gets the result -- applied or stale -- through the ack.
         return payload
+    except LimitExceeded as e:
+        return {'error': str(e)}
     except Exception as e:
         log_error("Failed to save notepad", error=str(e))
         return {'error': 'Failed to save notepad'}
@@ -2475,6 +2487,7 @@ def handle_get_terminal_line(data, current_user=None):
         emit('error', {'error': 'Unauthorized access to session'})
         return
 
+    release_db_connection()
     ok, reason, pending = ssh_manager.read_tmux_pending_line(session_id)
     if not ok:
         emit('terminal_line_unavailable',
@@ -2664,6 +2677,7 @@ def handle_screen_diagnostic(data, current_user=None):
     tail = tail[-SCREEN_DIAGNOSTIC_TAIL_MAX:] if isinstance(tail, str) else ''
     engine = data.get('engine')
     engine = _bounded_engine_report(engine if isinstance(engine, dict) else {})
+    release_db_connection()
     host = ssh_manager.capture_screen_for_diagnostic(session_id)
     record = {
         'version': 1,
@@ -2738,6 +2752,9 @@ def handle_add_command(data, current_user=None):
         handle_list_commands({}, current_user=current_user)
         return {'success': True, 'command': new_cmd}
 
+    except LimitExceeded as e:
+        emit('error', {'error': str(e)})
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to add command", error=str(e))
         emit('error', {'error': 'Failed to add command'})
@@ -2772,6 +2789,9 @@ def handle_update_command(data, current_user=None):
         else:
             emit('error', {'error': 'Failed to update command'})
 
+    except LimitExceeded as e:
+        emit('error', {'error': str(e)})
+        return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to update command", error=str(e))
         emit('error', {'error': 'Failed to update command'})
@@ -3370,13 +3390,15 @@ def handle_quick_connect(data, current_user=None):
                 emit('quick_connect_error', {'error': f'SSH key error: {key_error}'})
                 return
 
+        user_id = str(current_user.id)
+        release_db_connection()
         connection_id, error = connection_pool.temp_connection_pool.create_connection(
             host=host,
             port=port,
             username=username,
             password=password,
             key_content=key_content,
-            user_id=str(current_user.id)
+            user_id=user_id
         )
 
         if password:
@@ -3650,6 +3672,7 @@ def handle_get_home_directory(data, current_user=None):
             emit('error', {'error': 'Invalid listing transport'})
             return
         if transport == 'exec':
+            release_db_connection()
             home_path, error = sftp_handler.get_home_directory_exec(session_id)
         else:
             home_path, error = sftp_handler.get_home_directory(session_id)

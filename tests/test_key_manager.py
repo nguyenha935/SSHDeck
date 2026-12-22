@@ -120,6 +120,70 @@ def test_load_key_summaries_marks_missing_key_file_unusable(
         assert 'usable' not in key_manager.load_keys(user_id)[0]
 
 
+def test_listing_keys_parses_each_one_only_once(
+        app, ed25519_private_key_pem, monkeypatch):
+    """Parsing stops the whole server: 0.2 s for an RSA key of 4096 bits, 3 s at
+    8192 (measured on the host), and the page lists its keys on every load."""
+    from app import key_encryption, key_manager
+
+    user_id = create_user(app, username='key-parse-user')
+    original = key_manager.identify_private_key
+    parsed = []
+    monkeypatch.setattr(key_manager, 'identify_private_key',
+                        lambda content: parsed.append(1) or original(content))
+    with app.app_context():
+        for name in ('a', 'b', 'c'):
+            assert key_manager.save_key(user_id, name, ed25519_private_key_pem)[1] is None
+        assert len(parsed) == 3
+
+        def usable():
+            return [key['usable'] for key in key_manager.load_key_summaries(user_id)]
+
+        assert usable() == usable() == [True] * 3
+        assert len(parsed) == 3
+
+        # Keys stored before this was recorded: once more, then never again.
+        old = key_manager.load_keys(user_id)
+        for key in old:
+            del key['verified']
+        key_manager.save_keys(user_id, old)
+        assert usable() == usable() == [True] * 3
+        assert len(parsed) == 6
+
+        # What cannot be read must not be offered, however often it was parsed.
+        path = Path(key_manager.get_key_path(user_id, old[0]['id']))
+        path.write_bytes(key_encryption.Fernet(
+            key_encryption.Fernet.generate_key()).encrypt(b'under another SECRET_KEY'))
+        assert usable() == [False, True, True]
+        assert len(parsed) == 6
+
+
+def test_a_secret_key_change_marks_every_stored_key_unusable(
+        app, ed25519_private_key_pem, monkeypatch):
+    from app import key_encryption, key_manager
+
+    user_id = create_user(app, username='key-secret-user')
+    with app.app_context():
+        assert key_manager.save_key(user_id, 'k', ed25519_private_key_pem)[1] is None
+        monkeypatch.setattr(key_encryption.config, 'SECRET_KEY', 'another-secret-key')
+        assert [key['usable'] for key in key_manager.load_key_summaries(user_id)] == [False]
+
+
+def test_a_key_too_large_to_check_is_refused_unparsed(app, monkeypatch):
+    from app import key_manager
+
+    user_id = create_user(app, username='key-size-user')
+
+    def parsed(content):
+        raise AssertionError('an oversized key was parsed')
+
+    monkeypatch.setattr(key_manager, 'identify_private_key', parsed)
+    with app.app_context():
+        key, error = key_manager.save_key(user_id, 'big', 'x' * (8 * 1024 + 1))
+        assert key is None and error == 'Key content must be 8192 characters or fewer'
+        assert key_manager.load_keys(user_id) == []
+
+
 def test_load_key_summaries_derives_user_key_once(
         app, rsa_private_key_pem, monkeypatch):
     from app import key_encryption, key_manager
