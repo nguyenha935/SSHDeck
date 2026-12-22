@@ -36,6 +36,8 @@ INTERNAL = ['127.0.0.1', 'localhost', '::1', '10.0.0.5', '192.168.1.10',
 def data_dir(tmp_path, monkeypatch):
     give_folders(tmp_path, monkeypatch, 1, 2, 3)
     monkeypatch.setattr(config, 'SSH_CONNECT_TIMEOUT', 3)
+    # The accounts above are fixed; other tests took rights from the same ids.
+    monkeypatch.setattr(ssh_target, '_revocations', {})
     return tmp_path
 
 
