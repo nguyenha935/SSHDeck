@@ -20,7 +20,7 @@ import paramiko
 from datetime import datetime, timedelta
 import config
 from .ssh_manager import (HostKeyChanged, SSHTransport, host_key_client,
-                          revocation_count)
+                          revocation_count, tune_transport)
 from .ssh_key_loader import load_private_key as _load_private_key
 from .ssh_target import (INTERNAL_ADDRESS_ERROR, InternalAddressError,
                          open_public_socket)
@@ -139,10 +139,7 @@ class TemporaryConnectionPool:
                 connect_kwargs['sock'] = open_public_socket(
                     host, port, config.SSH_CONNECT_TIMEOUT)
             client.connect(**connect_kwargs)
-
-            transport = client.get_transport()
-            if transport:
-                transport.set_keepalive(30)
+            tune_transport(client)
 
             # Do NOT request SFTP during connection setup. The dual-pane S2S
             # File Transfer route uses this authenticated SSH connection's exec

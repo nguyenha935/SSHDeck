@@ -1539,6 +1539,23 @@ def host_key_client(host, port, jump_host=None, jump_port=None):
     return client, name
 
 
+def tune_transport(client):
+    """Set keepalive and TCP_NODELAY on a client that just connected.
+
+    Returns its transport. Without TCP_NODELAY, Nagle holds the tail of every
+    SFTP request until the segment before it is acknowledged, up to 40 ms each
+    time. Behind a jump host `sock` is a channel of the bastion's transport and
+    has no socket options; the bastion's own socket gets them.
+    """
+    transport = client.get_transport()
+    if transport:
+        transport.set_keepalive(30)
+        sock = getattr(transport, 'sock', None)
+        if hasattr(sock, 'setsockopt'):
+            sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+    return transport
+
+
 def _exec_on_transport(transport, command, timeout=10.0):
     """Run one short command on a transport that has NO session record yet.
 
@@ -1706,9 +1723,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
                 bastion_auth['sock'] = open_public_socket(
                     proxy_jump_host, proxy_jump_port or 22, config.SSH_CONNECT_TIMEOUT)
             bastion_client.connect(**bastion_auth)
-            bastion_transport = bastion_client.get_transport()
-            if bastion_transport:
-                bastion_transport.set_keepalive(30)
+            bastion_transport = tune_transport(bastion_client)
             log_info("Jump host connection established", bastion=proxy_jump_host)
             # The target is what fails here, so it fails in the words a direct
             # connection uses; a jump host that went away itself is not that.
@@ -1761,9 +1776,7 @@ def _build_transport(host, port, username, password=None, key_path=None, key_con
             auth_kwargs['sock'] = sock
         client.connect(**auth_kwargs)
 
-        transport = client.get_transport()
-        if transport:
-            transport.set_keepalive(30)
+        transport = tune_transport(client)
 
         # ONE probe round trip for EVERY session, tmux or not. The `locale -a`
         # half decides whether multi-byte input survives, and that question is

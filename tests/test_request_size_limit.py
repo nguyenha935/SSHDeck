@@ -265,11 +265,13 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
 
     written = {}
     class FakeRF:
+        _reqs = ()
         def __init__(self, path):
             self.path = path
             written[path] = bytearray()
         def __enter__(self): return self
         def __exit__(self, *a): return False
+        def set_pipelined(self, on): pass
         def write(self, data): written[self.path].extend(data)
     # RESTATED: an upload lands in a temp file and is renamed, so the fake
     # server has those calls too.
@@ -282,9 +284,9 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
 
     @contextmanager
     def fake_sess(_sid):
-        yield FakeSFTP(), 'session'
+        yield FakeSFTP()
 
-    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', fake_sess)
 
     # 0-byte upload succeeds cleanly without ZeroDivisionError.
     resp = signed_in.post('/api/upload', data={
@@ -338,6 +340,7 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
     written = {}
 
     class FakeRF:
+        _reqs = ()
         def __init__(self, path):
             self.path = path
             written[path] = bytearray()
@@ -348,6 +351,9 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
         def __exit__(self, *a):
             return False
 
+        def set_pipelined(self, on):
+            pass
+
         def write(self, data):
             written[self.path].extend(data)
 
@@ -357,9 +363,9 @@ def test_api_upload_rejects_oversized_seekable_payload_before_opening_remote_fil
 
     @contextmanager
     def fake_sess(_sid):
-        yield FakeSFTP(), 'session'
+        yield FakeSFTP()
 
-    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_sess)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', fake_sess)
 
     from flask import request as flask_request
 

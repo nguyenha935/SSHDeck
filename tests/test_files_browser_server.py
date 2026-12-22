@@ -179,7 +179,7 @@ def test_an_existing_name_is_refused_and_said_so(fake, call):
 
 def listing(monkeypatch, entries, links):
     server = FakeSFTP({}, links)
-    server.listdir_attr = lambda path: entries
+    server.entries = lambda path: (entry for entry in entries)
 
     @contextmanager
     def session(session_id):

@@ -877,6 +877,11 @@ class SFTPFileManager {
                     if (visible) {
                         this.updatePathInput(pane, data.path);
                         this.renderPane(pane);
+                        if (data.truncated) {
+                            this.showNotification(
+                                this.t('fm.listingCut', 'Only the first {count} entries are shown')
+                                    .replace('{count}', state.files.length), 'warning');
+                        }
                     }
                 }
             });
@@ -934,10 +939,6 @@ class SFTPFileManager {
 
         this.socket.on('file_progress', (data) => {
             this.updateTransferProgress(data);
-        });
-
-        this.socket.on('file_download_ready_binary', (data) => {
-            this.handleDownloadReady(data);
         });
 
         /*
@@ -2969,7 +2970,7 @@ class SFTPFileManager {
                     break;
 
                 case 'ssh-to-browser-local':
-                    await this.transferSSHToBrowser(sourcePath, source, item.name);
+                    await this.transferSSHToBrowser(sourcePath, source, item);
                     break;
 
                 case 'ssh-to-ssh': {
@@ -3061,32 +3062,17 @@ class SFTPFileManager {
         }
     }
 
-    async transferSSHToBrowser(sourcePath, sourcePane, filename) {
-        const sessionId = sourcePane.sessionId || sourcePane.connectionId;
-
-        this.pendingBrowserDownload = {
-            filename: filename,
-            callback: async (data) => {
-                try {
-                    await this.browserFS.writeFile(filename, data);
-                    this.showNotification(`${this.t('fm.saved', 'Saved')}: ${filename}`, 'success');
-                    await this.refreshBrowserPane(this.activePane === 'left' ? 'right' : 'left');
-                } catch (e) {
-                    this.showNotification(`${this.t('fm.failedToSave', 'Failed to save')} ${filename}: ${e.message}`, 'error');
+    async transferSSHToBrowser(sourcePath, sourcePane, item) {
+        await this.trackDownload(
+            sourcePane.sessionId || sourcePane.connectionId, sourcePath,
+            this.downloadName(item), async (link) => {
+                const response = await fetch(FileTransferManager.downloadUrl(link));
+                // A refused link has its reason sent to the row.
+                if (response.ok) {
+                    await this.browserFS.writeStream(link.filename, response.body);
                 }
-            }
-        };
-
-        this.socket.emit('download_file_binary', {
-            session_id: sessionId,
-            remote_path: sourcePath
-        });
-
-        this.queueTransfer({
-            type: 'download',
-            filename: filename,
-            sourcePath: sourcePath
-        });
+            });
+        await this.refreshBrowserPane('right');
     }
 
     /*
@@ -3527,7 +3513,9 @@ class SFTPFileManager {
     async processTransferQueue() {
         if (this.isTransferring) return;
 
-        const pending = this.transferQueue.find(t => t.status === 'pending');
+        // Downloads run and wait by themselves (trackDownload).
+        const pending = this.transferQueue.find(
+            t => t.status === 'pending' && t.type !== 'download');
         if (!pending) return;
 
         this.isTransferring = true;
@@ -3543,31 +3531,14 @@ class SFTPFileManager {
     }
 
     updateTransferProgress(data) {
-        const transfer = this.transferQueue.find(t =>
-            t.status === 'active' &&
-            (t.filename === data.filename || t.id === data.transfer_id)
-        );
+        const transfer = this.transferQueue.find(t => t.status === 'active'
+            && (data.transfer_id ? t.id === data.transfer_id
+                : t.type === data.type && t.filename === data.filename));
 
         if (transfer) {
             transfer.progress = data.percent || 0;
             if (data.skipped) transfer.skipped = data.skipped;
             this.renderTransferQueue();
-        }
-    }
-
-    completeTransfer(data, type) {
-        const transfer = this.transferQueue.find(t =>
-            t.status === 'active' && t.type === type
-        );
-
-        if (transfer) {
-            transfer.status = 'complete';
-            transfer.progress = 100;
-            this.activeTransfers.delete(transfer.id);
-            this.isTransferring = false;
-            this.renderTransferQueue();
-            this.refreshOpenPanes();
-            setTimeout(() => this.processTransferQueue(), 100);
         }
     }
 
@@ -3670,8 +3641,8 @@ class SFTPFileManager {
             return;
         }
         if (transfer.type !== 's2s') {
-            // Browser<->server transfers are owned by FileTransferManager and
-            // have no server-side cancel event in this build; nothing to emit.
+            // An upload has no cancel event on the server, and a download is
+            // cancelled in the browser's own list of downloads.
             return;
         }
         this.socket.emit('cancel_transfer', {
@@ -3686,8 +3657,8 @@ class SFTPFileManager {
         });
     }
 
-    // Same monotonic guard as the s2s terminals: these are reached by upload and
-    // download completion paths, which can also fire after a row already ended.
+    // Same monotonic guard as the s2s terminals: these are reached by the upload
+    // completion path, which can also fire after a row already ended.
     completeTransferById(transferId) {
         const transfer = this.findTerminalizableTransfer(transferId);
         if (!transfer) {
@@ -3733,69 +3704,49 @@ class SFTPFileManager {
         this.showNotification(`${this.t('fm.downloading', 'Downloading')} ${items.length} ${this.t('fm.items', 'item(s)')}...`, 'info');
 
         for (const item of items) {
-            const filePath = this.joinPath(state.path, item.name);
-            if (item.is_dir) {
-                this.downloadFolderToBrowser(sessionId, filePath, item.name);
-            } else {
-                this.downloadFileToBrowser(sessionId, filePath, item.name);
-            }
+            this.downloadItem(sessionId, this.joinPath(state.path, item.name),
+                this.downloadName(item));
         }
     }
 
-    downloadFileToBrowser(sessionId, remotePath, filename) {
+    // A folder arrives as a ZIP.
+    downloadName(item) {
+        return item.is_dir ? `${item.name}.zip` : item.name;
+    }
+
+    downloadItem(sessionId, remotePath, filename) {
         this.showNotification(`${this.t('fm.downloading', 'Downloading')}: ${filename}...`, 'info');
-
-        this.queueTransfer({
-            type: 'download',
-            filename: filename,
-            sourcePath: remotePath,
-            size: 0
-        });
-
-        this.socket.emit('download_file_binary', {
-            session_id: sessionId,
-            remote_path: remotePath
-        });
+        return this.trackDownload(sessionId, remotePath, filename);
     }
 
-    downloadFolderToBrowser(sessionId, remotePath, folderName) {
-        this.showNotification(`${this.t('fm.downloadingFolder', 'Downloading folder')}: ${folderName}...`, 'info');
-
-        this.queueTransfer({
-            type: 'download',
-            filename: `${folderName}.zip`,
-            sourcePath: remotePath,
-            size: 0
-        });
-
-        this.socket.emit('download_folder_binary', {
-            session_id: sessionId,
-            remote_path: remotePath
-        });
-    }
-
-    async handleDownloadReady(data) {
-        if (data.for_preview) {
-            return;
+    /*
+     * trackDownload -- one download and its row in the transfer list.
+     *
+     * The row is closed by the outcome of its own request, never by a match on
+     * type or name: several run at once, and any of them can be refused.
+     */
+    async trackDownload(sessionId, remotePath, filename, save) {
+        const row = { type: 'download', filename, sourcePath: remotePath, size: 0 };
+        this.queueTransfer(row);
+        const show = (change) => {
+            if (this.isTerminalStatus(row.status)) return;
+            Object.assign(row, change);
+            this.renderTransferQueue();
+        };
+        try {
+            const outcome = await FileTransferManager.download(sessionId, remotePath, {
+                onStart: () => show({ status: 'active' }),
+                onProgress: progress => show({ progress }),
+                save,
+            });
+            show({ status: outcome.status, progress: 100 });
+            this.showNotification(...FileTransferManager.downloadNotice(outcome));
+        } catch (error) {
+            show({ status: 'error', error: error.message });
+            this.showNotification(
+                `${this.t('fm.transferFailed', 'Transfer failed')}: ${filename}: ${error.message}`,
+                'error');
         }
-
-        if (this.pendingBrowserDownload && this.pendingBrowserDownload.filename === data.filename) {
-            await this.pendingBrowserDownload.callback(data.file_data);
-            this.pendingBrowserDownload = null;
-            this.completeTransfer(data, 'download');
-            return;
-        }
-
-        const blob = new Blob([data.file_data]);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = data.filename;
-        a.click();
-        URL.revokeObjectURL(url);
-
-        this.showNotification(`${this.t('fm.downloaded', 'Downloaded')}: ${data.filename}`, 'success');
-        this.completeTransfer(data, 'download');
     }
 
     renderTransferQueue() {
@@ -3830,9 +3781,9 @@ class SFTPFileManager {
 
         /*
          * The Cancel control renders for s2s rows ONLY (owner ruling,
-         * Entry 40). Browser upload/download rows are owned by
-         * FileTransferManager and have no server-side cancel event in this build,
-         * so a Cancel button on them was a control that did nothing when pressed.
+         * Entry 40). An upload has no cancel event on the server, and a download
+         * is cancelled in the browser's own list of downloads, so a Cancel button
+         * on those rows was a control that did nothing when pressed.
          */
         container.innerHTML = this.transferQueue.slice(-20).map(t => `
             <div class="fm-transfer-item ${t.status}" data-transfer-type="${this.escapeHtml(String(t.type || ''))}">

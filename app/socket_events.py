@@ -11,7 +11,7 @@ from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
                             effective_notepad_mode, stored_notepad_mode)
 from .audit_logger import (log_info, log_warning, log_error, log_debug,
                               log_ssh_connection, log_ssh_disconnect,
-                              log_file_upload, log_file_download,
+                              log_file_upload,
                               log_key_upload, log_key_delete,
                               log_tailscale_ssh_usage)
 from .tailscale_ssh import (
@@ -23,8 +23,7 @@ from .ssh_target import (INTERNAL_ADDRESS_ERROR,
                          is_valid_host as _is_valid_host)
 from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
-from . import binary_transfer, connection_pool
-import base64
+from . import connection_pool, downloads
 import json
 import os
 import posixpath
@@ -34,25 +33,6 @@ from datetime import datetime, timezone
 from pathlib import Path
 import config
 
-
-class DownloadSizeLimitExceeded(Exception):
-    """Raised before a download writes more than its configured byte cap."""
-
-
-def _copy_file_with_limit(source, destination, max_bytes):
-    """Copy a binary stream while enforcing a hard maximum byte count."""
-    copied = 0
-    while True:
-        chunk = source.read(65536)
-        if not chunk:
-            return copied
-        next_size = copied + len(chunk)
-        if next_size > max_bytes:
-            raise DownloadSizeLimitExceeded(
-                f'download exceeds configured limit of {max_bytes} bytes'
-            )
-        destination.write(chunk)
-        copied = next_size
 
 def _validate_ssh_params(host, port, username, allow_internal=False,
                          allow_tailnet=False):
@@ -2175,48 +2155,6 @@ def handle_delete_key(data, current_user=None):
     except Exception as e:
         emit('error', {'error': 'Failed to delete key'})
 
-@socketio.on('download_file')
-@socket_login_required
-def handle_download_file(data, current_user=None):
-    """Handle file download via SFTP."""
-    try:
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for file download'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session'})
-                return
-
-        result, error = sftp_handler.download_file_chunked(
-            session_id=session_id,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            emit('error', {'error': f'Download failed: {error}'})
-        else:
-            file_bytes = b''.join(result['chunks'])
-            file_data = base64.b64encode(file_bytes).decode('utf-8')
-
-            emit('file_download_ready', {
-                'filename': result['filename'],
-                'file_data': file_data,
-                'size': result['size']
-            })
-            log_file_download(current_user.username, target_host='via-sftp', filename=result['filename'],
-                            size=result['size'], success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        emit('error', {'error': 'Download failed'})
-
 @socketio.on('list_directory')
 @socket_login_required
 def handle_list_directory(data, current_user=None):
@@ -2270,7 +2208,8 @@ def handle_list_directory(data, current_user=None):
             emit('directory_listing', {
                 'session_id': session_id,
                 'path': remote_path,
-                'files': files
+                'files': files,
+                'truncated': len(files) == config.MAX_LISTING_ENTRIES,
             })
 
     except Exception as e:
@@ -3006,341 +2945,40 @@ def verify_session_ownership(session_id, user_id):
 
     return False
 
-def _refuse_download(data, message):
-    """The preview window waits for its own answer; a toast would leave it
-    loading for ever."""
-    if data.get('for_preview'):
-        emit('preview_error', {'error': message, 'path': data.get('remote_path'),
-                               'session_id': data.get('session_id')})
-    else:
-        emit('error', {'error': message})
-
-
-@socketio.on('download_file_binary')
+@socketio.on('request_download')
 @socket_login_required
-def handle_download_file_binary(data, current_user=None):
-    """Handle binary file download (no base64 encoding)."""
+def handle_request_download(data, current_user=None):
+    """Prepare one download of a file, or of a folder as a ZIP.
+
+    The reply carries the single-use token for GET
+    /api/files/download/<token>, or the reason there is no download: being the
+    reply, it can only reach the request it belongs to.
+    """
+    session_id = data.get('session_id')
+    remote_path = data.get('remote_path')
+    if not all([session_id, remote_path]):
+        return {'success': False, 'error': 'Missing required fields for download'}
+    if not _owns_files_session(session_id, current_user):
+        return {'success': False, 'error': 'Unauthorized access to session/connection'}
     try:
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-        for_preview = data.get('for_preview', False)
+        download = downloads.prepare(
+            session_id, remote_path, user_id=current_user.id,
+            username=current_user.username, to_sid=request.sid,
+            ip_address=request.remote_addr)
+    except (downloads.DownloadRefused, sftp_handler.SFTPOperationError) as exc:
+        return {'success': False, 'error': str(exc)}
+    except Exception as exc:
+        log_error("Download could not be prepared", error=str(exc))
+        return {'success': False, 'error': 'Download failed'}
+    return {'success': True, 'token': download.token,
+            'filename': download.filename, 'size': download.size}
 
-        if not all([session_id, remote_path]):
-            _refuse_download(data, 'Missing required fields for binary download')
-            return
 
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                _refuse_download(data, 'Unauthorized access to session/connection')
-                return
-
-        binary_data, error = binary_transfer.handle_binary_download(
-            session_id=session_id,
-            remote_path=remote_path,
-            socketio_instance=socketio,
-            to_sid=request.sid
-        )
-
-        if error:
-            _refuse_download(data, f'Download failed: {error}')
-        else:
-            import os
-            import base64
-            filename = os.path.basename(remote_path)
-
-            if for_preview:
-                encoded_data = base64.b64encode(binary_data).decode('ascii')
-                emit('file_download_ready_binary', {
-                    'session_id': session_id,
-                    'path': remote_path,
-                    'filename': filename,
-                    'file_data': encoded_data,
-                    'size': len(binary_data),
-                    'for_preview': True,
-                    'encoding': 'base64'
-                })
-            else:
-                emit('file_download_ready_binary', {
-                    'session_id': session_id,
-                    'filename': filename,
-                    'file_data': binary_data,
-                    'size': len(binary_data),
-                    'for_preview': False
-                })
-            log_file_download(current_user.username, target_host='via-sftp', filename=filename,
-                            size=len(binary_data), success=True, ip_address=request.remote_addr)
-
-    except Exception as e:
-        _refuse_download(data, 'Download failed')
-
-@socketio.on('download_folder_binary')
+@socketio.on('follow_downloads')
 @socket_login_required
-def handle_download_folder_binary(data, current_user=None):
-    """Handle folder download as ZIP archive."""
-    try:
-        import zipfile
-        import tempfile
-        import os
-
-        session_id = data.get('session_id')
-        remote_path = data.get('remote_path')
-
-        if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for folder download'})
-            return
-
-        if not verify_session_ownership(session_id, current_user.id):
-            conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
-            if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session/connection'})
-                return
-
-        release_db_connection()
-        _sftp_lock = sftp_handler._get_sftp_lock(session_id)
-        _sftp_lock.acquire()
-        try:
-            sftp, error, source_type = sftp_handler.get_any_sftp_client(session_id)
-        except Exception as e:
-            _sftp_lock.release()
-            log_error("SFTP client error", error=str(e))
-            emit('error', {'error': 'SFTP operation failed'})
-            return
-        if error:
-            _sftp_lock.release()
-            emit('error', {'error': error})
-            return
-
-        safe_path = sftp_handler.sanitize_path(remote_path)
-        if safe_path is None:
-            _sftp_lock.release()
-            emit('error', {'error': 'Invalid remote path'})
-            return
-
-        try:
-            file_stat = sftp.stat(safe_path)
-            import stat
-            if not stat.S_ISDIR(file_stat.st_mode):
-                _sftp_lock.release()
-                emit('error', {'error': 'Path is not a directory'})
-                return
-        except FileNotFoundError:
-            _sftp_lock.release()
-            emit('error', {'error': 'Remote directory not found'})
-            return
-        except Exception as e:
-            # Any other stat failure (permission, broken channel) must still
-            # release the held per-session Lock or every later SFTP operation
-            # on this session deadlocks.
-            _sftp_lock.release()
-            log_error("Folder download stat failed", error=str(e))
-            emit('error', {'error': 'Folder download failed'})
-            return
-
-        folder_name = os.path.basename(safe_path.rstrip('/'))
-
-        def is_safe_for_shell(path):
-            """Validate path is safe for shell command use (defense in depth)."""
-            if not path:
-                return False
-            dangerous_chars = ['\n', '\r', '\x00', '`', '$', '|', ';', '&']
-            return not any(c in path for c in dangerous_chars)
-
-        remote_zip_path = f"/tmp/{folder_name}_{os.urandom(8).hex()}.zip"
-
-        try:
-            ssh_client = sftp._client if hasattr(sftp, '_client') else None
-            if ssh_client and is_safe_for_shell(safe_path):
-                import shlex
-                parent_dir = os.path.dirname(safe_path)
-                base_name = os.path.basename(safe_path)
-
-                if not (is_safe_for_shell(parent_dir) and is_safe_for_shell(base_name)):
-                    raise ValueError("Path contains unsafe characters")
-
-                zip_command = f"cd {shlex.quote(parent_dir)} && zip -r -q {shlex.quote(remote_zip_path)} {shlex.quote(base_name)}"
-
-                stdin, stdout, stderr = ssh_client.exec_command(zip_command)
-                stdout.channel.settimeout(300)
-                exit_code = stdout.channel.recv_exit_status()
-
-                if exit_code == 0:
-                    log_debug(f"Remote ZIP created: {remote_zip_path}")
-
-                    zip_path = None
-                    remote_completed = False
-                    try:
-                        remote_zip_stat = sftp.stat(remote_zip_path)
-                        remote_zip_size = getattr(remote_zip_stat, 'st_size', None)
-                        if (remote_zip_size is not None and
-                                remote_zip_size > config.MAX_ZIP_DOWNLOAD_SIZE):
-                            raise DownloadSizeLimitExceeded(
-                                'remote ZIP exceeds configured size limit'
-                            )
-
-                        with tempfile.NamedTemporaryFile(suffix='.zip', delete=False, mode='wb') as tmp_zip:
-                            zip_path = tmp_zip.name
-                            os.chmod(zip_path, 0o600)
-                            with sftp.file(remote_zip_path, 'rb') as remote_file:
-                                _copy_file_with_limit(
-                                    remote_file,
-                                    tmp_zip,
-                                    config.MAX_ZIP_DOWNLOAD_SIZE,
-                                )
-
-                        with open(zip_path, 'rb') as f:
-                            zip_data = f.read()
-
-                        emit('file_download_ready_binary', {
-                            'session_id': session_id,
-                            'filename': f"{folder_name}.zip",
-                            'file_data': zip_data,
-                            'size': len(zip_data),
-                            'for_preview': False
-                        })
-
-                        log_info(f"Folder download (remote): {folder_name}.zip", user=current_user.username)
-                        remote_completed = True
-                    except DownloadSizeLimitExceeded:
-                        remote_completed = True
-                        log_warning(
-                            "Remote ZIP download rejected by size limit",
-                            user=current_user.username,
-                            path=safe_path,
-                            max_size=config.MAX_ZIP_DOWNLOAD_SIZE,
-                        )
-                        emit('error', {
-                            'error': 'ZIP archive exceeds the maximum allowed download size'
-                        })
-                    finally:
-                        if zip_path and os.path.exists(zip_path):
-                            try:
-                                os.unlink(zip_path)
-                            except Exception as cleanup_err:
-                                log_warning(f"Failed to cleanup temp file", path=zip_path, error=str(cleanup_err))
-
-                        try:
-                            sftp.remove(remote_zip_path)
-                        except Exception as remote_cleanup_err:
-                            log_warning(f"Failed to cleanup remote ZIP", path=remote_zip_path, error=str(remote_cleanup_err))
-
-                        if remote_completed and source_type == 'pool':
-                            sftp.close()
-
-                    if remote_completed:
-                        _sftp_lock.release()
-                        return
-                else:
-                    log_debug(f"Remote zip command failed, falling back to SFTP method")
-
-        except Exception as e:
-            log_debug(f"Remote ZIP creation failed, falling back to SFTP method", error=str(e))
-
-        zip_path = None
-        try:
-            with tempfile.NamedTemporaryFile(suffix='.zip', delete=False, mode='wb') as tmp_zip:
-                zip_path = tmp_zip.name
-            os.chmod(zip_path, 0o600)
-
-            with zipfile.ZipFile(zip_path, 'w', zipfile.ZIP_DEFLATED, compresslevel=6) as zipf:
-                file_count = 0
-                error_count = 0
-
-                cumulative_size = 0
-                max_zip_size = config.MAX_ZIP_DOWNLOAD_SIZE
-
-                def add_folder_to_zip(sftp_client, remote_folder, zip_prefix='', depth=0):
-                    """Recursively add folder contents to ZIP."""
-                    nonlocal file_count, error_count, cumulative_size
-
-                    if depth > 50:
-                        log_warning(f"Maximum recursion depth exceeded in folder download: {remote_folder}")
-                        error_count += 1
-                        return
-
-                    try:
-                        items = sftp_client.listdir_attr(remote_folder)
-
-                        if not items and zip_prefix:
-                            zipf.writestr(zip_prefix + '/', '')
-
-                        for item in items:
-                            item_path = f"{remote_folder}/{item.filename}"
-                            zip_item_path = f"{zip_prefix}/{item.filename}" if zip_prefix else item.filename
-
-                            try:
-                                try:
-                                    item_lstat = sftp_client.lstat(item_path)
-                                except Exception:
-                                    item_lstat = item
-
-                                if stat.S_ISLNK(item_lstat.st_mode):
-                                    log_debug(f"Skipping symlink in ZIP download: {item_path}")
-                                    continue
-
-                                if stat.S_ISDIR(item_lstat.st_mode):
-                                    zipf.writestr(zip_item_path + '/', '')
-                                    add_folder_to_zip(sftp_client, item_path, zip_item_path, depth + 1)
-                                else:
-                                    # Enforce the size limit using the file's stat
-                                    # size BEFORE reading it, so a single huge file
-                                    # cannot be pulled entirely into memory first.
-                                    file_size = item_lstat.st_size or 0
-                                    if cumulative_size + file_size > max_zip_size:
-                                        max_mb = max_zip_size // (1024 * 1024)
-                                        raise ValueError(f"Folder exceeds maximum download size ({max_mb}MB)")
-                                    with sftp_client.file(item_path, 'rb') as remote_file:
-                                        file_data = remote_file.read()
-                                        cumulative_size += len(file_data)
-                                        if cumulative_size > max_zip_size:
-                                            max_mb = max_zip_size // (1024 * 1024)
-                                            raise ValueError(f"Folder exceeds maximum download size ({max_mb}MB)")
-                                        zipf.writestr(zip_item_path, file_data)
-                                    file_count += 1
-                            except ValueError:
-                                raise
-                            except Exception as item_error:
-                                error_count += 1
-                                log_debug(f"Error adding {item_path}", error=str(item_error))
-
-                    except ValueError:
-                        raise
-                    except Exception as e:
-                        log_error(f"Error reading directory {remote_folder}", error=str(e))
-                        raise
-
-                log_debug(f"Starting folder download: {folder_name} from {safe_path}")
-                add_folder_to_zip(sftp, safe_path, folder_name)
-                log_debug(f"Added {file_count} files to ZIP ({error_count} errors)")
-
-            with open(zip_path, 'rb') as f:
-                zip_data = f.read()
-
-            emit('file_download_ready_binary', {
-                'session_id': session_id,
-                'filename': f"{folder_name}.zip",
-                'file_data': zip_data,
-                'size': len(zip_data),
-                'for_preview': False
-            })
-
-            log_info(f"Folder download: {folder_name}.zip", user=current_user.username)
-
-        finally:
-            if zip_path and os.path.exists(zip_path):
-                try:
-                    os.unlink(zip_path)
-                except Exception as cleanup_err:
-                    log_warning(f"Failed to cleanup temp file", path=zip_path, error=str(cleanup_err))
-
-            if source_type == 'pool':
-                sftp.close()
-
-            _sftp_lock.release()
-
-    except Exception as e:
-        log_error("Folder download failed", error=str(e))
-        emit('error', {'error': 'Folder download failed'})
+def handle_follow_downloads(data, current_user=None):
+    """The page's socket came back under a new id: send it its downloads' events."""
+    downloads.follow(data.get('tokens'), current_user.id, request.sid)
 
 @socketio.on('quick_connect')
 @socket_login_required

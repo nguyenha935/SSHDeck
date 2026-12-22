@@ -104,16 +104,16 @@ def test_no_frontend_listener_waits_for_a_reply_the_server_never_sends():
     """
     # Every module that emits toward the client, not just the socket layer:
     # progress and completion frames are emitted from the transfer workers
-    # (sftp_handler, binary_transfer) through the socketio instance they are
+    # (sftp_handler, downloads) through the socketio instance they are
     # handed, which is exactly as real an emitter as emit() in a handler.
     server = ''.join(read(rel) for rel in (
         'app/socket_events.py', 'app/ssh_manager.py',
-        'app/sftp_handler.py', 'app/binary_transfer.py', 'app/exec_fs.py',
+        'app/sftp_handler.py', 'app/downloads.py', 'app/exec_fs.py',
     ))
     listened = set()
     for text in frontend_sources().values():
         listened.update(re.findall(
-            r"socket\.on\(\s*'((?:file|sftp|directory|transfer)[a-z_]*)'", text))
+            r"socket\.on\(\s*'((?:file|sftp|directory|transfer|download)[a-z_]*)'", text))
     orphaned = sorted(name for name in listened if f"'{name}'" not in server)
     assert orphaned == [], (
         f'frontend listens for replies the server never emits: {orphaned}')
@@ -166,12 +166,15 @@ def test_the_legitimate_sftp_surface_is_untouched():
     # 2) Browser <-> server upload (HTTP streaming /api/upload) and download.
     # Restated (class a): upload_file and upload_file_binary moved off Socket.IO
     # onto streaming POST /api/upload so Engine.IO max_http_buffer_size stays
-    # bounded at 10 MB; download_file stays on Socket.IO.
+    # bounded at 10 MB. Restated again: downloads followed them onto HTTP; the
+    # socket only prepares one and hands out its link.
     assert 'upload_file' not in events
     assert 'upload_file_binary' not in events
-    assert 'download_file' in events, 'browser<->server transfer lost download_file'
+    for gone in ('download_file', 'download_file_binary', 'download_folder_binary'):
+        assert gone not in events, f'{gone} sends a whole file down the terminals\' socket'
+    assert 'request_download' in events, 'browser<->server transfer lost its downloads'
+    assert "@app.route('/api/files/download/<token>')" in read('app/__init__.py')
     assert 'def upload_file_stream(' in handler
-    assert 'def download_file_chunked(' in handler
 
     # 3) Dual-pane server-to-server over exec, never SFTP.
     assert 'transfer_server_to_server' in events

@@ -54,7 +54,12 @@ def home(monkeypatch):
     def session(_identifier):
         yield client, 'session'
 
+    @contextmanager
+    def transfer(_identifier):
+        yield client
+
     monkeypatch.setattr(sftp_handler, 'sftp_session', session)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', transfer)
     monkeypatch.setattr(exec_fs, 'get_ssh_client', lambda _id: (_NoSFTPClient(), None))
     yield SimpleNamespace(path=folder, sftp=client)
     channel.close()

@@ -199,37 +199,140 @@ const FileTransferManager = {
         }
     },
 
-    downloadFile(sessionId, remotePath) {
-        if (window.socket) {
-            window.socket.emit('download_file', {
-                session_id: sessionId,
-                remote_path: remotePath
-            });
+    /* ------------------------------------------------------------------------
+     * DOWNLOADS. Every surface that downloads goes through download().
+     *
+     * The socket only prepares one: `request_download` answers with a
+     * single-use link, or with the reason there is none. The bytes come over
+     * HTTP, so the browser saves them itself and the terminals keep the socket.
+     * How it goes (download_progress) and how it ended (download_ended) are
+     * told on the socket, by the link's token.
+     * --------------------------------------------------------------------- */
+    DOWNLOADS_AT_ONCE: 2,
+    // A folder is listed in full before the link is given out.
+    DOWNLOAD_PREPARE_MS: 120000,
+    // The link is good for 60 s: past that, the browser never followed it.
+    DOWNLOAD_START_MS: 65000,
+    _downloading: 0,
+    _downloadsWaiting: [],
+    _downloads: new Map(),
 
-            this.showDownloadProgress(0);
+    downloadUrl(link) {
+        return `${window.APP_ROOT || ''}/api/files/download/${link.token}`;
+    },
+
+    /* Resolves to {token, filename, size}; rejects with the reason. */
+    requestDownload(sessionId, remotePath) {
+        return new Promise((resolve, reject) => {
+            const refuse = (reason) => reject(new Error(
+                reason || i18n.t('fm.downloadNoAnswer')));
+            const timer = setTimeout(refuse, this.DOWNLOAD_PREPARE_MS);
+            window.socket.emit('request_download', {
+                session_id: sessionId,
+                remote_path: remotePath,
+            }, (reply) => {
+                clearTimeout(timer);
+                if (reply?.success) resolve(reply);
+                else refuse(reply?.error);
+            });
+        });
+    },
+
+    /*
+     * Download a file, or a folder as a ZIP. Resolves to the download_ended
+     * payload -- status 'complete' or 'cancelled' -- and rejects with the
+     * reason when it failed. `save(link)` takes the bytes somewhere other than
+     * the browser's own downloads.
+     */
+    async download(sessionId, remotePath, { onStart, onProgress, save } = {}) {
+        while (this._downloading >= this.DOWNLOADS_AT_ONCE) {
+            await new Promise(resolve => this._downloadsWaiting.push(resolve));
+        }
+        this._downloading++;
+        try {
+            onStart?.();
+            const link = await this.requestDownload(sessionId, remotePath);
+            const ended = this._watchDownload(link.token, onProgress);
+            // Not awaited first: when the server fails, its reason is the better one.
+            const saved = Promise.resolve((save || this._saveWithBrowser).call(this, link))
+                .then(() => null, error => error);
+            const outcome = await ended;
+            const saveError = await saved;
+            if (saveError) throw saveError;
+            return outcome;
+        } finally {
+            this._downloading--;
+            this._downloadsWaiting.shift()?.();
         }
     },
 
-    handleDownloadReady(data) {
-        const byteCharacters = atob(data.file_data);
-        const byteNumbers = new Array(byteCharacters.length);
-        for (let i = 0; i < byteCharacters.length; i++) {
-            byteNumbers[i] = byteCharacters.charCodeAt(i);
-        }
-        const byteArray = new Uint8Array(byteNumbers);
-        const blob = new Blob([byteArray]);
-
-        const url = URL.createObjectURL(blob);
+    _saveWithBrowser(link) {
         const a = document.createElement('a');
-        a.href = url;
-        a.download = data.filename;
+        a.href = this.downloadUrl(link);
+        a.download = link.filename;
         document.body.appendChild(a);
         a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        a.remove();
+    },
 
-        this.hideDownloadProgress();
-        window.showNotification(`Downloaded: ${data.filename}`, 'success');
+    _watchDownload(token, onProgress) {
+        return new Promise((resolve, reject) => {
+            const timer = setTimeout(() => this.handleDownloadEnded({
+                token, status: 'failed', error: i18n.t('fm.downloadNotStarted'),
+            }), this.DOWNLOAD_START_MS);
+            this._downloads.set(token, { resolve, reject, onProgress, timer });
+        });
+    },
+
+    handleDownloadProgress(data) {
+        const download = this._downloads.get(data.token);
+        if (!download) return;
+        clearTimeout(download.timer);
+        download.onProgress?.(data.percent);
+    },
+
+    handleDownloadEnded(data) {
+        const download = this._downloads.get(data.token);
+        if (!download) return;
+        this._downloads.delete(data.token);
+        clearTimeout(download.timer);
+        if (data.status === 'failed') download.reject(new Error(data.error));
+        else download.resolve(data);
+    },
+
+    /* The socket has a new id, and what was sent to the old one is lost. */
+    followDownloads() {
+        if (this._downloads.size) {
+            window.socket.emit('follow_downloads', { tokens: [...this._downloads.keys()] });
+        }
+    },
+
+    /* What to tell the reader about a download that did not fail. */
+    downloadNotice(outcome) {
+        if (outcome.status === 'cancelled') {
+            return [`${i18n.t('fm.cancelled')}: ${outcome.filename}`, 'info'];
+        }
+        if (outcome.skipped) {
+            return [i18n.t('fm.downloadSkipped')
+                .replace('{name}', outcome.filename)
+                .replace('{count}', outcome.skipped), 'warning'];
+        }
+        return [`${i18n.t('fm.downloaded')}: ${outcome.filename}`, 'success'];
+    },
+
+    async downloadFile(sessionId, remotePath) {
+        this.showDownloadProgress(0);
+        try {
+            const outcome = await this.download(sessionId, remotePath, {
+                onProgress: percent => this.showDownloadProgress(percent),
+            });
+            window.showNotification(...this.downloadNotice(outcome));
+        } catch (error) {
+            window.showNotification(
+                `${i18n.t('fm.transferFailed')}: ${error.message}`, 'error');
+        } finally {
+            this.hideDownloadProgress();
+        }
     },
 
     showUploadProgress(percent) {
@@ -269,8 +372,6 @@ const FileTransferManager = {
     updateProgress(data) {
         if (data.type === 'upload') {
             this.showUploadProgress(data.percent);
-        } else if (data.type === 'download') {
-            this.showDownloadProgress(data.percent);
         }
     },
 
@@ -279,8 +380,6 @@ const FileTransferManager = {
     handleTransferComplete(data) {
         if (data.type === 'upload') {
             this.hideUploadProgress();
-        } else if (data.type === 'download') {
-            this.hideDownloadProgress();
         }
     },
 

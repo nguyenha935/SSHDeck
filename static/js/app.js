@@ -737,7 +737,7 @@
             document.getElementById('previewSize').textContent = '';
 
             if (fileType === 'image') {
-                this.loadImage(sessionId, path, filename);
+                this.loadImage(sessionId, path);
             } else {
                 const options = { session_id: sessionId, path: path };
 
@@ -749,62 +749,21 @@
             }
         },
 
-        loadImage(sessionId, path, filename) {
-            if (this._pendingImageHandler) {
-                socket.off('file_download_ready_binary', this._pendingImageHandler);
-                this._pendingImageHandler = null;
+        async loadImage(sessionId, path) {
+            let link = null;
+            let failure = null;
+            try {
+                link = await FileTransferManager.requestDownload(sessionId, path);
+            } catch (error) {
+                failure = error;
             }
-
-            socket.emit('download_file_binary', {
-                session_id: sessionId,
-                remote_path: path,
-                for_preview: true
-            });
-
-            const handleBinaryDownload = (data) => {
-                if (!data.for_preview || !this.isCurrent(data)) return;
-
-                socket.off('file_download_ready_binary', handleBinaryDownload);
-                this._pendingImageHandler = null;
-
-                try {
-                    const mimeType = this.getMimeType(filename);
-                    let url;
-
-                    if (data.encoding === 'base64') {
-                        url = `data:${mimeType};base64,${data.file_data}`;
-                    } else {
-                        let binaryData = data.file_data;
-                        if (binaryData && typeof binaryData === 'object') {
-                            if (binaryData.data && Array.isArray(binaryData.data)) {
-                                binaryData = new Uint8Array(binaryData.data);
-                            } else if (binaryData instanceof ArrayBuffer) {
-                                binaryData = new Uint8Array(binaryData);
-                            }
-                        }
-                        const blob = new Blob([binaryData], { type: mimeType });
-                        url = URL.createObjectURL(blob);
-                    }
-
-                    this.hideLoading();
-                    this.showImage(url, data.size);
-                } catch (err) {
-                    this.showError('Failed to display image: ' + err.message);
-                }
-            };
-
-            this._pendingImageHandler = handleBinaryDownload;
-            socket.on('file_download_ready_binary', handleBinaryDownload);
-        },
-
-        getMimeType(filename) {
-            const ext = filename.split('.').pop().toLowerCase();
-            const mimeTypes = {
-                'png': 'image/png', 'jpg': 'image/jpeg', 'jpeg': 'image/jpeg',
-                'gif': 'image/gif', 'svg': 'image/svg+xml', 'webp': 'image/webp',
-                'ico': 'image/x-icon', 'bmp': 'image/bmp'
-            };
-            return mimeTypes[ext] || 'application/octet-stream';
+            if (this.currentPath !== path || this.currentSessionId !== sessionId) return;
+            this.hideLoading();
+            if (failure) {
+                this.showError(failure.message);
+                return;
+            }
+            this.showImage(FileTransferManager.downloadUrl(link), link.size);
         },
 
         handlePreviewData(data) {
@@ -867,10 +826,6 @@
             imageContainer?.classList.remove('hidden');
             document.getElementById('previewSize').textContent = this.formatFileSize(size);
 
-            if (imageElement.src && imageElement.src.startsWith('blob:')) {
-                URL.revokeObjectURL(imageElement.src);
-            }
-
             imageElement.onload = () => {};
             imageElement.onerror = (e) => {
                 imageContainer?.classList.add('hidden');
@@ -926,10 +881,8 @@
         downloadFile() {
             if (!this.currentSessionId || !this.currentPath) return;
 
-            socket.emit('download_file_binary', {
-                session_id: this.currentSessionId,
-                remote_path: this.currentPath
-            });
+            window.sftpFileManager.downloadItem(
+                this.currentSessionId, this.currentPath, this.currentFilename);
         },
 
         // ---- Inline editor ----
@@ -1132,11 +1085,8 @@
             this.currentPath = null;
             this.currentFilename = null;
 
-            const imgEl = document.getElementById('previewImageElement');
-            if (imgEl && imgEl.src.startsWith('blob:')) {
-                URL.revokeObjectURL(imgEl.src);
-                imgEl.src = '';
-            }
+            // Also stops an image that is still arriving.
+            document.getElementById('previewImageElement')?.removeAttribute('src');
         }
     };
 
@@ -1905,8 +1855,16 @@
         FileTransferManager.handleTransferComplete(data);
     });
 
-    socket.on('file_download_ready', (data) => {
-        FileTransferManager.handleDownloadReady(data);
+    socket.on('download_progress', (data) => {
+        FileTransferManager.handleDownloadProgress(data);
+    });
+
+    socket.on('download_ended', (data) => {
+        FileTransferManager.handleDownloadEnded(data);
+    });
+
+    socket.on('connect', () => {
+        FileTransferManager.followDownloads();
     });
 
     // While a file surface is open, its own listener shows the error

@@ -1,4 +1,3 @@
-import base64
 import os
 import tempfile
 import time
@@ -294,13 +293,14 @@ def test_socket_quick_connect_sftp_crud_and_disconnects(
         assert listing['path'] == remote_dir
         assert {item['name'] for item in listing['files']} == {'payload.bin'}
 
-        socket_client.emit('download_file', {
+        prepared = socket_client.emit('request_download', {
             'session_id': connection_id,
             'remote_path': remote_file,
-        })
-        downloaded = wait_for_event(socket_client, 'file_download_ready')
-        assert downloaded['filename'] == 'payload.bin'
-        assert base64.b64decode(downloaded['file_data']) == payload
+        }, callback=True)
+        assert (prepared['success'], prepared['filename']) == (True, 'payload.bin')
+        downloaded = socket_client.flask_test_client.get(
+            f"/api/files/download/{prepared['token']}")
+        assert downloaded.data == payload
 
         socket_client.emit('delete_item', {
             'session_id': connection_id,

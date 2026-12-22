@@ -1,3 +1,4 @@
+import socket
 import threading
 
 import paramiko
@@ -6,9 +7,18 @@ import pytest
 from app import connection_pool, ssh_manager
 
 
+class FakeSock:
+    def __init__(self):
+        self.options = []
+
+    def setsockopt(self, *option):
+        self.options.append(option)
+
+
 class FakeTransport:
     def __init__(self):
         self.keepalive = None
+        self.sock = FakeSock()
 
     def set_keepalive(self, seconds):
         self.keepalive = seconds
@@ -117,6 +127,8 @@ def test_pool_password_connection_defers_sftp_until_files_requests_it(monkeypatc
         'password': 'secret',
     }
     assert clients[0].transport.keepalive == 30
+    assert clients[0].transport.sock.options == [
+        (socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)]
     record = pool.connections[connection_id]
     assert record['client'] is clients[0]
     # S2S exec transport can use this connection even when sshd has no SFTP

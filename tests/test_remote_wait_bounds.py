@@ -214,8 +214,8 @@ def test_requests_queued_on_a_silent_server_hold_no_database_connection(app, mon
     silent = threading.Event()
 
     class Handle:
-        def listdir_attr(self, path):
-            return []
+        def entries(self, path):
+            yield from ()
 
     def silent_server(identifier):
         silent.wait(10)
