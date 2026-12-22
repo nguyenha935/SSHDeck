@@ -244,10 +244,19 @@ def cleanup_inactive_socket_sessions(timeout_minutes=30):
     """
     Remove inactive socket sessions based on timeout.
 
+    The socket is closed too: without its row it can do nothing, but it would
+    stay in the account's room and go on receiving the account's events.
+
     Args:
         timeout_minutes: Number of minutes of inactivity before cleanup
     """
+    from .user_lifecycle import disconnect_sockets
+
     timeout = datetime.now(timezone.utc) - timedelta(minutes=timeout_minutes)
-    deleted = SocketSession.query.filter(SocketSession.last_activity < timeout).delete()
+    stale = [row.socket_sid for row in
+             SocketSession.query.filter(SocketSession.last_activity < timeout).all()]
+    disconnect_sockets(stale)
+    SocketSession.query.filter(
+        SocketSession.socket_sid.in_(stale)).delete(synchronize_session=False)
     db.session.commit()
-    return deleted
+    return len(stale)
