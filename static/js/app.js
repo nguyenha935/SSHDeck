@@ -543,6 +543,10 @@
         dirty: false,
         editEncoding: 'utf-8',
         editNewline: 'lf',
+        // What the server had when the editor opened; a save sends it back, so
+        // a change made there meanwhile is not overwritten unasked.
+        editVersion: null,
+        savingText: null,       // the text of a save that is not answered yet
         maxEditFileSize: 5 * 1024 * 1024,
         _beforeUnloadHandler: null,
 
@@ -592,6 +596,7 @@
             socket.off('edit_data');
             socket.off('edit_error');
             socket.off('file_saved');
+            socket.off('save_error');
             socket.on('preview_data', (data) => {
                 this.handlePreviewData(data);
             });
@@ -607,6 +612,24 @@
             socket.on('file_saved', (data) => {
                 this.handleFileSaved(data);
             });
+            socket.on('save_error', (data) => {
+                this.handleSaveError(data);
+            });
+            // Whatever was asked before this is not going to be answered.
+            socket.on('disconnect', () => {
+                if (this.savingText !== null) this.saveEnded();
+                if (!document.getElementById('previewLoading')?.classList.contains('hidden')) {
+                    this.hideLoading();
+                    this.showError(window.i18n ? i18n.t('preview.connectionLost')
+                        : 'The connection was lost. Press Refresh to try again.');
+                }
+            });
+        },
+
+        // Two hosts can have a file of the same path, and an answer from the one
+        // that was slow can arrive after the other's file is on screen.
+        isCurrent(data) {
+            return data?.path === this.currentPath && data.session_id === this.currentSessionId;
         },
 
         getFileType(filename) {
@@ -654,6 +677,7 @@
             // Start every open in a clean (non-edit) state.
             this.editMode = false;
             this.dirty = false;
+            this.savingText = null;
             this.detachBeforeUnload();
             document.getElementById('fileEditor')?.classList.add('hidden');
             this.modal?.classList.remove('editing');
@@ -687,7 +711,6 @@
                 this._pendingImageHandler = null;
             }
 
-            const requestPath = path;
             socket.emit('download_file_binary', {
                 session_id: sessionId,
                 remote_path: path,
@@ -695,17 +718,10 @@
             });
 
             const handleBinaryDownload = (data) => {
-                if (!data.for_preview) return;
+                if (!data.for_preview || !this.isCurrent(data)) return;
 
                 socket.off('file_download_ready_binary', handleBinaryDownload);
                 this._pendingImageHandler = null;
-
-                if (this.currentPath !== requestPath) return;
-
-                if (data.error) {
-                    this.showError(data.error);
-                    return;
-                }
 
                 try {
                     const mimeType = this.getMimeType(filename);
@@ -748,6 +764,7 @@
         },
 
         handlePreviewData(data) {
+            if (!this.isCurrent(data) || this.editMode) return;
             this.hideLoading();
 
             document.getElementById('previewSize').textContent = this.formatFileSize(data.size);
@@ -758,7 +775,7 @@
                 return;
             }
 
-            this.showContent(data.content, data.filename, data.truncated, data.read_size, data.size);
+            this.showContent(data);
 
             // Entering edit mode re-reads the full file (up to the editor limit)
             // via open_file_for_edit, so a truncated preview is safe to edit.
@@ -771,6 +788,7 @@
         },
 
         handlePreviewError(data) {
+            if (!this.isCurrent(data)) return;
             this.hideLoading();
             this.showError(data.error);
         },
@@ -818,7 +836,7 @@
             imageElement.src = url;
         },
 
-        showContent(content, filename, truncated, readSize, totalSize) {
+        showContent({ content, filename, truncated, tail, read_size: readSize, size: totalSize }) {
             const contentDiv = document.getElementById('previewContent');
             const codeEl = document.getElementById('previewCode');
             const lineNumbersEl = document.getElementById('previewLineNumbers');
@@ -839,12 +857,18 @@
             }
 
             const lineCount = display === '' ? 1 : display.split('\n').length;
-            lineNumbersEl.innerHTML = Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
+            // The end of a log: which lines these are is not known.
+            lineNumbersEl.innerHTML = tail ? ''
+                : Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
 
             if (truncated) {
                 document.getElementById('previewTruncated')?.classList.remove('hidden');
-                document.getElementById('previewTruncatedSize').textContent = this.formatFileSize(readSize);
-                document.getElementById('previewTotalSize').textContent = this.formatFileSize(totalSize);
+                const text = tail
+                    ? (window.i18n ? i18n.t('preview.showingLast') : 'Showing the last {part} of {total}')
+                    : (window.i18n ? i18n.t('preview.showingFirst') : 'Showing the first {part} of {total}');
+                document.getElementById('previewTruncatedText').textContent = text
+                    .replace('{part}', this.formatFileSize(readSize))
+                    .replace('{total}', this.formatFileSize(totalSize));
             }
         },
 
@@ -928,14 +952,15 @@
         },
 
         handleEditData(data) {
-            // Ignore responses for a file the user has since navigated away from.
-            if (!data || data.path !== this.currentPath) return;
+            // Never into an editor that is already open: it may hold typed text.
+            if (!this.isCurrent(data) || this.editMode) return;
 
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             this.editEncoding = data.encoding || 'utf-8';
             this.editNewline = data.newline || 'lf';
+            this.editVersion = data.version;
             textarea.value = data.content || '';
 
             document.getElementById('previewContent')?.classList.add('hidden');
@@ -954,6 +979,7 @@
         },
 
         handleEditError(data) {
+            if (!this.isCurrent(data)) return;
             const msg = (data && data.error) ? data.error
                 : (window.i18n ? i18n.t('editor.saveFailed') : 'Failed to open file');
             showNotification(msg, 'error');
@@ -961,26 +987,58 @@
 
         saveEdit() {
             if (!this.editMode || !this.currentSessionId || !this.currentPath) return;
+            if (this.savingText !== null) return;
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             const status = document.getElementById('editorStatus');
             if (status) status.textContent = window.i18n ? i18n.t('editor.saving') : 'Saving...';
 
+            this.savingText = textarea.value;
             socket.emit('save_file', {
                 session_id: this.currentSessionId,
                 path: this.currentPath,
                 content: textarea.value,
                 encoding: this.editEncoding,
-                newline: this.editNewline
+                newline: this.editNewline,
+                version: this.editVersion
             });
         },
 
+        // Whatever came of it, the box may hold text that is not in the file.
+        saveEnded() {
+            this.savingText = null;
+            this.markDirty();
+        },
+
+        async handleSaveError(data) {
+            if (!this.isCurrent(data) || this.savingText === null || !data.changed) {
+                showNotification(data?.error || (window.i18n ? i18n.t('editor.saveFailed')
+                    : 'Failed to save file'), 'error');
+                if (this.isCurrent(data)) this.saveEnded();
+                return;
+            }
+            this.saveEnded();
+            const t = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
+            const answer = await askReplace(this.currentFilename, { total: 1 }, {
+                title: t('editor.changedTitle', 'This file has changed on the server'),
+                warning: t('editor.changedWarning',
+                    'It was changed after it was opened here. Overwriting it loses that change.'),
+                skip: t('editor.keepEditing', 'Keep editing'),
+            });
+            if (answer !== 'replace' || !this.isCurrent(data)) return;
+            this.editVersion = null;
+            this.saveEdit();
+        },
+
         handleFileSaved(data) {
-            if (!data || data.path !== this.currentPath) return;
-            this.dirty = false;
-            this.detachBeforeUnload();
+            if (!this.isCurrent(data) || this.savingText === null) return;
+            const saved = this.savingText;
+            this.saveEnded();
+            this.editVersion = data.version;
             showNotification(window.i18n ? i18n.t('editor.saved') : 'File saved', 'success');
+            // Typed while the save was on its way: that is still only here.
+            if (document.getElementById('editorContent').value !== saved) return;
             // Leave edit mode and reload the preview to reflect the saved file.
             this.exitEditMode();
             this.refresh();
