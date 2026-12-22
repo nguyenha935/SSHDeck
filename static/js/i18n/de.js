@@ -612,6 +612,7 @@ window.__i18n.de = {
         'fm.downloadSkipped': '{name} wurde heruntergeladen, aber {count} Einträge konnten nicht aufgenommen werden. Sie stehen in _sshdeck_skipped.txt im ZIP.',
         'fm.downloadNotStarted': 'Der Browser hat den Download nicht gestartet',
         'fm.downloadNoAnswer': 'Der Server hat nicht geantwortet',
+        'fm.listingCut': 'Nur die ersten {count} Einträge werden angezeigt',
         'fm.uploadingFiles': 'Lade Dateien hoch',
         'fm.uploadComplete': 'Upload abgeschlossen',
         'fm.filesUploaded': 'Dateien hochgeladen',

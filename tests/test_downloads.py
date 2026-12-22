@@ -455,6 +455,47 @@ def test_a_lost_connection_ends_the_zip_instead_of_leaving_the_rest_out(host, pa
     assert page.ended()[0]['status'] == 'failed'
 
 
+# ── preview and listing (LIM-6, files-38) ────────────────────────────────────
+
+def test_a_preview_never_reads_past_its_cap(host, page):
+    from app import sftp_handler
+    put(host, '/home/u/log', b'line\n' * 200_000)
+    for asked in ({'max_bytes': -1}, {'max_bytes': -1, 'tail_lines': 5},
+                  {'offset': -7}, {'tail_lines': -3}, {'max_bytes': 10**9}):
+        host.reads.clear()
+        content, error = sftp_handler.read_file_preview('s1', '/home/u/log', **asked)
+        assert error is None
+        assert content['read_size'] <= 512_000
+        assert sum(length for _p, _o, length in host.reads) <= 600_000
+
+
+def test_the_preview_of_a_file_that_reports_no_size_has_its_text(host, page):
+    from app import sftp_handler
+    put(host, '/proc/uptime', b'123.4 567.8\n')
+    host.sizes['/proc/uptime'] = 0
+    content, error = sftp_handler.read_file_preview('s1', '/proc/uptime')
+    assert (error, content['content'], content['size']) == (None, '123.4 567.8\n', 12)
+
+
+def test_a_huge_folder_is_listed_up_to_a_limit_and_says_so(app, host, page, monkeypatch):
+    import config
+    from app import sftp_handler, socket_events
+    monkeypatch.setattr(config, 'MAX_LISTING_ENTRIES', 5)
+    for i in range(9):
+        put(host, f'/home/u/many/{i}')
+    sent = []
+    monkeypatch.setattr(socket_events, 'emit', lambda name, payload: sent.append((name, payload)))
+    with app.test_request_context('/socket.io'):
+        request.sid = 'sock-1'
+        for path in ('/home/u/many', '/home/u'):
+            socket_events.handle_list_directory({'session_id': 's1', 'remote_path': path})
+    assert [(name, len(p['files']), p['truncated']) for name, p in sent] == [
+        ('directory_listing', 5, True), ('directory_listing', 1, False)]
+    # Stopped early, and still a clean channel without an open handle.
+    assert sftp_handler.get_home_directory('s1')[1] is None
+    assert host.folders_open() == 0
+
+
 # ── uploads share the fix ────────────────────────────────────────────────────
 
 def test_a_full_disk_is_an_error_though_the_writes_are_pipelined(host, page):

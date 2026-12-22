@@ -612,6 +612,7 @@ window.__i18n.zh = {
         'fm.downloadSkipped': '{name} 已下载，但有 {count} 个项目未能包含在内。ZIP 中的 _sshdeck_skipped.txt 列出了这些项目。',
         'fm.downloadNotStarted': '浏览器没有开始下载',
         'fm.downloadNoAnswer': '服务器没有响应',
+        'fm.listingCut': '仅显示前 {count} 个条目',
         'fm.uploadingFiles': '正在上传文件',
         'fm.uploadComplete': '上传完成',
         'fm.filesUploaded': '个文件已上传',

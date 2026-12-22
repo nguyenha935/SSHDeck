@@ -886,6 +886,11 @@ class SFTPFileManager {
                     if (visible) {
                         this.updatePathInput(pane, data.path);
                         this.renderPane(pane);
+                        if (data.truncated) {
+                            this.showNotification(
+                                this.t('fm.listingCut', 'Only the first {count} entries are shown')
+                                    .replace('{count}', state.files.length), 'warning');
+                        }
                     }
                 }
             });

@@ -499,6 +499,7 @@ window.__i18n.en = {
         'fm.downloadSkipped': '{name} was downloaded, but {count} items could not go into it. They are listed in _sshdeck_skipped.txt inside the ZIP.',
         'fm.downloadNotStarted': 'The browser did not start the download',
         'fm.downloadNoAnswer': 'The server did not answer',
+        'fm.listingCut': 'Only the first {count} entries are shown',
         'fm.uploadingFiles': 'Uploading files',
         'fm.uploadComplete': 'Upload complete',
         'fm.filesUploaded': 'files uploaded',

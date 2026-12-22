@@ -2238,7 +2238,8 @@ def handle_list_directory(data, current_user=None):
             emit('directory_listing', {
                 'session_id': session_id,
                 'path': remote_path,
-                'files': files
+                'files': files,
+                'truncated': len(files) == config.MAX_LISTING_ENTRIES,
             })
 
     except Exception as e:

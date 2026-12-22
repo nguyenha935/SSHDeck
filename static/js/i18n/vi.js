@@ -493,6 +493,7 @@ window.__i18n.vi = {
         'fm.downloadSkipped': 'Đã tải xuống {name}, nhưng có {count} mục không đưa vào được. Danh sách nằm trong tệp _sshdeck_skipped.txt bên trong tệp ZIP.',
         'fm.downloadNotStarted': 'Trình duyệt không bắt đầu tải xuống',
         'fm.downloadNoAnswer': 'Máy chủ không trả lời',
+        'fm.listingCut': 'Chỉ hiển thị {count} mục đầu tiên',
         'fm.uploadingFiles': 'Đang tải lên các tệp',
         'fm.uploadComplete': 'Tải lên hoàn tất',
         'fm.filesUploaded': 'tệp đã được tải lên',

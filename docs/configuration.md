@@ -48,6 +48,7 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 | `MAX_DOWNLOAD_SIZE` | No | `104857600` | Maximum file download size in bytes (100 MB) |
 | `MAX_ZIP_DOWNLOAD_SIZE` | No | `524288000` | Maximum size of the files in one ZIP folder download, in bytes, before compression (500 MB) |
 | `MAX_DOWNLOADS_PER_USER` | No | `4` | Downloads one account may have running at once |
+| `MAX_LISTING_ENTRIES` | No | `20000` | Entries of one directory the Files panel shows |
 | `MAX_EDITOR_FILE_SIZE` | No | `5242880` | Maximum file size editable in the inline editor in bytes (5 MB) |
 | `ADMIN_PANEL_ENABLED` | No | `True` | Serve the Admin Panel at all (`True` or `False`) |
 | `MAX_SESSIONS` | No | `100` | SSH sessions the server will hold at once, across all users |

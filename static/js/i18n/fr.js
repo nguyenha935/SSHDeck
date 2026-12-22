@@ -624,6 +624,7 @@ window.__i18n.fr = {
         'fm.downloadSkipped': '{name} a été téléchargé, mais {count} éléments n\'ont pas pu y être inclus. Ils sont listés dans _sshdeck_skipped.txt dans le ZIP.',
         'fm.downloadNotStarted': 'Le navigateur n\'a pas lancé le téléchargement',
         'fm.downloadNoAnswer': 'Le serveur n\'a pas répondu',
+        'fm.listingCut': 'Seules les {count} premières entrées sont affichées',
         'fm.uploadingFiles': 'Téléversement de fichiers',
         'fm.uploadComplete': 'Téléversement terminé',
         'fm.filesUploaded': 'fichiers téléversés',

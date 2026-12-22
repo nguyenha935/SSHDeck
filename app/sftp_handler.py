@@ -6,9 +6,10 @@ import time
 import posixpath
 import uuid
 from collections import deque
+from itertools import islice
 from pathlib import Path
 from threading import Lock, Timer
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 import paramiko
 from paramiko.sftp import (CMD_CLOSE, CMD_OPENDIR, CMD_READ, CMD_READDIR,
                            CMD_STATUS, int64)
@@ -590,7 +591,8 @@ def list_directory(session_id, remote_path='.'):
         with sftp_session(session_id) as (sftp, source_type):
             files = []
             resolved = 0
-            entries = sftp.listdir_attr(safe_path)
+            with closing(sftp.entries(safe_path)) as listing:
+                entries = list(islice(listing, config.MAX_LISTING_ENTRIES))
             deadline = time.monotonic() + LINK_DETAIL_BUDGET_S
             for entry in entries:
                 is_symlink = stat.S_ISLNK(entry.st_mode)
@@ -901,15 +903,18 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
             file_stat = sftp.stat(safe_path)
             file_size = file_stat.st_size
 
+            # These three come from the page. A negative count reaches read()
+            # as "to the end of the file", past every limit here.
             max_preview_size = getattr(config, 'MAX_PREVIEW_SIZE', 512000)
-            max_bytes = min(max_bytes, max_preview_size)
+            max_bytes = min(max(int(max_bytes), 1), max_preview_size)
+            offset = max(int(offset), 0)
+            tail_lines = max(int(tail_lines or 0), 0)
 
             max_supported_file = getattr(config, 'MAX_SUPPORTED_FILE_SIZE', 1024 * 1024 * 1024)
             if file_size > max_supported_file:
                 return None, f"File too large ({file_size} bytes). Maximum supported size is {max_supported_file} bytes."
 
             truncated = file_size > max_bytes
-            read_size = min(file_size, max_bytes)
 
             content = b''
 
@@ -926,7 +931,8 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
                 else:
                     if offset > 0:
                         remote_file.seek(offset)
-                    content = remote_file.read(read_size)
+                    # Not the reported size: files under /proc report 0.
+                    content = remote_file.read(max_bytes)
 
         is_binary = False
         try:
@@ -952,7 +958,7 @@ def read_file_preview(session_id, path, max_bytes=512000, offset=0, tail_lines=N
 
         return {
             'content': content_str,
-            'size': file_size,
+            'size': max(file_size, len(content)),
             'read_size': len(content),
             'truncated': truncated,
             'is_binary': is_binary,

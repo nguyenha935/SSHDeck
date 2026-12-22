@@ -202,6 +202,9 @@ MAX_ZIP_DOWNLOAD_SIZE = int(os.environ.get('MAX_ZIP_DOWNLOAD_SIZE', str(500 * 10
 # and OpenSSH allows 10 per connection (MaxSessions), terminals included.
 MAX_DOWNLOADS_PER_USER = int(os.environ.get('MAX_DOWNLOADS_PER_USER', '4'))
 
+# Entries one directory listing sends to the page.
+MAX_LISTING_ENTRIES = int(os.environ.get('MAX_LISTING_ENTRIES', '20000'))
+
 # Entry count ceiling for recursive SFTP work (directory transfer, temporary
 # tree cleanup). Upstream default; bounds traversal so a hostile or pathological
 # remote directory cannot make a recursive transfer run without limit.

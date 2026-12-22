@@ -624,6 +624,7 @@ window.__i18n.es = {
         'fm.downloadSkipped': 'Se descargó {name}, pero {count} elementos no se pudieron incluir. Aparecen en _sshdeck_skipped.txt dentro del ZIP.',
         'fm.downloadNotStarted': 'El navegador no inició la descarga',
         'fm.downloadNoAnswer': 'El servidor no respondió',
+        'fm.listingCut': 'Solo se muestran las primeras {count} entradas',
         'fm.uploadingFiles': 'Subiendo archivos',
         'fm.uploadComplete': 'Subida completa',
         'fm.filesUploaded': 'archivos subidos',
