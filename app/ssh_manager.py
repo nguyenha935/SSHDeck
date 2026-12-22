@@ -5260,6 +5260,7 @@ def cleanup_idle_sessions():
     """Clean up sessions that have been idle too long."""
     try:
         from . import socketio
+        from .sftp_handler import sftp_in_use
         current_time = time.time()
         to_close = []
         to_warn = []
@@ -5289,6 +5290,9 @@ def cleanup_idle_sessions():
                 last_interaction = session.get('last_interaction')
                 if last_interaction is None:
                     last_interaction = session.get('last_activity', current_time)
+                if sftp_in_use(session_id):
+                    # A transfer is the user's own act for as long as it runs.
+                    last_interaction = session['last_interaction'] = current_time
                 idle_time = current_time - last_interaction
 
                 if idle_time > config.SESSION_TIMEOUT:

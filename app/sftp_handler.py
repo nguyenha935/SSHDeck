@@ -80,6 +80,13 @@ def _get_sftp_lock(session_id):
         return lock
 
 
+def sftp_in_use(session_id):
+    """Is an SFTP operation running on this session right now?"""
+    with _sftp_cache_lock:
+        lock = _sftp_session_locks.get(session_id)
+    return lock is not None and lock.locked()
+
+
 # == Every SFTP wait ends ====================================================
 #
 # paramiko waits on the network with no limit: open_sftp() opens the channel
@@ -196,6 +203,8 @@ def _resolve_session_sftp_locked(session_id):
                 return None, SESSION_NOT_FOUND
             if not session['connected']:
                 return None, "Session not connected"
+            # Files requests are the user's clicks: the idle sweep counts them.
+            session['last_interaction'] = time.time()
             client = session['client']
             current_owner = session.get('_sftp_owner_token')
 

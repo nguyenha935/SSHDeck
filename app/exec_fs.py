@@ -292,6 +292,7 @@ def get_ssh_client(identifier):
                 client = session.get('client')
                 if client is None:
                     return None, 'No SSH client for session'
+                session['last_interaction'] = time.time()
                 return client, None
 
         from . import connection_pool
@@ -1153,6 +1154,9 @@ def transfer_server_to_server(source_session_id, source_path, dest_session_id,
             under-reported total can never produce a percent above 100 or a
             negative one.
             """
+            # A copy that is moving is use of both its sessions.
+            get_ssh_client(source_session_id)
+            get_ssh_client(dest_session_id)
             if socketio_instance and user_room:
                 safe_total = max(int(total), int(transferred), 0)
                 percent = (
