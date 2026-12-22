@@ -4068,6 +4068,17 @@ body.broadcast-active .terminal-pane:has(.terminal-wrapper:not(.unassigned))::af
     font-size: 12px;
 }
 
+.shortcuts-heading {
+    margin: var(--sp-8) 0 0;
+    color: var(--text-secondary);
+    font-size: 12px;
+    font-weight: 600;
+}
+
+.shortcuts-heading:first-child {
+    margin-top: 0;
+}
+
 .shortcut-row {
     display: flex;
     justify-content: space-between;

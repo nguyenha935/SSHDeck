@@ -375,15 +375,8 @@
             const button = event.currentTarget;
             button.disabled = true;
             const root = (document.querySelector('meta[name="app-root"]')?.content || '').replace(/\/$/, '');
-            // The page's own token ends with its 30-minute session, and a page
-            // stays open for hours: ask for a fresh one, as logging out does.
-            const fresh = await fetch(`${root}/api/auth/csrf`, { cache: 'no-store' })
-                .then(answer => answer.json()).catch(() => null);
-            const response = await fetch(`${root}/api/account/sign-out-others`, {
-                method: 'POST',
-                headers: { 'X-CSRFToken': fresh?.csrf_token
-                    || document.querySelector('meta[name="csrf-token"]')?.content || '' },
-            }).catch(() => null);
+            const response = await csrfFetch(`${root}/api/account/sign-out-others`,
+                { method: 'POST' }).catch(() => null);
             button.disabled = false;
             if (response?.ok) {
                 window.showNotification?.(t('settings.signedOutOthers', 'Your other devices are signed out.'), 'success');

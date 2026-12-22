@@ -194,10 +194,8 @@ window.CommandSetManager = {
         const title = document.createElement('strong');
         title.textContent = commandSet.name;
         const detail = document.createElement('span');
-        detail.textContent = this.t(
-            'commandSets.stepCount',
-            `${commandSet.steps.length} command step${commandSet.steps.length === 1 ? '' : 's'}`,
-        );
+        detail.textContent = i18n.t('commandSets.stepCount')
+            .replace('{count}', commandSet.steps.length);
         preview.append(title, detail);
     },
 
@@ -332,7 +330,7 @@ window.CommandSetManager = {
         if (!commands.length) {
             const empty = document.createElement('p');
             empty.className = 'no-items';
-            empty.textContent = this.t('commands.noCommands', 'No commands found');
+            empty.textContent = this.t('commands.noResults', 'No commands found');
             container.appendChild(empty);
         }
     },

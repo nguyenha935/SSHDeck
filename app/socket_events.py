@@ -8,7 +8,8 @@ from .auth import register_socket_session, get_user_from_socket, check_socket_ra
 from .models import db, SSHSession, SocketSession, release_db_connection
 from .user_settings import (VALID_THEMES, save_user_settings, get_user_settings,
                             get_notepad, save_notepad_revision,
-                            effective_notepad_mode, stored_notepad_mode)
+                            effective_notepad_mode, stored_notepad_mode,
+                            adopt_server_notes)
 from .audit_logger import (log_info, log_warning, log_error, log_debug,
                               log_ssh_connection, log_ssh_disconnect,
                               log_file_upload,
@@ -844,6 +845,10 @@ def handle_ssh_connect(data, current_user=None):
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
+        if reattach_session_id:
+            # The saved row's name, not the page's copy of it: another device
+            # may have renamed the session since this page read it.
+            display_name = existing.display_name
 
         # Connecting waits on the remote host -- and on a host without tmux,
         # on copying SSHDeck's onto it -- so the pooled connection the login
@@ -931,8 +936,6 @@ def handle_ssh_connect(data, current_user=None):
                     ssh_session.tmux_session_name = created_tmux_name
                     ssh_session.via_jump = bastion_host
                     ssh_session.jump_host_id = resolved_jump_host_id
-                    if display_name:
-                        ssh_session.display_name = display_name
                     ssh_session.snapshot_version = 1
                     log_info("Reattached a saved session under its own id",
                              user=current_user.username, host=host,
@@ -1956,20 +1959,29 @@ def handle_candidate_reset(data, current_user=None):
               'session_id': data.get('session_id'),
               'request_id': request_id})
 
+def _profiles_payload(current_user):
+    """Every saved profile as a page needs it, for each event that lists them.
+
+    A page reads a missing ``tailscale_authorized`` as not authorized and opens
+    the form instead of connecting in one tap.
+    """
+    profiles = []
+    for stored_profile in profile_manager.load_profiles(current_user.id):
+        profile = profile_manager.public_profile(stored_profile)
+        if profile.get('auth_type') == 'tailscale':
+            profile['tailscale_authorized'] = (
+                profile_is_authorized_for_launch(current_user, profile)
+            )
+        profiles.append(profile)
+    return {'profiles': profiles}
+
+
 @socketio.on('list_profiles')
 @socket_login_required
 def handle_list_profiles(data=None, current_user=None):
     """Return list of saved connection profiles for this user."""
     try:
-        profiles = []
-        for stored_profile in profile_manager.load_profiles(current_user.id):
-            profile = profile_manager.public_profile(stored_profile)
-            if profile.get('auth_type') == 'tailscale':
-                profile['tailscale_authorized'] = (
-                    profile_is_authorized_for_launch(current_user, profile)
-                )
-            profiles.append(profile)
-        emit('profiles_list', {'profiles': profiles})
+        emit('profiles_list', _profiles_payload(current_user))
     except Exception as e:
         log_error("Failed to load profiles", error=str(e))
         emit('error', {'error': 'Failed to load profiles'})
@@ -1977,7 +1989,10 @@ def handle_list_profiles(data=None, current_user=None):
 @socketio.on('save_profile')
 @socket_login_required
 def handle_save_profile(data, current_user=None):
-    """Create or update a connection profile without starting SSH."""
+    """Create or update a connection profile without starting SSH.
+
+    A refusal is the ack's alone: an `error` event beside it showed it twice.
+    """
     try:
         data = data if isinstance(data, dict) else {}
         auth_type = data.get('auth_type')
@@ -1987,13 +2002,11 @@ def handle_save_profile(data, current_user=None):
         if auth_type == 'tailscale':
             access_error = validate_tailscale_ssh_access(current_user, host, username)
             if access_error:
-                emit('error', {'error': access_error})
                 return {'success': False, 'error': access_error}
 
         profile, error = profile_manager.upsert_profile(current_user.id, data)
 
         if error:
-            emit('error', {'error': error})
             return {'success': False, 'error': error}
         else:
             payload = {'success': True,
@@ -2004,7 +2017,6 @@ def handle_save_profile(data, current_user=None):
 
     except Exception as e:
         log_error("Failed to save profile", error=str(e))
-        emit('error', {'error': 'Failed to save profile'})
         return {'success': False, 'error': 'Failed to save profile'}
 
 @socketio.on('delete_profile')
@@ -2087,12 +2099,8 @@ def handle_delete_jump_host(data, current_user=None):
                         sess['jump_host_id'] = None
             emit('jump_host_deleted', {'jump_host_id': jump_host_id})
             handle_list_jump_hosts(current_user=current_user)
-            socketio.emit('profiles_list', {
-                'profiles': [
-                    profile_manager.public_profile(p)
-                    for p in profile_manager.load_profiles(current_user.id)
-                ]
-            }, room=f'user_{current_user.id}')
+            socketio.emit('profiles_list', _profiles_payload(current_user),
+                          room=f'user_{current_user.id}')
         else:
             emit('error', {'error': 'Failed to delete jump host'})
     except Exception as e:
@@ -2284,6 +2292,7 @@ def handle_get_notepad(data=None, current_user=None):
         # Absent key means "no preference"; an explicit value still wins.
         requested_mode = payload.get('mode')
         target_id = payload.get('target_id')
+        adopt_server_notes(current_user.id)
         stored_mode = stored_notepad_mode(current_user.id)
         mode = effective_notepad_mode(requested_mode, stored_mode, target_id)
         text, revision = get_notepad(current_user.id, mode=mode, target_id=target_id)
@@ -2649,14 +2658,13 @@ def handle_add_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([name, command, description]):
-            emit('error', {'error': 'Name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Name, command, and description are required'}
 
         new_cmd = command_manager.add_user_command(
             current_user.id, name, command, parameters, description, os_list, category
         )
         if not new_cmd:
-            emit('error', {'error': 'Failed to add command'})
             return {'success': False, 'error': 'Failed to add command'}
 
         emit('command_added', {'command': new_cmd})
@@ -2668,7 +2676,6 @@ def handle_add_command(data, current_user=None):
         return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to add command", error=str(e))
-        emit('error', {'error': 'Failed to add command'})
         return {'success': False, 'error': 'Failed to add command'}
 
 @socketio.on('update_command')
@@ -2687,8 +2694,8 @@ def handle_update_command(data, current_user=None):
         category = data.get('category', 'custom')
 
         if not all([command_id, name, command, description]):
-            emit('error', {'error': 'Command ID, name, command, and description are required'})
-            return
+            return {'success': False,
+                    'error': 'Command ID, name, command, and description are required'}
 
         success = command_manager.update_user_command(
             current_user.id, command_id, name, command, parameters, description, os_list, category
@@ -2697,15 +2704,15 @@ def handle_update_command(data, current_user=None):
         if success:
             emit('command_updated', {'command_id': command_id})
             handle_list_commands({}, current_user=current_user)
-        else:
-            emit('error', {'error': 'Failed to update command'})
+            return {'success': True, 'command_id': command_id}
+        return {'success': False, 'error': 'Failed to update command'}
 
     except LimitExceeded as e:
         emit('error', {'error': str(e)})
         return {'success': False, 'error': str(e)}
     except Exception as e:
         log_error("Failed to update command", error=str(e))
-        emit('error', {'error': 'Failed to update command'})
+        return {'success': False, 'error': 'Failed to update command'}
 
 @socketio.on('delete_command')
 @socket_login_required
@@ -2716,8 +2723,7 @@ def handle_delete_command(data, current_user=None):
 
         command_id = data.get('command_id')
         if not command_id:
-            emit('error', {'error': 'Command ID required'})
-            return
+            return {'success': False, 'error': 'Command ID required'}
 
         success, error, usages = command_manager.delete_user_command(current_user.id, command_id)
         if success:
@@ -2732,15 +2738,15 @@ def handle_delete_command(data, current_user=None):
             }
             if usages:
                 payload['usages'] = usages
-            emit('error', payload)
             return payload
 
     except Exception as e:
         log_error("Failed to delete command", error=str(e))
-        emit('error', {'error': 'Failed to delete command'})
+        return {'success': False, 'error': 'Failed to delete command'}
 
 
 def _command_set_error(error, usages=None):
+    """The refusal as the ack carries it; the page shows it from there."""
     if usages:
         code = 'in_use'
     elif error in ('Command set not found', 'Profile not found'):
@@ -2752,7 +2758,6 @@ def _command_set_error(error, usages=None):
     payload = {'success': False, 'error': error, 'code': code}
     if usages:
         payload['usages'] = usages
-    emit('error', payload)
     return payload
 
 
@@ -2766,7 +2771,9 @@ def handle_list_command_sets(data=None, current_user=None):
         current_user.id
     )
     if error:
-        return _command_set_error(error)
+        payload = _command_set_error(error)
+        emit('error', payload)  # the page asks for the list without an ack
+        return payload
     payload = {'success': True, 'command_sets': command_sets}
     emit('command_sets_list', payload)
     return payload
@@ -2873,23 +2880,35 @@ def handle_detect_os(data, current_user=None):
 @socketio.on('save_session_name')
 @socket_login_required
 def handle_save_session_name(data, current_user=None):
-    """Save session display name to database."""
+    """Give a session its display name, for every page of the account.
+
+    The live record carries a copy of the row's name (the snapshot and the
+    admin list read it), so both change together.
+    """
     try:
         session_id = data.get('session_id')
         display_name = data.get('display_name')
         if display_name:
             display_name = display_name.strip()[:128] or None
-        if not session_id:
-            return
         ssh_session = SSHSession.query.filter_by(
             session_id=session_id, user_id=current_user.id
         ).first()
-        if ssh_session:
-            ssh_session.display_name = display_name if display_name else None
-            db.session.commit()
+        if not ssh_session:
+            return {'success': False, 'error': 'Session not found'}
+        ssh_session.display_name = display_name or None
+        db.session.commit()
+        with ssh_manager.sessions_lock:
+            live = ssh_manager.sessions.get(session_id)
+            if live is not None:
+                live['display_name'] = display_name or None
+        emit('session_renamed',
+             {'session_id': session_id, 'display_name': display_name or None},
+             room=f'user_{current_user.id}', include_self=False)
+        return {'success': True}
     except Exception as e:
         db.session.rollback()
         log_error("Failed to save session name", error=str(e))
+        return {'success': False, 'error': 'Failed to save session name'}
 
 @socketio.on('session_latency')
 @socket_login_required

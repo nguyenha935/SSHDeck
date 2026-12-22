@@ -407,7 +407,7 @@
             const hours = Math.floor(diff / 3600000);
             const days = Math.floor(diff / 86400000);
 
-            if (minutes < 1) return window.i18n?.t('time.justNow', 'just now') || 'just now';
+            if (minutes < 1) return i18n.t('time.justNow');
             if (minutes < 60) return `${minutes}m`;
             if (hours < 24) return `${hours}h`;
             return `${days}d`;
@@ -459,6 +459,14 @@
                 this.renderCount(true);
             });
 
+            // The bar follows the terminal on screen: the matches of the one
+            // left behind are cleared, and the count with them.
+            document.addEventListener('sshdeck:active-session-changed', (e) => {
+                if (!this.isOpen) return;
+                TerminalManager.clearSearch(e.detail.previousSessionId);
+                if (this.searchCount) this.searchCount.textContent = '';
+            });
+
             document.getElementById('terminalSearchNext')?.addEventListener('click', () => this.findNext());
             document.getElementById('terminalSearchPrev')?.addEventListener('click', () => this.findPrevious());
             document.getElementById('terminalSearchClose')?.addEventListener('click', () => this.close());
@@ -466,13 +474,13 @@
 
         open() {
             if (!TerminalManager.hasSearchSupport()) {
-                showNotification('Search not available', 'warning');
+                showNotification(i18n.t('terminal.searchUnavailable'), 'warning');
                 return;
             }
 
             const activeSession = SessionManager.getActiveSession();
             if (!activeSession) {
-                showNotification('No active session', 'warning');
+                showNotification(i18n.t('session.noActive'), 'warning');
                 return;
             }
 
@@ -1136,7 +1144,7 @@
         const reconnectBar = document.getElementById('reconnectBar');
         if (reconnectBar && reconnectBar.style.display !== 'none') {
             reconnectBar.style.display = 'none';
-            showNotification('Reconnected!', 'success', 2000);
+            showNotification(i18n.t('socket.reconnected'), 'success', 2000);
         }
         startKeepAliveTimer();
         /*
@@ -1169,7 +1177,7 @@
         if (reconnectBar) {
             const textEl = reconnectBar.querySelector('.reconnect-text');
             if (textEl) {
-                textEl.textContent = `Connection lost. Reconnecting... (attempt ${attempt})`;
+                textEl.textContent = i18n.t('socket.lostAttempt').replace('{n}', attempt);
             }
         }
     });
@@ -1292,7 +1300,7 @@
 
     socket.on('disconnect', (reason) => {
         TerminalManager.noteTimeline(null, 'socket', { up: 0, why: String(reason).slice(0, 40) });
-        showNotification('Disconnected from server', 'error');
+        showNotification(i18n.t('socket.disconnected'), 'error');
         const reconnectBar = document.getElementById('reconnectBar');
         if (reconnectBar) {
             reconnectBar.style.display = 'flex';
@@ -1531,9 +1539,9 @@
         }
 
         if (!automatic) {
-            const connMsg = data.via_jump
-                ? `Connected to ${data.username}@${data.host} via ${data.via_jump}`
-                : `Connected to ${data.username}@${data.host}`;
+            const connMsg = i18n.t(data.via_jump ? 'connect.connectedVia' : 'connect.connected')
+                .replace('{target}', `${data.username}@${data.host}`)
+                .replace('{jump}', data.via_jump);
             showNotification(connMsg, 'success');
 
             ConnectionHistory.addConnection(data.host, data.port, data.username);
@@ -1588,7 +1596,7 @@
         if (inputError) {
             showNotification(window.i18n ? i18n.t(inputError) : data.error, 'error');
         } else if (!superseded && !cancelled) {
-            showConnectError('SSH Error', data);
+            showConnectError(i18n.t('connect.sshError'), data);
         }
         if (failedIntent) {
             SessionManager.setChipConnecting(failedIntent.sessionId, false);
@@ -1784,10 +1792,10 @@
 
     socket.on('ssh_disconnected', (data) => {
         const session = SessionManager.sessions[data.session_id];
-        showNotification(data.code && session && window.i18n
+        showNotification(data.code && session
             ? i18n.t(`session.closedBy.${data.code}`).replace('{label}',
                 SessionManager.getDisplayLabel(session.id, session.username, session.host))
-            : `Session disconnected: ${data.reason}`, 'warning');
+            : i18n.t('session.endedReason').replace('{reason}', data.reason), 'warning');
         SessionManager.updateSessionStatus(data.session_id, 'disconnected');
         FileTransferManager.updateSessionSelects();
 
@@ -1805,7 +1813,11 @@
     });
 
     socket.on('session_timeout_warning', (data) => {
-        showNotification(`Session "${data.session_id.substr(0,8)}..." will timeout in 2 minutes due to inactivity. Type anything to keep alive.`, 'warning', 10000);
+        const session = SessionManager.sessions[data.session_id];
+        if (!session) return;
+        showNotification(i18n.t('session.idleWarning').replace('{label}',
+            SessionManager.getDisplayLabel(data.session_id, session.username, session.host)),
+        'warning', 10000);
     });
 
     socket.on('profiles_list', (data) => {
@@ -1813,11 +1825,11 @@
     });
 
     socket.on('profile_saved', (data) => {
-        showNotification('Profile saved successfully', 'success');
+        showNotification(i18n.t('profiles.saved'), 'success');
     });
 
     socket.on('profile_deleted', (data) => {
-        showNotification('Profile deleted successfully', 'success');
+        showNotification(i18n.t('profiles.deleted'), 'success');
     });
 
     socket.on('keys_list', (data) => {
@@ -1825,12 +1837,12 @@
     });
 
     socket.on('key_uploaded', (data) => {
-        showNotification('SSH key uploaded successfully', 'success');
+        showNotification(i18n.t('keys.uploaded'), 'success');
         document.getElementById('keyUploadForm').reset();
     });
 
     socket.on('key_deleted', (data) => {
-        showNotification('SSH key deleted successfully', 'success');
+        showNotification(i18n.t('keys.deleted'), 'success');
     });
 
     socket.on('jump_hosts_list', (data) => {
@@ -1872,7 +1884,7 @@
     socket.on('error', (data) => {
         const files = window.sftpFileManager;
         if (files && (files.isOpen || files.isInlineOpen())) return;
-        showNotification(`Error: ${data.error}`, 'error');
+        showNotification(i18n.t('common.errorDetail').replace('{error}', data.error), 'error');
     });
 
     /*
@@ -2040,24 +2052,15 @@
      */
     const pendingProfileSaveMap = new Map();
     let connectTimer = null;
-    let connectSeconds = 0;
     // What the connect is doing, when the server says (ssh_connect_progress).
     let connectStageText = null;
     // Requests cancelled while on the wire. The server has no event that stops
     // a connect, so the session one opens is closed when it arrives.
     const cancelledConnects = new Set();
 
-    function setConnectLabel(text) {
-        const label = document.querySelector('#connectBtn .btn-label');
-        if (label) label.textContent = text;
-    }
-
     // The form no longer waits for an answer.
     function stopConnectWait() {
-        clearInterval(connectTimer);
-        connectTimer = null;
         currentConnectRequestId = null;
-        setConnectLabel(window.i18n ? i18n.t('connection.connect') : 'Connect');
         setConnectLoading(false);
     }
 
@@ -2086,7 +2089,9 @@
         dropConnectRequest(requestId);
     };
 
-    // The one way out of the connection form without an answer.
+    // The one way out of the connection form without an answer: X, Cancel, and
+    // through X the backdrop and Escape (ModalManager.dismiss). A session or a
+    // candidate chip behind a Reset or a Reconnect stays as it was.
     function dismissConnectionForm() {
         window.ModalManager.close(document.getElementById('connectionModal'));
         if (currentConnectRequestId) {
@@ -2277,15 +2282,28 @@
     }
 
     window.openConnectionModalForPane = openConnectionModalForPane;
+    window.queuePaneConnection = queuePaneConnection;
 
+    // The Connect button's three states in one place: while a connect runs it
+    // counts the seconds (and says what the server is doing), otherwise it is
+    // the plain, translated button.
     function setConnectLoading(isLoading) {
         const connectBtn = document.getElementById('connectBtn');
-        const spinner = document.getElementById('connectSpinner');
-        if (!connectBtn || !spinner) {
+        const label = connectBtn.querySelector('.btn-label');
+        connectBtn.disabled = isLoading;
+        document.getElementById('connectSpinner').classList.toggle('hidden', !isLoading);
+        clearInterval(connectTimer);
+        if (!isLoading) {
+            label.textContent = i18n.t('connection.connect');
             return;
         }
-        connectBtn.disabled = isLoading;
-        spinner.classList.toggle('hidden', !isLoading);
+        let seconds = 0;
+        connectStageText = null;
+        const paint = () => {
+            label.textContent = `${connectStageText || i18n.t('connect.connecting')} ${seconds}s`;
+        };
+        paint();
+        connectTimer = setInterval(() => { seconds += 1; paint(); }, 1000);
     }
 
     function setFieldState(input, hintEl, message, isValid) {
@@ -2326,50 +2344,50 @@
         hostInput.addEventListener('input', () => {
             const value = hostInput.value.trim();
             const isValid = value && (hostnamePattern.test(value) || ipPattern.test(value));
-            setFieldState(hostInput, hostHint, isValid ? '✓ Valid host' : 'Hostname or IP required', isValid);
+            setFieldState(hostInput, hostHint, i18n.t(isValid ? 'field.hostOk' : 'field.hostBad'), isValid);
         });
 
         portInput.addEventListener('input', () => {
             const value = parseInt(portInput.value, 10);
             const isValid = value >= 1 && value <= 65535;
-            setFieldState(portInput, portHint, isValid ? '✓ Valid port' : 'Port 1-65535', isValid);
+            setFieldState(portInput, portHint, i18n.t(isValid ? 'field.portOk' : 'field.portBad'), isValid);
         });
 
         userInput.addEventListener('input', () => {
             const value = userInput.value.trim();
             const isValid = usernamePattern.test(value);
-            setFieldState(userInput, userHint, isValid ? '✓ Valid username' : '1-32 chars, a-z 0-9 _ -', isValid);
+            setFieldState(userInput, userHint, i18n.t(isValid ? 'field.userOk' : 'field.userBad'), isValid);
         });
 
         if (passwordInput) {
             passwordInput.addEventListener('input', () => {
                 const value = passwordInput.value;
                 const isValid = value.length > 0;
-                setFieldState(passwordInput, passHint, isValid ? '✓ Ready' : 'Password required', isValid);
+                setFieldState(passwordInput, passHint, i18n.t(isValid ? 'field.ready' : 'field.passwordRequired'), isValid);
             });
         }
 
         if (keySelect) {
             keySelect.addEventListener('change', () => {
                 const value = keySelect.value;
-                setFieldState(keySelect, keyHint, value ? '✓ Key selected' : 'Select a key', Boolean(value));
+                setFieldState(keySelect, keyHint, i18n.t(value ? 'field.keyOk' : 'field.keyBad'), Boolean(value));
             });
         }
 
         if (profileNameInput) {
             profileNameInput.addEventListener('input', () => {
                 const value = profileNameInput.value.trim();
-                setFieldState(profileNameInput, profileHint, value ? '✓ Saved name' : '', value ? true : null);
+                setFieldState(profileNameInput, profileHint, value ? i18n.t('field.nameOk') : '', value ? true : null);
             });
         }
 
         if (authTypeSelect) {
             authTypeSelect.addEventListener('change', () => {
                 if (authTypeSelect.value === 'password' && passwordInput) {
-                    setFieldState(passwordInput, passHint, passwordInput.value ? '✓ Ready' : 'Password required', Boolean(passwordInput.value));
+                    setFieldState(passwordInput, passHint, i18n.t(passwordInput.value ? 'field.ready' : 'field.passwordRequired'), Boolean(passwordInput.value));
                 }
                 if (authTypeSelect.value === 'key' && keySelect) {
-                    setFieldState(keySelect, keyHint, keySelect.value ? '✓ Key selected' : 'Select a key', Boolean(keySelect.value));
+                    setFieldState(keySelect, keyHint, i18n.t(keySelect.value ? 'field.keyOk' : 'field.keyBad'), Boolean(keySelect.value));
                 }
             });
         }
@@ -2404,12 +2422,12 @@
             saveBtn.addEventListener('click', () => {
                 const active = SessionManager.getActiveSession();
                 if (!active) {
-                    showNotification('No active session', 'warning');
+                    showNotification(i18n.t('session.noActive'), 'warning');
                     return;
                 }
                 const transcript = TerminalManager.getCleanTranscript(active);
                 if (!transcript) {
-                    showNotification('Transcript is empty', 'info');
+                    showNotification(i18n.t('terminal.transcriptEmpty'), 'info');
                     return;
                 }
                 const blob = new Blob([transcript], { type: 'text/plain;charset=utf-8' });
@@ -2421,7 +2439,7 @@
                 a.click();
                 document.body.removeChild(a);
                 URL.revokeObjectURL(url);
-                showNotification('Transcript saved', 'success');
+                showNotification(i18n.t('terminal.transcriptSaved'), 'success');
             });
         }
 
@@ -3114,7 +3132,7 @@
 
             const session = streamTarget();
             if (!session) {
-                showNotification('No active session', 'warning');
+                showNotification(i18n.t('session.noActive'), 'warning');
                 return false;
             }
             // Everything the line does not hold yet, newlines included: this
@@ -3799,10 +3817,7 @@
             const sendKeypadKey = (button) => {
                 const active = SessionManager.getActiveSession();
                 if (!active) {
-                    // Same untranslated string the other no-session guards use
-                    // (app.js:250/1288/1306/1323) rather than a new i18n key for
-                    // one edge case.
-                    showNotification('No active session', 'warning');
+                    showNotification(i18n.t('session.noActive'), 'warning');
                     return;
                 }
 
@@ -4225,10 +4240,11 @@
                 ? SessionManager.getActiveSession() : null;
             // getActiveSession returns the ID, not the record (session-manager.js:2495).
             const s = id && SessionManager.sessions ? SessionManager.sessions[id] : null;
-            const host = s && (s.displayName || s.host);
             const prevTarget = currentNotepadTarget;
-            currentNotepadTarget = host || id || null;
-            notepadMetaHost.textContent = host ? ` · ${host}` : '';
+            // The bucket is the endpoint, which a rename does not move; the
+            // name is only what the subtitle shows.
+            currentNotepadTarget = s ? `${s.username}@${s.host}:${s.port}` : null;
+            notepadMetaHost.textContent = s ? ` · ${s.displayName || s.host}` : '';
 
             // Per-server notes are keyed by target, so a connection switch must
             // rebind the content. Global notes are the same text everywhere and
@@ -4295,6 +4311,7 @@
             }
         });
         document.addEventListener('sshdeck:active-session-changed', refreshNotepadHost);
+        document.addEventListener('sshdeck:session-renamed', refreshNotepadHost);
 
         const updateSaveStatus = (status) => {
             if (!saveStatus) return;
@@ -4801,7 +4818,7 @@
                 () => workspace.style.removeProperty('--notepad-width'),
                 () => !TerminalManager.sidePanelOpen());
             localStorage.removeItem('workspace-notepad-width');
-            showNotification('Layout reset to default', 'info');
+            showNotification(i18n.t('terminal.layoutReset'), 'info');
 
             if (SessionManager.hasAnySessions()) {
                 const activeSessionId = SessionManager.getActiveSession();
@@ -4896,7 +4913,7 @@
                  * that could not be constructed, because binary-transfer-client.js
                  * never exported its class onto window.
                  */
-                showNotification('No active session for upload', 'warning');
+                showNotification(i18n.t('files.uploadNoSession'), 'warning');
                 const connectionModal = document.getElementById('connectionModal');
                 if (connectionModal && window.ModalManager) {
                     window.ModalManager.open(connectionModal);
@@ -4931,12 +4948,12 @@
         form.addEventListener('submit', (e) => {
             e.preventDefault();
             if (!pending) {
-                showNotification('No active session for upload', 'warning');
+                showNotification(i18n.t('files.uploadNoSession'), 'warning');
                 return;
             }
             const remotePath = pathInput.value.trim();
             if (!remotePath) {
-                showNotification('Remote path required', 'error');
+                showNotification(i18n.t('files.needRemotePath'), 'error');
                 return;
             }
             const { sessionId, items, file } = pending;
@@ -4976,16 +4993,21 @@
         const modal = document.getElementById('shortcutsModal');
         const list = document.getElementById('shortcutsList');
         const shortcuts = [
-            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
-            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { headingKey: 'shortcuts.inTerminal' },
+            { keys: 'Ctrl+Shift+F', labelKey: 'shortcuts.searchTerminal' },
+            { keys: 'Ctrl+Shift+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+Shift+L', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+Shift+E', labelKey: 'shortcuts.newConnection' },
+            { keys: 'Ctrl+Shift+]', labelKey: 'shortcuts.nextTab' },
+            { keys: 'Ctrl+Shift+[', labelKey: 'shortcuts.previousTab' },
             { keys: 'Ctrl+?', labelKey: 'shortcuts.showShortcuts' },
-            { keys: 'Ctrl+Shift+N', labelKey: 'shortcuts.newConnection' },
-            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'Ctrl/Cmd+C', labelKey: 'shortcuts.copyTerminal' },
             { keys: 'Ctrl/Cmd+V', labelKey: 'shortcuts.pasteTerminal' },
+            { headingKey: 'shortcuts.outsideTerminal' },
             { keys: 'Ctrl+1-9', labelKey: 'shortcuts.switchTab' },
-            { keys: 'Ctrl+Tab', labelKey: 'shortcuts.nextTab' },
-            { keys: 'Ctrl+Shift+Tab', labelKey: 'shortcuts.previousTab' },
+            { keys: 'F1', labelKey: 'shortcuts.openCommandLibrary' },
+            { keys: 'Ctrl+K', labelKey: 'shortcuts.openCommandPalette' },
+            { keys: 'Ctrl+F', labelKey: 'shortcuts.searchTerminal' },
             { keys: 'F2', labelKey: 'shortcuts.renameFile' },
             { keys: 'F5', labelKey: 'shortcuts.transferFile' },
             { keys: 'F7', labelKey: 'shortcuts.newFolder' },
@@ -5001,6 +5023,13 @@
         const renderShortcuts = () => {
             list.innerHTML = '';
             shortcuts.forEach(shortcut => {
+                if (shortcut.headingKey) {
+                    const heading = document.createElement('h3');
+                    heading.className = 'shortcuts-heading';
+                    heading.textContent = i18n.t(shortcut.headingKey);
+                    list.appendChild(heading);
+                    return;
+                }
                 const row = document.createElement('div');
                 row.className = 'shortcut-row';
                 const label = window.i18n ? i18n.t(shortcut.labelKey) : shortcut.labelKey;
@@ -5030,8 +5059,9 @@
         }
 
         const actions = [
-            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+N', action: () => document.getElementById('newConnectionBtn').click() },
-            { labelKey: 'commands.library', hint: 'F1', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
+            { labelKey: 'connection.newConnection', hint: 'Ctrl+Shift+E', action: () => document.getElementById('newConnectionBtn').click() },
+            { labelKey: 'shortcuts.searchTerminal', hint: 'Ctrl+Shift+F', action: () => TerminalSearch.open() },
+            { labelKey: 'commands.library', hint: 'Ctrl+Shift+L', action: () => CommandLibrary.openLibrary({ focusSearch: true }) },
             { labelKey: 'files.fileTransfer', hint: '', action: () => document.getElementById('fileTransferBtn').click() },
             { labelKey: 'keys.manageKeys', hint: '', action: () => document.getElementById('manageKeysBtn').click() },
             { labelKey: 'auth.changePassword', hint: '', action: () => window.SettingsView?.open('account') },
@@ -5179,7 +5209,8 @@
         reconnectBar.id = 'reconnectBar';
         reconnectBar.className = 'reconnect-bar';
         reconnectBar.style.display = 'none';
-        reconnectBar.innerHTML = '<span class="reconnect-text">Connection lost. Reconnecting...</span>';
+        reconnectBar.innerHTML = '<span class="reconnect-text" data-i18n="socket.lost"></span>';
+        reconnectBar.firstChild.textContent = i18n.t('socket.lost');
         const header = document.querySelector('.header');
         if (header) {
             header.after(reconnectBar);
@@ -5225,7 +5256,7 @@
             const targetPane = pendingPaneIndex;
 
             if (!host || !username) {
-                showNotification('Host and username are required', 'error');
+                showNotification(i18n.t('connect.needHostUser'), 'error');
                 return;
             }
 
@@ -5258,13 +5289,13 @@
                         host, port, username, jumpHostId: jumpHostId || null,
                     }));
             if (authType === 'password' && !password && !savedPassword) {
-                showNotification('Password is required', 'error');
+                showNotification(i18n.t('connect.needPassword'), 'error');
                 document.getElementById('passwordInput').focus();
                 return;
             }
 
             if (authType === 'key' && !keyId) {
-                showNotification('SSH key is required', 'error');
+                showNotification(i18n.t('connect.needKey'), 'error');
                 return;
             }
 
@@ -5273,7 +5304,7 @@
             if (jumpHostId) {
                 const jh = window.JumpHostManager ? window.JumpHostManager.getById(jumpHostId) : null;
                 if (!jh) {
-                    showNotification('Selected jump host not found', 'error');
+                    showNotification(i18n.t('connect.jumpNotFound'), 'error');
                     return;
                 }
                 proxyJump = {
@@ -5287,7 +5318,7 @@
                     const jumpSaved = selectedProfile?.has_jump_password === true
                         && selectedProfile.jump_host_id === jumpHostId;
                     if (!jhPass && !jumpSaved) {
-                        showNotification('Jump host password is required', 'error');
+                        showNotification(i18n.t('connect.needJumpPassword'), 'error');
                         document.getElementById('jumpHostPasswordInput').focus();
                         return;
                     }
@@ -5440,14 +5471,6 @@
                 }
             }
 
-            connectSeconds = 0;
-            connectStageText = null;
-            setConnectLabel('Connecting... 0s');
-            connectTimer = setInterval(() => {
-                connectSeconds++;
-                setConnectLabel(`${connectStageText || 'Connecting...'} ${connectSeconds}s`);
-            }, 1000);
-
             /*
              * NO endpoint-wide candidate sweep here.
              *
@@ -5525,9 +5548,9 @@
         });
 
         document.getElementById('deleteProfileBtn').addEventListener('click', (e) => {
-            const profileId = e.target.dataset.profileId;
-            if (profileId) {
-                ProfileManager.deleteProfile(profileId);
+            // The press lands on the button's word or icon, not on the button.
+            const profileId = e.currentTarget.dataset.profileId;
+            if (profileId && ProfileManager.deleteProfile(profileId)) {
                 window.clearConnectionProfileState();
             }
         });
@@ -5586,7 +5609,7 @@
             const keyContent = document.getElementById('keyContentInput').value;
 
             if (!name || !keyContent) {
-                showNotification('Key name and content are required', 'error');
+                showNotification(i18n.t('keys.needNameContent'), 'error');
                 return;
             }
 
@@ -5621,11 +5644,11 @@
             const authType = document.querySelector('input[name="jhAuthType"]:checked').value;
             const keyId = document.getElementById('jhKeySelect').value;
             if (!name || !host || !username) {
-                showNotification('Name, host and username are required', 'error');
+                showNotification(i18n.t('jumphosts.needFields'), 'error');
                 return;
             }
             if (authType === 'key' && !keyId) {
-                showNotification('SSH key is required', 'error');
+                showNotification(i18n.t('connect.needKey'), 'error');
                 return;
             }
             if (window.JumpHostManager) {
@@ -5744,7 +5767,43 @@
             }
         });
 
+        /*
+         * The shortcuts that work everywhere, the terminal included. A shell,
+         * vim or claude needs the plain Ctrl and function keys, and a browser
+         * keeps Ctrl+Tab, Ctrl+N, T and W (and their Shift forms) for itself.
+         * Ctrl+Shift with a letter or a bracket is neither: xterm sends
+         * nothing for it (nor for Ctrl+/ and Ctrl+?) and lets it through to here.
+         * Read by `code`, the key's place: Shift changes what a key types.
+         */
+        const stepSession = (step) => {
+            const ids = SessionManager.switchableSessionIds();
+            if (ids.length === 0) return;
+            const index = ids.indexOf(SessionManager.activeSessionId);
+            SessionManager.switchSession(ids[(index + step + ids.length) % ids.length]);
+        };
+        const GLOBAL_SHORTCUTS = {
+            KeyF: () => TerminalSearch.toggle(),
+            KeyK: () => openPalette(),
+            KeyL: () => CommandLibrary.toggleLibrary(),
+            KeyE: () => document.getElementById('newConnectionBtn').click(),
+            BracketRight: () => stepSession(1),
+            BracketLeft: () => stepSession(-1),
+        };
+
         document.addEventListener('keydown', (e) => {
+            const run = GLOBAL_SHORTCUTS[e.code];
+            if (run && e.ctrlKey && e.shiftKey && !e.altKey && !e.metaKey
+                && !window.ModalManager.activeModal) {
+                e.preventDefault();
+                run();
+                return;
+            }
+            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
+                e.preventDefault();
+                openShortcuts();
+                return;
+            }
+
             const tag = document.activeElement?.tagName;
             if ((tag === 'INPUT' || tag === 'TEXTAREA') && e.key !== 'F1' && e.key !== 'Escape') {
                 return;
@@ -5769,36 +5828,12 @@
                 }
             }
 
-            if (e.ctrlKey && (e.key === '/' || e.key === '?')) {
-                e.preventDefault();
-                if (openShortcuts) {
-                    openShortcuts();
-                }
-            }
-
-            if (e.ctrlKey && e.shiftKey && e.key === 'N') {
-                e.preventDefault();
-                document.getElementById('newConnectionBtn').click();
-            }
-
             if (e.ctrlKey && !e.shiftKey && !e.altKey && e.key >= '1' && e.key <= '9') {
                 e.preventDefault();
                 const index = parseInt(e.key) - 1;
                 const tabs = document.querySelectorAll('.session-tab');
                 if (tabs[index]) {
                     tabs[index].click();
-                }
-            }
-
-            if (e.ctrlKey && e.key === 'Tab') {
-                e.preventDefault();
-                const tabs = Array.from(document.querySelectorAll('.session-tab'));
-                const activeIndex = tabs.findIndex(t => t.classList.contains('active'));
-                if (tabs.length > 0) {
-                    const nextIndex = e.shiftKey
-                        ? (activeIndex - 1 + tabs.length) % tabs.length
-                        : (activeIndex + 1) % tabs.length;
-                    tabs[nextIndex].click();
                 }
             }
 
@@ -5843,6 +5878,8 @@
         };
 
         openPalette = setupCommandPalette();
+        document.getElementById('searchTerminalBtn')
+            ?.addEventListener('click', () => TerminalSearch.open());
 
         document.getElementById('closeCommandPaletteModal')?.addEventListener('click', () => {
             window.ModalManager.close(document.getElementById('commandPaletteModal'));

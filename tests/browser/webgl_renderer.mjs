@@ -30,6 +30,11 @@
  *   §10 the probe reports the renderer in use
  *   §11 the canvas really shows the text, as much of it as the DOM renderer
  *       does, at DPR 1 and 1.75
+ *   §12 the DOM renderer rounds its rows up to device pixels too: at browser
+ *       zooms and display scales the grid still fits, with no row cut off at
+ *       the top of the pane
+ *   §13 more sessions than the browser keeps contexts for: the one on screen
+ *       keeps drawing with WebGL, and one coming back on screen gets it again
  *   §Z  no page errors
  *
  * Run: node tests/browser/webgl_renderer.mjs   (from source/)
@@ -540,6 +545,63 @@ for (const dpr of [1, 1.75]) {
 }
 
 // ── §Z ──────────────────────────────────────────────────────────────────────
+// ── §12 the DOM renderer's row at a fractional pixel ratio ──────────────────
+// 0.9, 0.8 and 1.1 are a browser at 90, 80 and 110 %. The bottom row is the
+// anchor, so rows that do not fit leave the pane at its top.
+for (const [width, height, dpr] of [[1300, 820, 0.9], [1300, 820, 0.8], [1300, 860, 1.1],
+    [700, 820, 1.25], [1300, 820, 1]]) {
+    await withContext(await chromiumAt(dpr), `§12 @${dpr}`, async (ctx) => {
+        const page = await openPage(ctx);
+        await restore(page);
+        const s = await state(page);
+        const cut = await page.evaluate((id) => {
+            const t = TerminalManager.terminals[(TerminalManager.sessionTerminals[id] || [])[0]];
+            return t.element.closest('.terminal-pane').getBoundingClientRect().top
+                - t.element.querySelector('.xterm-screen').getBoundingClientRect().top;
+        }, S1);
+        // xterm rounds the whole screen to a pixel, hence half a pixel of slack.
+        between(`§12 @${dpr} ${width}px: spare height is under one row, never negative`,
+            +(s.box[1] - s.screen[1]).toFixed(2), -0.5, +s.cell[1].toFixed(2));
+        between(`§12 @${dpr} ${width}px: nothing of the first row is above the pane`,
+            +cut.toFixed(2), -1000, 0.5);
+    }, { viewport: { width, height }, deviceScaleFactor: dpr });
+}
+
+// ── §13 seventeen sessions ──────────────────────────────────────────────────
+await withContext(browser, '§13', async (ctx) => {
+    const page = await openPage(ctx, { renderer: 'webgl' });
+    await restore(page);
+    await settle(page, 'webgl');
+    for (let i = 2; i <= 18; i++) {
+        await fire(page, 'ssh_session_restored', { ...snapshot,
+            session_id: `more-${i}`, tmux_session_name: `more${i}`, display_name: `more ${i}` });
+    }
+    await page.waitForTimeout(600);
+    // Asked of the context itself: xterm waits 3 s for a lost one to come back
+    // before it says so, and the pane is blank meanwhile.
+    const drawing = () => page.evaluate(() => {
+        const key = TerminalManager.sessionTerminals[SessionManager.activeSessionId][0];
+        const terminal = TerminalManager.terminals[key];
+        return !!terminal.__sshdeckWebgl
+            && [...terminal.element.querySelectorAll('.xterm-screen canvas')].some(canvas =>
+                canvas.getContext('webgl2')?.isContextLost() === false);
+    });
+    check('§13 eighteen sessions open, the one on screen still draws with WebGL',
+        await drawing(), true);
+    const seen = [];
+    for (let i = 2; i <= 18; i++) {
+        await page.evaluate(id => SessionManager.switchSession(id), `more-${i}`);
+        await page.waitForTimeout(60);
+        seen.push(await drawing());
+    }
+    await page.evaluate(id => SessionManager.switchSession(id), S1);
+    await page.waitForTimeout(200);
+    check('§13 each one shown in turn gets it, and so does the first again',
+        [seen.every(Boolean), await drawing()], [true, true]);
+    check('§13 no more contexts are held than the browser allows', await page.evaluate(() =>
+        Object.values(TerminalManager.terminals).filter(t => t.__sshdeckWebgl).length <= 15), true);
+});
+
 check('§Z no page errors', pageErrors, []);
 
 for (const scaledBrowser of scaled.values()) {

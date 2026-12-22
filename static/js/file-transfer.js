@@ -148,7 +148,8 @@ async function postUpload(file, remotePath, sessionId, batch = { total: 1 }) {
         reply = await send(true);
     }
     if (!reply.ok || !reply.data?.success) {
-        throw new Error(reply.data?.error || `Upload failed (${reply.status})`);
+        throw new Error(reply.data?.error
+            || `${window.i18n ? i18n.t('files.uploadFailed') : 'Upload failed'} (${reply.status})`);
     }
     return 'uploaded';
 }

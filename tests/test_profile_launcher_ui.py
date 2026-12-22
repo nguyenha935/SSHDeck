@@ -872,7 +872,7 @@ def test_submit_keeps_target_pane_until_all_passwords_are_validated():
     end = source.index("document.getElementById('keyUploadForm')", start)
     body = source[start:end]
     assert body.index('pendingPaneIndex = null') > body.index(
-        "showNotification('Jump host password is required'"
+        "i18n.t('connect.needJumpPassword')"
     )
     assert "document.getElementById('passwordInput').focus()" in body
     assert "document.getElementById('jumpHostPasswordInput').focus()" in body

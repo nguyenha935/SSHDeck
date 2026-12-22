@@ -32,6 +32,40 @@ def stored_notepad_mode(user_id):
     return get_user_settings(user_id).get('notepad_mode', 'global')
 
 
+def adopt_server_notes(user_id):
+    """Give each session's endpoint the note once kept under its name or host.
+
+    Per-server notes belong to ``user@host:port``. They used to be stored under
+    whatever the chip showed -- its display name, else the host -- so renaming
+    a session left its note behind. An endpoint with no note of its own takes
+    the text of those entries, which stay as they are: a host's note also
+    serves the endpoints on it that nobody has opened yet.
+    """
+    from .models import SSHSession, User
+    if not get_user_settings(user_id).get('server_notepads'):
+        return
+    rows = SSHSession.query.filter_by(user_id=user_id).all()
+    with storage_lock(f'settings:{user_id}'):
+        settings = get_user_settings(user_id)
+        notes = settings.get('server_notepads') or {}
+        found = {}
+        for row in rows:
+            endpoint = f'{row.username}@{row.host}:{row.port}'
+            if endpoint in notes:
+                continue
+            for old_key in (row.display_name, row.host):
+                text = (notes.get(old_key) or {}).get('notepad')
+                if text and text not in found.setdefault(endpoint, []):
+                    found[endpoint].append(text)
+        if not any(found.values()):
+            return
+        for endpoint, texts in found.items():
+            if texts:
+                notes[endpoint] = {'notepad': '\n\n'.join(texts), 'revision': 1}
+        user = User.query.get(user_id)
+        atomic_write_json(user.get_data_dir() / 'settings.json', settings)
+
+
 def get_notepad(user_id, mode='global', target_id=None):
     """Return the notepad text AND its revision.
 
