@@ -919,16 +919,17 @@ const TerminalManager = {
     },
 
     /*
-     * An offer -- a saved session waiting to be reattached -- has no transport,
-     * so there is no tmux client to attach for it: the server refuses, and the
-     * refusal started the attach retry cycle against a session that cannot
-     * answer. attachView asks this for every route in (syncViews, a fit), and
-     * the offer attaches once it is promoted (connected again).
+     * A disconnected session -- an offer waiting to be reattached, or a plain
+     * shell that died -- has no transport, so there is nothing to attach for
+     * it: the server refuses, and the refusal started the attach retry cycle
+     * against a session that cannot answer. attachView asks this for every
+     * route in (syncViews, a fit), and the session attaches once it is
+     * connected again.
      */
     isWithoutTransport(sessionId) {
         const session = typeof SessionManager !== 'undefined' && SessionManager.sessions
             ? SessionManager.sessions[sessionId] : null;
-        return !!(session && session.isPersistentCandidate === true && session.connected !== true);
+        return !!session && session.connected === false;
     },
 
     /*
@@ -1770,6 +1771,10 @@ const TerminalManager = {
                     this.pendingOutput[key] = [];
                     this.terminalReady[key] = true;
                     buffered.forEach(chunk => {
+                        if (typeof chunk === 'function') {
+                            terminal.write('', chunk);
+                            return;
+                        }
                         // The drain is a FUNNEL WRITE and must carry
                         // the sessionId like every other one -- without it the
                         // mouse-policy observer (and reconcile evidence) never
@@ -3405,6 +3410,8 @@ const TerminalManager = {
              * downloads. See writeControlNow for the measured numbers.
              */
             this.writeControlNow(sessionId, '\x1b[?1049l');
+            (this.sessionTerminals[sessionId] || []).forEach(
+                key => { this.replayParsing[key] = true; });
         }
         this.writeOutputNow(sessionId, text);
     },
@@ -3547,6 +3554,8 @@ const TerminalManager = {
             });
         }
 
+        (this.sessionTerminals[sessionId] || []).forEach(
+            key => this.endReplayParsing(key));
         replay.open = false;
         const queued = replay.liveQueue;
         replay.liveQueue = [];
@@ -4009,6 +4018,26 @@ const TerminalManager = {
         }
     },
 
+
+    /*
+     * A replayed transcript still holds the questions programs asked the
+     * terminal: where is the cursor, what is the background colour. xterm
+     * answers them again, and with no program waiting the answers were typed
+     * into the prompt. From the first replayed byte until the engine has
+     * parsed the last one, what it sends in the shape of an answer is dropped;
+     * a key pressed meanwhile is not in that shape and passes.
+     */
+    replayParsing: {},
+    TERMINAL_ANSWER_RE: /^(?:\x1b\[[?>=]?[0-9;]*(?:\$y|[Rnct])|\x1b\][0-9]+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\)+$/,
+
+    endReplayParsing(terminalKey) {
+        const done = () => { delete this.replayParsing[terminalKey]; };
+        if (this.terminalReady[terminalKey]) {
+            this.terminals[terminalKey].write('', done);
+        } else {
+            (this.pendingOutput[terminalKey] ||= []).push(done);
+        }
+    },
 
     isTerminalAtBottom(terminal) {
         const buffer = terminal.buffer?.active;
@@ -5777,6 +5806,7 @@ const TerminalManager = {
         delete this.searchResults[terminalKey];
         delete this.terminalReady[terminalKey];
         delete this.pendingOutput[terminalKey];
+        delete this.replayParsing[terminalKey];
         delete this.touchScrollControllers[terminalKey];
         delete this.resizeObservers[terminalKey];
         delete this.scrollbarCleanups[terminalKey];
@@ -5848,6 +5878,9 @@ const TerminalManager = {
                 }
             }
             this.noteKeyboardDebug('onData', { data });
+            if (this.replayParsing[terminalKey] && this.TERMINAL_ANSWER_RE.test(data)) {
+                return;
+            }
             callback(data);
         });
     },
