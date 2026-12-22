@@ -139,9 +139,18 @@ def test_the_tailnet_is_internal_except_to_a_tailscale_login(monkeypatch, addres
     monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
     monkeypatch.setattr(socket, 'getaddrinfo',
                         lambda *a, **k: [(0, 1, 6, '', (address, 22))])
+    monkeypatch.setattr(ssh_target, '_own_address_towards',
+                        lambda *_a: ipaddress.ip_address('198.51.100.9'))
+    monkeypatch.setattr(socket, 'socket', Sockets())
+    assert bool(socket_events._validate_ssh_params(account(), address, 22, 'root')[3]) is internal
+    assert not ssh_target.address_refusal(account(), address, allow_tailnet=True)
     for host in ('name.example', address):
-        assert bool(socket_events._validate_ssh_params(account(), host, 22, 'root')[3]) is internal
-        assert not ssh_target.address_refusal(account(), host, allow_tailnet=True)
+        assert ssh_target.open_checked_socket(account(), host, 22, 1, allow_tailnet=True)
+        if internal:
+            with pytest.raises(ssh_target.TargetRefused):
+                ssh_target.open_checked_socket(account(), host, 22, 1)
+        else:
+            assert ssh_target.open_checked_socket(account(), host, 22, 1)
 
 
 def test_a_tailscale_login_opens_nothing_else_internal():

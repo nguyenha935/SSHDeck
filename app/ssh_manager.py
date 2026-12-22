@@ -6,6 +6,7 @@ import os
 import paramiko
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
 from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
+from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
 import re
 import shlex
 import time
@@ -1544,6 +1545,33 @@ def server_position_used(client, tailscale_login=False):
     }
 
 
+# How many host keys one account can store. Every new host adds a line, and
+# reading them is work for the one process all accounts share.
+MAX_KNOWN_HOSTS = 5000
+
+
+def _stored_host_keys(path, names):
+    """The keys a known_hosts file holds for `names` (in lower case).
+
+    Only their lines are parsed. paramiko's own load compares each line with all
+    the lines before it, and nothing else runs meanwhile.
+    """
+    keys = paramiko.HostKeys()
+    if not path.exists():
+        return keys
+    for line in path.read_text(encoding='utf-8').splitlines():
+        field = line.split(' ', 1)[0]
+        if not (field.startswith('|1|') or names.intersection(field.lower().split(','))):
+            continue
+        try:
+            entry = HostKeyEntry.from_line(line)
+        except InvalidHostKey:
+            entry = None
+        for name in entry.hostnames if entry else ():
+            keys.add(name, entry.key.get_name(), entry.key)
+    return keys
+
+
 class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
     """Secure host key policy with logging and audit trail."""
     def __init__(self, known_hosts_path):
@@ -1559,16 +1587,24 @@ class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         path = self.known_hosts_path
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with storage_lock(str(path)):
-            stored = paramiko.HostKeys(str(path) if path.exists() else None)
+            stored = _stored_host_keys(path, {hostname.lower()})
             known = stored.lookup(hostname)
             if known and not stored.check(hostname, key):
                 raise paramiko.BadHostKeyException(
                     hostname, key, next(iter(known.values())))
-            stored.add(hostname, key.get_name(), key)
-            tmp = f'{path}.tmp'
-            os.close(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600))
-            stored.save(tmp)
-            os.replace(tmp, path)
+            if not known:
+                before = path.read_bytes() if path.exists() else b''
+                if before.count(b'\n') >= MAX_KNOWN_HOSTS:
+                    raise TargetRefused(
+                        f'Your account has stored the keys of {MAX_KNOWN_HOSTS} hosts, '
+                        'which is the limit. Have old lines removed from its '
+                        'known_hosts file.')
+                line = HostKeyEntry([hostname], key).to_line().encode()
+                if before and not before.endswith(b'\n'):
+                    line = b'\n' + line  # edited by hand
+                with os.fdopen(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND,
+                                       0o600), 'ab') as out:
+                    out.write(line)
         client.get_host_keys().add(hostname, key.get_name(), key)
 
         log_info(f"Host key stored", path=str(path))
@@ -1616,14 +1652,14 @@ def host_key_client(account, host, port, jump_host=None, jump_port=None):
     plain = host.lower()
     name = f'{plain}@{jump_host.lower()}:{jump_port or 22}' if jump_host else plain
     client = paramiko.SSHClient()
-    if account.known_hosts.exists():
-        client.load_host_keys(str(account.known_hosts))
-        keys = client.get_host_keys()
-        if entry(name) not in keys:
-            older = next((stored for stored in [entry(plain), *keys.keys()]
-                          if stored.lower() == entry(plain) and stored in keys), None)
-            for key_type, key in dict(keys[older] if older else {}).items():
-                keys.add(entry(name), key_type, key)
+    stored = _stored_host_keys(account.known_hosts, {entry(name), entry(plain)})
+    # The name as it is stored now, else as it was typed once, else without the
+    # jump host. `lookup` also answers for a hashed line.
+    for older in (entry(name), *stored.keys(), entry(plain)):
+        if older.lower() in (entry(name), entry(plain)) and stored.lookup(older):
+            for key_type, key in stored.lookup(older).items():
+                client.get_host_keys().add(entry(name), key_type, key)
+            break
     client.set_missing_host_key_policy(PersistentHostKeyPolicy(account.known_hosts))
     return client, name
 
@@ -2623,15 +2659,16 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
         with app.app_context():
             from .models import SSHSession, db
 
-            db_session = None
+            # A shell can print nothing for as long as it lives, and the pooled
+            # connection a query takes is given back only when asked.
             for _attempt in range(30):
                 db_session = SSHSession.query.filter_by(session_id=session_id).first()
                 if db_session:
+                    cached_room = f'user_{db_session.user_id}'
+                db.session.remove()
+                if cached_room:
                     break
                 time.sleep(0.1)
-
-            if db_session:
-                cached_room = f'user_{db_session.user_id}'
 
             if not cached_room:
                 log_error(f"No DB session found for output reader", session_id=session_id)

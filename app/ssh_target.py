@@ -96,9 +96,14 @@ class Account:
         return revocation_count(self.id) != self.revocations
 
     @property
+    def trusted(self):
+        """Whether an administrator gave it the server's private network."""
+        return self.is_admin or self.private_network
+
+    @property
     def public_only(self):
         """Whether only public addresses are open to it."""
-        return config.BLOCK_INTERNAL_SSH or not (self.is_admin or self.private_network)
+        return config.BLOCK_INTERNAL_SSH or not self.trusted
 
     @property
     def refusal(self):
@@ -157,6 +162,7 @@ def is_inside(address, own, allow_tailnet=False):
     A public address can do that too: the machine's own, which no firewall in
     front of it covers from here, and with IPv6 every machine on its link.
     """
+    address, own = _carried_ipv4(address) or address, _carried_ipv4(own) or own
     if allow_tailnet and any(address in network for network in _TAILNET):
         return False
     return (ip_is_internal(address) or address == own
@@ -172,40 +178,31 @@ def _own_address_towards(family, target):
         return ipaddress.ip_address(probe.getsockname()[0])
 
 
-def is_internal_address(host, allow_tailnet=False):
-    """Whether a host is, or a name resolves to, an internal address.
-
-    EVERY address a name maps to is checked. This is the early answer for the
-    form; the connection itself goes through open_checked_socket, which connects
-    to the address it checked, so a name that changes in between gains nothing.
-    """
-    host = (host or '').strip()
-    if not host:
-        return False
-
+def _address(host):
+    """The IP address `host` is written as, or None for a name."""
     try:
-        return ip_is_internal(ipaddress.ip_address(host), allow_tailnet)
+        return ipaddress.ip_address(host.strip())
     except ValueError:
-        pass
+        return None
 
-    if host.lower() in ('localhost', 'localhost.localdomain', 'ip6-localhost'):
-        return True
 
-    try:
-        infos = socket.getaddrinfo(host, None)
-    except socket.gaierror:
-        # Unresolvable name cannot reach an internal service; let the connect fail.
-        return False
-    return any(ip_is_internal(ipaddress.ip_address(info[4][0]), allow_tailnet)
-               for info in infos)
+def _is_local_name(account, host, allow_tailnet):
+    """Whether a name can only mean something inside: one without a dot. An
+    account without the private network is told so before any lookup, or it could
+    learn which machines there are."""
+    return not account.trusted and not allow_tailnet and '.' not in host.strip().rstrip('.')
 
 
 def address_refusal(account, host, allow_tailnet=False):
-    """Why `account` may not connect to `host`, or None. An account that may go
-    anywhere costs no lookup."""
-    if not account.public_only or not is_internal_address(host, allow_tailnet):
+    """Why `account` may not connect to `host`, or None as far as that shows
+    without a lookup: the caller holds a database connection, and a name server
+    may take its time. open_checked_socket gives the full answer."""
+    if not account.public_only:
         return None
-    return account.refusal
+    address = _address(host)
+    refused = (_is_local_name(account, host, allow_tailnet) if address is None
+               else ip_is_internal(address, allow_tailnet))
+    return account.refusal if refused else None
 
 
 def open_checked_socket(account, host, port, timeout, allow_tailnet=False):
@@ -218,6 +215,12 @@ def open_checked_socket(account, host, port, timeout, allow_tailnet=False):
     """
     if not account.public_only:
         return None
+    refusal = address_refusal(account, host, allow_tailnet)
+    if refusal:
+        raise TargetRefused(refusal)
+    if _address(host) is None and not account.trusted and not allow_tailnet:
+        # As a full name: the server's own search domain is the operator's.
+        host = host.strip().rstrip('.') + '.'
     infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     for family, _kind, _protocol, _name, target in infos:
         address = ipaddress.ip_address(target[0])

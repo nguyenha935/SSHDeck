@@ -1,5 +1,7 @@
 """Tests for authentication and rate limiting."""
 
+import ipaddress
+
 import pytest
 from datetime import datetime, timezone
 
@@ -260,24 +262,49 @@ class TestPasswordChange:
 
 
 class TestSSRFGuard:
-    """is_internal_address underpins BLOCK_INTERNAL_SSH; it must catch internal
-    targets given as literal IPs *and* as hostnames that resolve to them."""
+    """BLOCK_INTERNAL_SSH must catch internal targets given as literal IPs *and*
+    as hostnames that resolve to them, for an administrator too."""
+
+    @pytest.fixture(autouse=True)
+    def guard(self, monkeypatch):
+        import config
+        import app.ssh_target as se
+        monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
+        monkeypatch.setattr(se, '_own_address_towards',
+                            lambda *_a: ipaddress.ip_address('198.51.100.9'))
+        self.opened = []
+
+        def connect(_sock, target):
+            self.opened.append(target[0])
+            raise ConnectionRefusedError
+        monkeypatch.setattr(se.socket.socket, 'connect', connect)
+
+    def blocked(self, host):
+        """Whether it is refused; otherwise a connection must be tried, or the
+        name be one that does not exist."""
+        from app.ssh_target import TargetRefused, open_checked_socket
+        from tests.accounts import account
+        self.opened.clear()
+        try:
+            open_checked_socket(account(), host, 22, 1)
+        except TargetRefused:
+            assert self.opened == []
+            return True
+        except OSError:
+            return False
 
     def test_literal_loopback_blocked(self):
-        from app.ssh_target import is_internal_address
-        assert is_internal_address('127.0.0.1')
-        assert is_internal_address('::1')
+        assert self.blocked('127.0.0.1')
+        assert self.blocked('::1')
 
     def test_literal_private_and_metadata_blocked(self):
-        from app.ssh_target import is_internal_address
-        assert is_internal_address('10.0.0.5')
-        assert is_internal_address('192.168.1.1')
-        assert is_internal_address('172.16.0.1')
-        assert is_internal_address('169.254.169.254')  # cloud metadata
+        assert self.blocked('10.0.0.5')
+        assert self.blocked('192.168.1.1')
+        assert self.blocked('172.16.0.1')
+        assert self.blocked('169.254.169.254')  # cloud metadata
 
     def test_localhost_name_blocked(self):
-        from app.ssh_target import is_internal_address
-        assert is_internal_address('localhost')
+        assert self.blocked('localhost')
 
     def test_hostname_resolving_to_loopback_blocked(self, monkeypatch):
         import app.ssh_target as se
@@ -285,20 +312,20 @@ class TestSSRFGuard:
             se.socket, 'getaddrinfo',
             lambda *a, **k: [(2, 1, 6, '', ('127.0.0.1', 0))]
         )
-        assert se.is_internal_address('evil.example.com')
+        assert self.blocked('evil.example.com')
 
     def test_public_address_allowed(self, monkeypatch):
         import app.ssh_target as se
-        assert not se.is_internal_address('8.8.8.8')
+        assert not self.blocked('8.8.8.8') and self.opened == ['8.8.8.8']
         monkeypatch.setattr(
             se.socket, 'getaddrinfo',
             lambda *a, **k: [(2, 1, 6, '', ('93.184.216.34', 0))]
         )
-        assert not se.is_internal_address('example.com')
+        assert not self.blocked('example.com') and self.opened == ['93.184.216.34']
 
     def test_unresolvable_host_not_flagged(self, monkeypatch):
         import app.ssh_target as se
         def _boom(*a, **k):
             raise se.socket.gaierror('nope')
         monkeypatch.setattr(se.socket, 'getaddrinfo', _boom)
-        assert not se.is_internal_address('does-not-exist.invalid')
+        assert not self.blocked('does-not-exist.invalid') and self.opened == []

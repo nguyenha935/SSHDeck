@@ -29,7 +29,7 @@ ADMIN = Account(1, 'admin', is_admin=True)
 INTERNAL = ['127.0.0.1', 'localhost', '::1', '10.0.0.5', '192.168.1.10',
             '169.254.169.254', '100.88.4.55', 'fd7a:115c:a1e0::1', '0.0.0.0',
             '::ffff:10.0.0.5', '64:ff9b::7f00:1', '2002:7f00:1::1',
-            'fec0::2', '2130706433', '0x7f.1', '127.1']
+            'fec0::2', '2130706433', 'nas', 'nas.']
 
 
 @pytest.fixture(autouse=True)
@@ -140,6 +140,34 @@ def test_only_an_account_with_the_right_reaches_a_private_address(host):
     with pytest.raises(ssh_target.TargetRefused) as refused:
         ssh_target.open_checked_socket(STRANGER, host, 22, 1)
     assert refused.value.error is PRIVATE_NETWORK_ERROR
+
+
+@pytest.mark.parametrize('host', ['127.1', '0x7f.1', '0177.0.0.1', 'localhost.localdomain'])
+def test_an_odd_spelling_of_a_private_address_gets_nowhere(monkeypatch, host):
+    opened = []
+    monkeypatch.setattr(socket.socket, 'connect', lambda _s, target: opened.append(target))
+    with pytest.raises((ssh_target.TargetRefused, OSError)):
+        ssh_target.open_checked_socket(STRANGER, host, 22, 1)
+    assert opened == []
+
+
+def test_a_stranger_cannot_ask_the_servers_resolver_for_private_names(monkeypatch):
+    """A name without a dot gets one answer whether it exists or not, and any
+    other is asked as a full name, without the server's search domain."""
+    asked = []
+
+    def getaddrinfo(host, *_a, **_kw):
+        asked.append(host)
+        raise socket.gaierror('no such name')
+    monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+    for host in ('nas', 'nothing-here'):
+        with pytest.raises(ssh_target.TargetRefused) as refused:
+            ssh_target.open_checked_socket(STRANGER, host, 22, 1)
+        assert refused.value.error is PRIVATE_NETWORK_ERROR
+    assert asked == []
+    with pytest.raises(socket.gaierror):
+        ssh_target.open_checked_socket(STRANGER, 'nas.home', 22, 1)
+    assert asked == ['nas.home.']
 
 
 @pytest.mark.parametrize('host', ['8.8.8.8', '2606:4700::1111', '2002:808:808::1',
@@ -303,6 +331,22 @@ def test_a_registered_stranger_cannot_enter_a_tailnet_host_with_any_password(
     assert tailscale_host.sides == []
 
 
+@pytest.mark.parametrize('handler', [
+    socket_events.handle_ssh_connect, socket_events.handle_quick_connect])
+def test_a_slow_name_server_holds_no_database_connection(app, page, monkeypatch, handler):
+    """Fifteen of them would take the whole pool, and every page with it."""
+    from app.models import db
+    held = []
+
+    def getaddrinfo(host, *_a, **_kw):
+        held.append((host, db.session().in_transaction()))
+        raise socket.gaierror('gave up')
+    monkeypatch.setattr(socket, 'getaddrinfo', getaddrinfo)
+    page(handler, 'stranger', {'host': 'slow.example', 'port': 22, 'username': 'u',
+                               'password': 'p'})
+    assert held == [('slow.example.', False)]
+
+
 def test_the_owner_still_enters_it(page, tailscale_host, identity_shared):
     event, _payload = page(socket_events.handle_quick_connect, 'owner', {
         'host': '127.0.0.1', 'port': tailscale_host.port, 'username': 'root',
@@ -428,6 +472,33 @@ def test_one_accounts_host_key_is_not_anothers(data_dir):
     assert not (data_dir / 'known_hosts').exists()
 
 
+def test_a_host_key_file_is_read_by_name_and_has_an_end(data_dir, monkeypatch):
+    key = paramiko.RSAKey.generate(1024)
+    line = f'{key.get_name()} {key.get_base64()}'
+    path = GUEST.known_hosts
+    path.parent.mkdir(parents=True)
+    hashed = paramiko.HostKeys.hash_host('secret.example')
+    path.write_text(f'other.example {line}\nbroken\nA.example,192.0.2.7 {line}\n{hashed} {line}')
+    parsed = []
+    real = ssh_manager.HostKeyEntry.from_line
+    monkeypatch.setattr(ssh_manager.HostKeyEntry, 'from_line',
+                        lambda text: parsed.append(text.split()[0]) or real(text))
+    for host in ('a.example', '192.0.2.7', 'secret.example'):
+        parsed.clear()
+        client, name = ssh_manager.host_key_client(GUEST, host, 22)
+        assert client.get_host_keys().check(name, key), host
+        assert 'other.example' not in parsed, 'the other lines are not parsed'
+    monkeypatch.setattr(ssh_manager, 'MAX_KNOWN_HOSTS', 6)
+    client._policy.missing_host_key(client, 'new.example', key)
+    assert path.read_text().splitlines()[-2:] == [f'{hashed} {line}', f'new.example {line}']
+    client._policy.missing_host_key(client, 'new.example', key)
+    client._policy.missing_host_key(client, 'fifth.example', key)
+    assert len(path.read_text().splitlines()) == 6
+    with pytest.raises(ssh_target.TargetRefused):
+        client._policy.missing_host_key(client, 'one-too-many.example', key)
+    client._policy.missing_host_key(client, 'fifth.example', key)
+
+
 def test_the_shared_host_keys_are_split_once(app, data_dir, monkeypatch):
     from app import jump_host_manager, profile_manager
     from app.auth import register_user
@@ -533,6 +604,32 @@ def test_the_only_page_is_waited_for(brake):
     for clock.now in (0, STALL * 5):
         assert held.engaged()
     assert not page.closed
+
+
+def test_a_silent_shell_keeps_no_database_connection(app, monkeypatch):
+    from app.auth import register_user
+    from app.models import SSHSession, db
+    user, _error = register_user('owner', 'pw-123456789')
+    db.session.add(SSHSession(session_id='quiet', user_id=user.id, host='h', port=22,
+                              username='u', connected=True))
+    db.session.commit()
+    held = []
+
+    class Channel:
+        closed = False
+
+        def recv(self, _size):
+            held.append(db.session().in_transaction())
+            return b''
+        exit_status_ready = close = lambda self: False
+
+    channel = Channel()
+    monkeypatch.setattr(ssh_manager, 'sessions', {'quiet': {
+        'connected': True, 'channel': channel, 'transport_generation': 0,
+        'user_id': user.id, 'views': {}}})
+    ssh_manager.read_ssh_output(
+        'quiet', types.SimpleNamespace(emit=lambda *_a, **_k: None), app)
+    assert held == [False]
 
 
 def test_both_readers_hold_back(app, monkeypatch):
