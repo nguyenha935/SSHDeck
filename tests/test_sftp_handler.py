@@ -86,41 +86,13 @@ class TestSanitizePath:
         assert sanitize_path('folder\\file.txt') == 'folder\\file.txt'
 
 
-class TestUndecodableFilenameFallback:
-    """A filename that is not UTF-8 must not hide the whole directory.
+class TestListingErrors:
+    """RESTATED: a name that is not UTF-8 used to raise here and send the whole
+    listing through exec. The SFTP client now carries such names itself --
+    tests/test_file_writes.py lists, renames and deletes them on a real server
+    -- so what is left to pin is that a listing never leaves SFTP."""
 
-    paramiko decodes every name as strict UTF-8, so one latin-1 name makes
-    `listdir_attr` raise UnicodeDecodeError and the listing fails entirely --
-    the owner's "Failed to list directory: 'utf-8' codec can't decode byte
-    0xf6 in position 3". The exec lister carries names as base64
-    and decodes with surrogateescape, so it is the fallback for that one error.
-    """
-
-    @staticmethod
-    def _boom(*args, **kwargs):
-        raise UnicodeDecodeError('utf-8', b'f\xf6o', 1, 2, 'invalid start byte')
-
-    def test_falls_back_to_the_exec_lister(self, monkeypatch):
-        from app import sftp_handler, exec_fs
-        monkeypatch.setattr(sftp_handler, 'sftp_session', self._boom)
-        listed = [{'name': 'f\udcf6o', 'size': 3, 'mode': 0o100644,
-                   'is_dir': False, 'is_symlink': False, 'modified': 1}]
-        monkeypatch.setattr(exec_fs, 'list_directory',
-                            lambda sid, path: (listed, None))
-        files, error = sftp_handler.list_directory('sid', '/srv')
-        assert error is None
-        assert files == listed
-
-    def test_says_so_when_the_fallback_also_fails(self, monkeypatch):
-        from app import sftp_handler, exec_fs
-        monkeypatch.setattr(sftp_handler, 'sftp_session', self._boom)
-        monkeypatch.setattr(exec_fs, 'list_directory',
-                            lambda sid, path: (None, 'Permission denied'))
-        files, error = sftp_handler.list_directory('sid', '/srv')
-        assert files is None
-        assert 'not valid UTF-8' in error and 'Permission denied' in error
-
-    def test_other_errors_are_not_rerouted(self, monkeypatch):
+    def test_an_error_is_reported_and_not_rerouted(self, monkeypatch):
         from app import sftp_handler, exec_fs
 
         def raise_oserror(*args, **kwargs):

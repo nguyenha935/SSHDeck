@@ -54,7 +54,18 @@ class FakeSFTP:
         return rf
 
     def stat(self, path):
-        return type('Stat', (), {'st_size': len(self.data)})()
+        return type('Stat', (), {'st_size': len(self.data), 'st_mode': 0o100644,
+                                 'st_uid': 0, 'st_gid': 0})()
+
+    # An upload is written beside the file and renamed over it.
+    def normalize(self, path):
+        return path
+
+    def chmod(self, path, mode):
+        pass
+
+    def posix_rename(self, old, new):
+        self.files[new] = self.files.pop(old)
 
 
 @pytest.fixture
@@ -73,7 +84,7 @@ def remote(monkeypatch):
 TRANSFERS = {
     'stream upload': lambda sio, sid, data: sftp_handler.upload_file_stream(
         's1', 'a.bin', io.BytesIO(data), '/tmp/a.bin', total_size=len(data),
-        socketio_instance=sio, to_sid=sid),
+        socketio_instance=sio, to_sid=sid, overwrite=True),
     'binary download': lambda sio, sid, data: binary_transfer.handle_binary_download(
         's1', '/tmp/a.bin', socketio_instance=sio, to_sid=sid),
     'chunked download': lambda sio, sid, data: sftp_handler.download_file_chunked(

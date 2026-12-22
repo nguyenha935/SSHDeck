@@ -598,6 +598,10 @@
         dirty: false,
         editEncoding: 'utf-8',
         editNewline: 'lf',
+        // What the server had when the editor opened; a save sends it back, so
+        // a change made there meanwhile is not overwritten unasked.
+        editVersion: null,
+        savingText: null,       // the text of a save that is not answered yet
         maxEditFileSize: 5 * 1024 * 1024,
         _beforeUnloadHandler: null,
 
@@ -635,6 +639,7 @@
             socket.off('edit_data');
             socket.off('edit_error');
             socket.off('file_saved');
+            socket.off('save_error');
             socket.on('preview_data', (data) => {
                 this.handlePreviewData(data);
             });
@@ -650,6 +655,24 @@
             socket.on('file_saved', (data) => {
                 this.handleFileSaved(data);
             });
+            socket.on('save_error', (data) => {
+                this.handleSaveError(data);
+            });
+            // Whatever was asked before this is not going to be answered.
+            socket.on('disconnect', () => {
+                if (this.savingText !== null) this.saveEnded();
+                if (!document.getElementById('previewLoading')?.classList.contains('hidden')) {
+                    this.hideLoading();
+                    this.showError(window.i18n ? i18n.t('preview.connectionLost')
+                        : 'The connection was lost. Press Refresh to try again.');
+                }
+            });
+        },
+
+        // Two hosts can have a file of the same path, and an answer from the one
+        // that was slow can arrive after the other's file is on screen.
+        isCurrent(data) {
+            return data?.path === this.currentPath && data.session_id === this.currentSessionId;
         },
 
         getFileType(filename) {
@@ -697,6 +720,7 @@
             // Start every open in a clean (non-edit) state.
             this.editMode = false;
             this.dirty = false;
+            this.savingText = null;
             this.detachBeforeUnload();
             document.getElementById('fileEditor')?.classList.add('hidden');
             this.modal?.classList.remove('editing');
@@ -731,7 +755,6 @@
                 this._pendingImageHandler = null;
             }
 
-            const requestPath = path;
             socket.emit('download_file_binary', {
                 session_id: sessionId,
                 remote_path: path,
@@ -739,17 +762,10 @@
             });
 
             const handleBinaryDownload = (data) => {
-                if (!data.for_preview) return;
+                if (!data.for_preview || !this.isCurrent(data)) return;
 
                 socket.off('file_download_ready_binary', handleBinaryDownload);
                 this._pendingImageHandler = null;
-
-                if (this.currentPath !== requestPath) return;
-
-                if (data.error) {
-                    this.showError(data.error);
-                    return;
-                }
 
                 try {
                     const mimeType = this.getMimeType(filename);
@@ -792,6 +808,7 @@
         },
 
         handlePreviewData(data) {
+            if (!this.isCurrent(data) || this.editMode) return;
             this.hideLoading();
 
             document.getElementById('previewSize').textContent = this.formatFileSize(data.size);
@@ -802,7 +819,7 @@
                 return;
             }
 
-            this.showContent(data.content, data.filename, data.truncated, data.read_size, data.size);
+            this.showContent(data);
 
             // Entering edit mode re-reads the full file (up to the editor limit)
             // via open_file_for_edit, so a truncated preview is safe to edit.
@@ -815,6 +832,7 @@
         },
 
         handlePreviewError(data) {
+            if (!this.isCurrent(data)) return;
             this.hideLoading();
             this.showError(data.error);
         },
@@ -862,7 +880,7 @@
             imageElement.src = url;
         },
 
-        showContent(content, filename, truncated, readSize, totalSize) {
+        showContent({ content, filename, truncated, tail, read_size: readSize, size: totalSize }) {
             const contentDiv = document.getElementById('previewContent');
             const codeEl = document.getElementById('previewCode');
             const lineNumbersEl = document.getElementById('previewLineNumbers');
@@ -884,12 +902,18 @@
             }
 
             const lineCount = display === '' ? 1 : display.split('\n').length;
-            lineNumbersEl.innerHTML = Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
+            // The end of a log: which lines these are is not known.
+            lineNumbersEl.innerHTML = tail ? ''
+                : Array.from({ length: lineCount }, (_, i) => i + 1).join('<br>');
 
             if (truncated) {
                 document.getElementById('previewTruncated')?.classList.remove('hidden');
-                document.getElementById('previewTruncatedSize').textContent = this.formatFileSize(readSize);
-                document.getElementById('previewTotalSize').textContent = this.formatFileSize(totalSize);
+                const text = tail
+                    ? (window.i18n ? i18n.t('preview.showingLast') : 'Showing the last {part} of {total}')
+                    : (window.i18n ? i18n.t('preview.showingFirst') : 'Showing the first {part} of {total}');
+                document.getElementById('previewTruncatedText').textContent = text
+                    .replace('{part}', this.formatFileSize(readSize))
+                    .replace('{total}', this.formatFileSize(totalSize));
             }
         },
 
@@ -971,14 +995,15 @@
         },
 
         handleEditData(data) {
-            // Ignore responses for a file the user has since navigated away from.
-            if (!data || data.path !== this.currentPath) return;
+            // Never into an editor that is already open: it may hold typed text.
+            if (!this.isCurrent(data) || this.editMode) return;
 
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             this.editEncoding = data.encoding || 'utf-8';
             this.editNewline = data.newline || 'lf';
+            this.editVersion = data.version;
             textarea.value = data.content || '';
 
             document.getElementById('previewContent')?.classList.add('hidden');
@@ -997,6 +1022,7 @@
         },
 
         handleEditError(data) {
+            if (!this.isCurrent(data)) return;
             const msg = (data && data.error) ? data.error
                 : (window.i18n ? i18n.t('editor.saveFailed') : 'Failed to open file');
             showNotification(msg, 'error');
@@ -1004,26 +1030,58 @@
 
         saveEdit() {
             if (!this.editMode || !this.currentSessionId || !this.currentPath) return;
+            if (this.savingText !== null) return;
             const textarea = document.getElementById('editorContent');
             if (!textarea) return;
 
             const status = document.getElementById('editorStatus');
             if (status) status.textContent = window.i18n ? i18n.t('editor.saving') : 'Saving...';
 
+            this.savingText = textarea.value;
             socket.emit('save_file', {
                 session_id: this.currentSessionId,
                 path: this.currentPath,
                 content: textarea.value,
                 encoding: this.editEncoding,
-                newline: this.editNewline
+                newline: this.editNewline,
+                version: this.editVersion
             });
         },
 
+        // Whatever came of it, the box may hold text that is not in the file.
+        saveEnded() {
+            this.savingText = null;
+            this.markDirty();
+        },
+
+        async handleSaveError(data) {
+            if (!this.isCurrent(data) || this.savingText === null || !data.changed) {
+                showNotification(data?.error || (window.i18n ? i18n.t('editor.saveFailed')
+                    : 'Failed to save file'), 'error');
+                if (this.isCurrent(data)) this.saveEnded();
+                return;
+            }
+            this.saveEnded();
+            const t = (key, fallback) => (window.i18n ? i18n.t(key) : fallback);
+            const answer = await askReplace(this.currentFilename, { total: 1 }, {
+                title: t('editor.changedTitle', 'This file has changed on the server'),
+                warning: t('editor.changedWarning',
+                    'It was changed after it was opened here. Overwriting it loses that change.'),
+                skip: t('editor.keepEditing', 'Keep editing'),
+            });
+            if (answer !== 'replace' || !this.isCurrent(data)) return;
+            this.editVersion = null;
+            this.saveEdit();
+        },
+
         handleFileSaved(data) {
-            if (!data || data.path !== this.currentPath) return;
-            this.dirty = false;
-            this.detachBeforeUnload();
+            if (!this.isCurrent(data) || this.savingText === null) return;
+            const saved = this.savingText;
+            this.saveEnded();
+            this.editVersion = data.version;
             showNotification(window.i18n ? i18n.t('editor.saved') : 'File saved', 'success');
+            // Typed while the save was on its way: that is still only here.
+            if (document.getElementById('editorContent').value !== saved) return;
             // Leave edit mode and reload the preview to reflect the saved file.
             this.exitEditMode();
             this.refresh();
@@ -1326,6 +1384,7 @@
         Object.keys(SessionManager.pendingConnections).forEach(dropConnectRequest);
         cancelledConnects.clear();
         SessionManager.abortReconnects();
+        resendCutNotepadSave();
         SessionManager.abortPendingCandidateRetirements();
         SessionManager.abortInFlightCandidateResets();
         SessionManager.abortAutoRestore();
@@ -1879,7 +1938,7 @@
     // time -- so a burst never self-conflicts on a stale base_revision, and a
     // foreign frame arriving while the box is focused is deferred to blur so it
     // cannot yank the caret mid-type.
-    let notepadSaveInFlight = false;
+    let notepadInFlight = null;         // the save whose ACK has not come yet
     let notepadQueuedSave = null;
     let deferredNotepadFrame = null;
     // The bucket whose text is currently painted in the box. A frame for THIS
@@ -1963,6 +2022,10 @@
         }
     }
 
+    function notepadHasUnsaved() {
+        return !!(notepadPendingSaveTimer || notepadInFlight || notepadQueuedSave);
+    }
+
     /*
      * ADOPT a frame. The REVISION is taken eagerly and always, because it is a
      * scalar with no caret cost and a save typed next must base off the server's
@@ -1986,7 +2049,7 @@
             mode: data.mode || 'global', target_id: data.target_id || null,
         };
         const sameAsBox = sameNotepadBucket(frameBucket, notepadBoxBucket);
-        if ((focused || notepadPendingSaveTimer) && sameAsBox) {
+        if ((focused || notepadHasUnsaved()) && sameAsBox) {
             deferredNotepadFrame = data;
             return;
         }
@@ -4290,6 +4353,9 @@
                     saveStatus.className = 'notepad-save-status';
                     saveStatus.textContent = '';
                 }, 2000);
+            } else if (status === 'failed') {
+                saveStatus.textContent = st('notepad.saveFailed', 'Failed to save note');
+                saveStatus.className = 'notepad-save-status failed';
             }
         };
         // Published so the shared-scope ACK handler (flushNotepadSave) can clear
@@ -4320,7 +4386,7 @@
             // A foreign frame that arrived while the box was focused was deferred
             // (browser test §D); apply it now that the caret has left the box, but
             // never over an unsent local save still waiting to go out.
-            if (deferredNotepadFrame && !notepadPendingSaveTimer) {
+            if (deferredNotepadFrame && !notepadHasUnsaved()) {
                 const frame = deferredNotepadFrame;
                 deferredNotepadFrame = null;
                 applyNotepadFrame(frame);
@@ -4408,7 +4474,7 @@
         if (!window.socket) {
             return;
         }
-        if (notepadSaveInFlight) {
+        if (notepadInFlight) {
             // Coalesce: only the newest pending edit needs to reach the server.
             notepadQueuedSave = req;
             return;
@@ -4442,7 +4508,7 @@
         })) {
             req.base_revision = notepadDataRevision;
         }
-        notepadSaveInFlight = true;
+        notepadInFlight = req;
         // base_revision makes the save conditional: the server only applies it
         // if nobody else saved since this device last synced.
         window.socket.emit('save_notepad', {
@@ -4451,9 +4517,28 @@
             mode: req.mode,
             target_id: req.target_id,
         }, (ack) => {
-            notepadSaveInFlight = false;
+            if (notepadInFlight !== req) return;
+            notepadInFlight = null;
             handleNotepadSaveAck(req, ack);
         });
+    }
+
+    /*
+     * socket.io forgets the ACK of a save that was on its way when the link
+     * went, so the save would stay in flight for good and every later one
+     * behind it. It goes again, as the newest text of that note; emitted while
+     * disconnected, it is the first thing sent on the next connection.
+     */
+    function resendCutNotepadSave() {
+        const cut = notepadInFlight;
+        if (!cut) return;
+        notepadInFlight = null;
+        let next = cut;
+        if (sameNotepadBucket(notepadQueuedSave, cut)) {
+            next = notepadQueuedSave;
+            notepadQueuedSave = null;
+        }
+        flushNotepadSave({ ...next, cutText: cut.text });
     }
 
     /*
@@ -4466,15 +4551,11 @@
      */
     function handleNotepadSaveAck(req, ack) {
         const updateSaveStatus = window.__notepadUpdateSaveStatus;
-        if (!ack || typeof ack !== 'object') {
-            if (updateSaveStatus) updateSaveStatus('saved');
-            drainQueuedNotepadSave(req, null);
-            return;
-        }
-        if (ack.error) {
+        if (!ack || typeof ack !== 'object' || ack.error) {
             showNotification(window.i18n
                 ? i18n.t('notepad.saveFailed')
                 : 'Failed to save note', 'error');
+            if (updateSaveStatus) updateSaveStatus('failed');
             drainQueuedNotepadSave(req, null);
             return;
         }
@@ -4483,6 +4564,14 @@
         const bucketIsCurrent = sameNotepadBucket(req, {
             mode: currentNotepadMode, target_id: currentNotepadTarget,
         });
+        if (ack.applied === false && req.cutText !== undefined && ack.notepad === req.cutText) {
+            // Refused over this page's own text: the save that was cut off had
+            // reached the server. Only what was typed since is missing there.
+            if (bucketIsCurrent) notepadDataRevision = revision;
+            flushNotepadSave({ text: req.text, mode: req.mode, target_id: req.target_id,
+                base_revision: revision });
+            return;
+        }
         /*
          * IS THE USER STILL IN THIS NOTE? A refusal that lands while they are
          * typing must not take their words away: the box is focused, or a save
@@ -4551,10 +4640,13 @@
             if (revision !== null && bucketIsCurrent) {
                 notepadDataRevision = revision;
             }
-            // A frame held for blur described the note BEFORE this write, so
-            // painting it later would undo what was just saved.
+            // A frame held back describes the note BEFORE this write, and
+            // painting it would undo what was just saved -- unless another
+            // device has saved since.
             if (deferredNotepadFrame && bucketIsCurrent) {
+                const held = deferredNotepadFrame;
                 deferredNotepadFrame = null;
+                if (held.revision > revision) adoptNotepadFrame(held);
             }
             if (updateSaveStatus) updateSaveStatus('saved');
         }
@@ -4769,8 +4861,9 @@
         const form = document.getElementById('dropUploadForm');
         const fileNameInput = document.getElementById('dropUploadFileName');
         const pathInput = document.getElementById('dropUploadPath');
+        const pathLabel = document.querySelector('label[for="dropUploadPath"]');
         const modal = document.getElementById('dropUploadModal');
-        let pendingFile = null;
+        let pending = null;     // { sessionId, items, file }: file for a single one
 
         if (!overlay || !form || !modal) {
             return;
@@ -4853,13 +4946,22 @@
                 return;
             }
 
-            const file = e.dataTransfer.files && e.dataTransfer.files[0];
-            if (!file) {
+            const files = ensureFileManager();
+            const items = files.droppedItems(e.dataTransfer);
+            if (!items.length) {
                 return;
             }
-            pendingFile = file;
-            fileNameInput.value = file.name;
-            pathInput.value = `./${file.name}`;
+            // Into the folder on screen; without one, the home directory.
+            const shown = files.isInlineOpen() && files.panes.inline.sessionId === active
+                ? files.panes.inline.path : '.';
+            const single = items.length === 1 && !items[0].isDirectory;
+            pending = { sessionId: active, items, file: single ? e.dataTransfer.files[0] : null };
+            const names = items.map(item => item.name).join(', ');
+            fileNameInput.value = items.length > 1 ? `${items.length}: ${names}` : names;
+            pathInput.value = single ? files.joinPath(shown, items[0].name) : files.joinPath(shown, '');
+            pathLabel.dataset.i18n = single ? 'files.remotePath' : 'files.remoteFolder';
+            pathLabel.textContent = window.i18n ? i18n.t(pathLabel.dataset.i18n)
+                : (single ? 'Remote Path' : 'Remote Folder');
 
             if (window.ModalManager) {
                 window.ModalManager.open(modal);
@@ -4870,8 +4972,7 @@
 
         form.addEventListener('submit', (e) => {
             e.preventDefault();
-            const active = SessionManager.getActiveSession();
-            if (!active || !pendingFile) {
+            if (!pending) {
                 showNotification('No active session for upload', 'warning');
                 return;
             }
@@ -4880,8 +4981,13 @@
                 showNotification('Remote path required', 'error');
                 return;
             }
-            FileTransferManager.uploadFile(active, pendingFile, remotePath);
-            pendingFile = null;
+            const { sessionId, items, file } = pending;
+            if (file) {
+                FileTransferManager.uploadFile(sessionId, file, remotePath);
+            } else {
+                ensureFileManager().uploadDesktopItemsToSSH(items, { sessionId, path: remotePath });
+            }
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4890,7 +4996,7 @@
         });
 
         document.getElementById('cancelDropUploadBtn').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -4899,7 +5005,7 @@
         });
 
         document.getElementById('closeDropUploadModal').addEventListener('click', () => {
-            pendingFile = null;
+            pending = null;
             if (window.ModalManager) {
                 window.ModalManager.close(modal);
             } else {
@@ -5619,28 +5725,12 @@
         async function submitLogout() {
             if (logoutSubmitting) return;
             logoutSubmitting = true;
-            let csrfToken = document.querySelector('meta[name="csrf-token"]')?.content || '';
+            let csrfToken;
             try {
-                const resp = await fetch(APP_ROOT + '/api/auth/csrf', {
-                    method: 'GET',
-                    credentials: 'same-origin',
-                    cache: 'no-store',
-                    headers: { 'Accept': 'application/json' },
-                });
-                if (resp.redirected && /\/login(\b|\?|#|$)/.test(resp.url)) {
-                    window.location.assign(resp.url);
-                    return;
-                }
-                if (resp.ok) {
-                    const data = await resp.json().catch(() => null);
-                    if (data && typeof data.csrf_token === 'string' && data.csrf_token) {
-                        csrfToken = data.csrf_token;
-                        const meta = document.querySelector('meta[name="csrf-token"]');
-                        if (meta) meta.setAttribute('content', csrfToken);
-                    }
-                }
-            } catch (_e) {
-                // Offline or static fixture: fall back to the meta CSRF token.
+                csrfToken = await freshCsrfToken();
+            } catch (error) {
+                window.location.assign(error.loginUrl);
+                return;
             }
             const form = document.createElement('form');
             form.method = 'POST';

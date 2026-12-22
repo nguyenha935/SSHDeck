@@ -741,6 +741,33 @@ await withPage('§6', { width: 1440, height: 900 }, false, async (page) => {
     check('§6 one toast for the batch', after, ['Deleted 1 · 1 failed: Permission denied']);
     check('§6 what failed stays selected', await selectedNames(page), ['static']);
 
+    // A large folder: the answer takes longer than half a minute, and is still
+    // the answer. A lost connection is the one case with none.
+    await page.clock.install();
+    const slowly = async () => {
+        await clear(page);
+        const before = (await toasts(page)).length;
+        await page.click('.fb-toolbar [data-act="delete"]');
+        await page.click('[data-dialog="delete"]');
+        await page.clock.runFor(60000);
+        const [sent] = await emitted(page, 'delete_items');
+        return [sent.request_id, async () => (await toasts(page)).slice(before)];
+    };
+    const [slowId, slowSaid] = await slowly();
+    check('§6 after a minute it says it is still deleting, not that it failed', await slowSaid(),
+        ['Deleting. A large folder takes a while; the result follows here.']);
+    await fire(page, 'fm_result', { request_id: slowId, results: [{ path: `${HERE}/static`, ok: true }] });
+    check('§6 ...and the late answer is reported', (await slowSaid()).slice(1), ['Deleted 1']);
+    await reply(page, LISTING, HERE);
+    await clickRow(page, 'static');
+    const [, cutSaid] = await slowly();
+    await fire(page, 'disconnect', 'transport close');
+    await page.clock.runFor(100);
+    check('§6 the connection lost meanwhile: the result is not known', (await cutSaid()).at(-1),
+        'Deleted 0 · 1 failed: The connection was lost, so the result is not known');
+    await page.clock.resume();
+    await reply(page, LISTING, HERE);
+
     await clickRow(page, 'deploy.sh');
     await page.focus('#fbList');
     await page.keyboard.press('Delete');
@@ -818,6 +845,13 @@ await withPage('§8', { width: 1440, height: 900 }, false, async (page) => {
     await page.keyboard.press('Enter');
     check('§8 a typed path is listed', (await emitted(page, 'list_directory')).map(p => p.remote_path), ['/etc']);
     check('§8 ...and the crumbs come back', await visible(page, '#fbCrumbs'), true);
+    await reply(page, LISTING, '/etc');
+    await clear(page);
+    await page.click('.fb-crumb-edit');
+    await page.fill('#fbPath', 'proj/');
+    await page.keyboard.press('Enter');
+    check('§8 a relative one is read from the folder on screen',
+        (await emitted(page, 'list_directory')).map(p => p.remote_path), ['/etc/proj']);
 });
 
 // ── §9 symlinks ─────────────────────────────────────────────────────────────

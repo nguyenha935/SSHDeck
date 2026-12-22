@@ -3006,6 +3006,16 @@ def verify_session_ownership(session_id, user_id):
 
     return False
 
+def _refuse_download(data, message):
+    """The preview window waits for its own answer; a toast would leave it
+    loading for ever."""
+    if data.get('for_preview'):
+        emit('preview_error', {'error': message, 'path': data.get('remote_path'),
+                               'session_id': data.get('session_id')})
+    else:
+        emit('error', {'error': message})
+
+
 @socketio.on('download_file_binary')
 @socket_login_required
 def handle_download_file_binary(data, current_user=None):
@@ -3016,13 +3026,13 @@ def handle_download_file_binary(data, current_user=None):
         for_preview = data.get('for_preview', False)
 
         if not all([session_id, remote_path]):
-            emit('error', {'error': 'Missing required fields for binary download'})
+            _refuse_download(data, 'Missing required fields for binary download')
             return
 
         if not verify_session_ownership(session_id, current_user.id):
             conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
             if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session/connection'})
+                _refuse_download(data, 'Unauthorized access to session/connection')
                 return
 
         binary_data, error = binary_transfer.handle_binary_download(
@@ -3033,7 +3043,7 @@ def handle_download_file_binary(data, current_user=None):
         )
 
         if error:
-            emit('error', {'error': f'Download failed: {error}'})
+            _refuse_download(data, f'Download failed: {error}')
         else:
             import os
             import base64
@@ -3043,6 +3053,7 @@ def handle_download_file_binary(data, current_user=None):
                 encoded_data = base64.b64encode(binary_data).decode('ascii')
                 emit('file_download_ready_binary', {
                     'session_id': session_id,
+                    'path': remote_path,
                     'filename': filename,
                     'file_data': encoded_data,
                     'size': len(binary_data),
@@ -3061,7 +3072,7 @@ def handle_download_file_binary(data, current_user=None):
                             size=len(binary_data), success=True, ip_address=request.remote_addr)
 
     except Exception as e:
-        emit('error', {'error': 'Download failed'})
+        _refuse_download(data, 'Download failed')
 
 @socketio.on('download_folder_binary')
 @socket_login_required
@@ -3409,7 +3420,11 @@ def handle_quick_disconnect(data, current_user=None):
             return
 
         conn_info = connection_pool.temp_connection_pool.get_connection_info(connection_id)
-        if not conn_info or conn_info['user_id'] != str(current_user.id):
+        if not conn_info:
+            # The idle timeout closed it first: what was asked for is done.
+            emit('quick_disconnect_success', {'connection_id': connection_id})
+            return
+        if conn_info['user_id'] != str(current_user.id):
             emit('error', {'error': 'Unauthorized access to connection'})
             return
 
@@ -3698,16 +3713,19 @@ def handle_preview_file(data, current_user=None):
         )
 
         if error:
-            emit('preview_error', {'error': f'Failed to read file: {error}', 'path': path})
+            emit('preview_error', {'error': f'Failed to read file: {error}',
+                                   'path': path, 'session_id': session_id})
         else:
             import os
             result['filename'] = os.path.basename(path)
             result['path'] = path
+            result['session_id'] = session_id
             emit('preview_data', result)
 
     except Exception as e:
         log_error("Preview failed", error=str(e))
-        emit('preview_error', {'error': 'Preview failed', 'path': data.get('path', '')})
+        emit('preview_error', {'error': 'Preview failed', 'path': data.get('path', ''),
+                               'session_id': data.get('session_id')})
 
 @socketio.on('open_file_for_edit')
 @socket_login_required
@@ -3718,33 +3736,48 @@ def handle_open_file_for_edit(data, current_user=None):
         path = data.get('path')
 
         if not all([session_id, path]):
-            emit('edit_error', {'error': 'Missing required fields', 'path': path or ''})
+            emit('edit_error', {'error': 'Missing required fields', 'path': path or '',
+                                'session_id': session_id})
             return
 
         if not verify_session_ownership(session_id, current_user.id):
             conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
             if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('edit_error', {'error': 'Unauthorized access', 'path': path})
+                emit('edit_error', {'error': 'Unauthorized access', 'path': path,
+                                    'session_id': session_id})
                 return
 
         result, error = sftp_handler.read_file_for_edit(session_id=session_id, path=path)
 
         if error:
-            emit('edit_error', {'error': f'Failed to open file: {error}', 'path': path})
+            emit('edit_error', {'error': f'Failed to open file: {error}', 'path': path,
+                                'session_id': session_id})
         else:
             import os
             result['filename'] = os.path.basename(path)
             result['path'] = path
+            result['session_id'] = session_id
             emit('edit_data', result)
 
     except Exception as e:
         log_error("Open for edit failed", error=str(e))
-        emit('edit_error', {'error': 'Failed to open file for editing', 'path': data.get('path', '')})
+        emit('edit_error', {'error': 'Failed to open file for editing',
+                            'path': data.get('path', ''),
+                            'session_id': data.get('session_id')})
 
 @socketio.on('save_file')
 @socket_login_required
 def handle_save_file(data, current_user=None):
-    """Save edited text content back to a remote file via SFTP."""
+    """Save edited text content back to a remote file via SFTP.
+
+    Answered by file_saved, or by save_error with the path: the editor is
+    waiting for one of them. ``changed`` in save_error means the file is not
+    the one the editor opened; the same save without ``version`` replaces it.
+    """
+    def refuse(message, **extra):
+        emit('save_error', {'error': message, 'path': data.get('path'),
+                            'session_id': data.get('session_id'), **extra})
+
     try:
         session_id = data.get('session_id')
         path = data.get('path')
@@ -3753,42 +3786,45 @@ def handle_save_file(data, current_user=None):
         newline = data.get('newline', 'lf')
 
         if session_id is None or path is None or content is None:
-            emit('error', {'error': 'Missing required fields for save'})
+            refuse('Missing required fields for save')
             return
 
         content_bytes = content.encode('utf-8', errors='ignore')
         max_size = config.MAX_EDITOR_FILE_SIZE
         if len(content_bytes) > max_size:
             max_mb = max_size // (1024 * 1024)
-            emit('error', {'error': f'File too large to save. Maximum size: {max_mb}MB'})
+            refuse(f'File too large to save. Maximum size: {max_mb}MB')
             return
 
         if not verify_session_ownership(session_id, current_user.id):
             conn_info = connection_pool.temp_connection_pool.get_connection_info(session_id)
             if not conn_info or conn_info['user_id'] != str(current_user.id):
-                emit('error', {'error': 'Unauthorized access to session'})
+                refuse('Unauthorized access to session')
                 return
 
-        success, error = sftp_handler.write_file_text(
+        version, error = sftp_handler.write_file_text(
             session_id=session_id,
             path=path,
             content_str=content,
             encoding=encoding,
-            newline=newline
+            newline=newline,
+            version=data.get('version')
         )
 
         if error:
-            emit('error', {'error': f'Save failed: {error}'})
+            refuse(f'Save failed: {error}',
+                   changed=error == sftp_handler.CHANGED_ON_SERVER)
         else:
             import os
             log_file_upload(current_user.username, target_host='via-sftp-edit',
                             filename=os.path.basename(path), size=len(content_bytes),
                             success=True, ip_address=request.remote_addr)
-            emit('file_saved', {'path': path})
+            emit('file_saved', {'path': path, 'session_id': session_id,
+                                'version': version})
 
     except Exception as e:
         log_error("Save failed", error=str(e))
-        emit('error', {'error': 'Save failed'})
+        refuse('Save failed')
 
 @socketio.on('transfer_server_to_server')
 @socket_login_required
@@ -3917,7 +3953,8 @@ def handle_transfer_server_to_server(data, current_user=None):
                     socketio_instance=socketio,
                     is_dir=is_dir,
                     user_room=user_room,
-                    cancel_event=cancel_event
+                    cancel_event=cancel_event,
+                    overwrite=bool(data.get('overwrite'))
                 )
 
                 # Exactly one terminal event per transfer. The registry boolean is
@@ -3943,7 +3980,10 @@ def handle_transfer_server_to_server(data, current_user=None):
                 elif transfer_registry.fail(transfer_id, user_id):
                     socketio.emit('s2s_transfer_error', {
                         'transfer_id': transfer_id,
-                        'error': error or 'Transfer failed'
+                        'error': error or 'Transfer failed',
+                        # A file of that name is there: the client asks, and
+                        # sends the transfer again with `overwrite`.
+                        'conflict': str(error).endswith(' already exists')
                     }, room=user_room)
             except Exception as error:
                 # A crash in the worker is still a terminal outcome, and still

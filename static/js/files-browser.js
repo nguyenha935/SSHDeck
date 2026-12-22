@@ -28,7 +28,7 @@
     const LONG_PRESS_MS = 300;        // the session chip's hold [INF-FILES-8]
     const MOVE_TOLERANCE_PX = 10;
     const OVERSCAN_ROWS = 8;
-    const REQUEST_TIMEOUT_MS = 30000;
+    const SLOW_REPLY_MS = 1500;
     const TYPEAHEAD_MS = 700;
     const DELETE_LISTED = 5;
     const CRUMBS_SHOWN = 5;
@@ -94,6 +94,10 @@
                 this.renderRows(true);
             };
             fm.socket?.on('fm_result', (data) => this.settle(data));
+            fm.socket?.on('disconnect', () => this.pending.forEach((_resolve, requestId) => this.settle({
+                request_id: requestId, results: [{ ok: false,
+                    error: this.t('fb.connectionLost', 'The connection was lost, so the result is not known') }],
+            })));
         }
 
         get state() {
@@ -183,24 +187,23 @@
         }
 
         // ── requests ────────────────────────────────────────────────────────
+        // No time limit: a folder with thousands of files takes a minute to
+        // delete, and calling that a failure was wrong. The server always
+        // answers -- a host that goes silent ends its part after 20 s -- unless
+        // the socket is lost.
         request(event, payload) {
             const requestId = `fb-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
             return new Promise((resolve) => {
-                const timer = setTimeout(() => {
-                    this.pending.delete(requestId);
-                    resolve({ results: [{ ok: false, error: this.t('fb.noReply', 'No reply from the server') }] });
-                }, REQUEST_TIMEOUT_MS);
-                this.pending.set(requestId, { resolve, timer });
+                this.pending.set(requestId, resolve);
                 this.fm.socket.emit(event, { ...payload, request_id: requestId });
             });
         }
 
         settle(data) {
-            const entry = this.pending.get(data?.request_id);
-            if (!entry) return;
-            clearTimeout(entry.timer);
+            const resolve = this.pending.get(data?.request_id);
+            if (!resolve) return;
             this.pending.delete(data.request_id);
-            entry.resolve(data);
+            resolve(data);
         }
 
         // ── lifecycle ───────────────────────────────────────────────────────
@@ -378,15 +381,14 @@
                 e.preventDefault();
                 const value = this.el('fbPath').value.trim();
                 this.closePathEdit();
-                if (value) this.go(value);
+                if (value) this.go(this.fm.resolveTypedPath('inline', value));
             });
             this.el('fbPath').addEventListener('blur', () => this.closePathEdit());
 
             this.el('fbUploadInput').addEventListener('change', (e) => {
                 const sessionId = this.sessionId();
                 if (sessionId) {
-                    [...e.target.files].forEach(file =>
-                        this.fm.uploadFileToBrowser(file, this.state.path || '/', sessionId, 'inline'));
+                    this.fm.uploadFilesTo(e.target.files, this.state.path, sessionId, 'inline');
                 }
                 e.target.value = '';
             });
@@ -1346,7 +1348,10 @@
                 ],
             });
             if (confirmed !== 'delete') return;
+            const slow = setTimeout(() => this.fm.showNotification(this.t('fb.deleting',
+                'Deleting. A large folder takes a while; the result follows here.'), 'info'), SLOW_REPLY_MS);
             const reply = await this.request('delete_items', target);
+            clearTimeout(slow);
             const results = reply.results || [];
             const failed = results.filter(result => !result.ok);
             const done = results.length - failed.length;
