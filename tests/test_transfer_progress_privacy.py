@@ -55,9 +55,9 @@ def remote(monkeypatch):
 
     @contextmanager
     def fake_session(session_id):
-        yield FakeSFTP(), 'session'
+        yield FakeSFTP()
 
-    monkeypatch.setattr(sftp_handler, 'sftp_session', fake_session)
+    monkeypatch.setattr(sftp_handler, 'transfer_session', fake_session)
     return data
 
 

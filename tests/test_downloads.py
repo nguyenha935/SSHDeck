@@ -316,7 +316,7 @@ def test_a_host_that_goes_silent_ends_the_download(host, page, monkeypatch):
 def test_a_moving_transfer_keeps_its_quick_connection_from_the_idle_cleanup(
         host, page, monkeypatch):
     """It was closed 5 minutes after the transfer STARTED."""
-    from app import connection_pool, downloads, ssh_manager
+    from app import connection_pool, downloads, sftp_handler, ssh_manager
     pool = connection_pool.temp_connection_pool
     record = {'client': host.client, 'sftp': None, 'last_used': 0,
               'user_id': ssh_manager.sessions['s1']['user_id'], 'host': 'h',
@@ -329,6 +329,18 @@ def test_a_moving_transfer_keeps_its_quick_connection_from_the_idle_cleanup(
     record['last_used'] = 0
     list(pieces)
     assert record['last_used'] > 0
+
+    class Watched(io.BytesIO):
+        def read(self, size=-1):
+            if self.tell():
+                seen.append(record['last_used'])
+                record['last_used'] = 0
+            return super().read(size)
+
+    seen = []
+    assert sftp_handler.upload_file_stream(
+        'quick', 'a', Watched(b'x' * 300_000), '/a', total_size=300_000)[0] is True
+    assert len(seen) > 3 and all(seen)
 
 
 def test_a_page_whose_socket_came_back_learns_the_outcome(host, page):
@@ -441,3 +453,42 @@ def test_a_lost_connection_ends_the_zip_instead_of_leaving_the_rest_out(host, pa
     with pytest.raises(Exception):
         list(pieces)
     assert page.ended()[0]['status'] == 'failed'
+
+
+# ── uploads share the fix ────────────────────────────────────────────────────
+
+def test_a_full_disk_is_an_error_though_the_writes_are_pipelined(host, page):
+    from app import sftp_handler
+    host.full_after = 200_000
+    ok, error = sftp_handler.upload_file_stream(
+        's1', 'a.bin', io.BytesIO(os.urandom(1_000_000)), '/a.bin')
+    assert ok is False and error
+    host.full_after = None
+    data = os.urandom(1_000_000)
+    assert sftp_handler.upload_file_stream(
+        's1', 'a.bin', io.BytesIO(data), '/a.bin') == (True, None)
+    with open(host.real('/a.bin'), 'rb') as f:
+        assert f.read() == data
+
+
+def test_an_upload_does_not_hold_the_channel_the_listing_uses(host, page):
+    from app import sftp_handler
+    held = threading.Event()
+
+    class Slow(io.BytesIO):
+        def read(self, size=-1):
+            held.wait(10)
+            return super().read(size)
+
+    upload = threading.Thread(target=sftp_handler.upload_file_stream, daemon=True,
+                              args=('s1', 'a.bin', Slow(b'x' * 10), '/a.bin'))
+    upload.start()
+    box = {}
+    lister = threading.Thread(
+        target=lambda: box.update(result=sftp_handler.list_directory('s1', '/')),
+        daemon=True)
+    lister.start()
+    lister.join(5)
+    held.set()
+    upload.join(5)
+    assert box.get('result', (None, 'still waiting'))[1] is None

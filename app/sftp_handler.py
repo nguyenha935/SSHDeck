@@ -214,6 +214,20 @@ class BoundedSFTPClient(paramiko.SFTPClient):
                 self._request(CMD_CLOSE, handle)
 
 
+@contextmanager
+def pipelined(remote_file):
+    """Write to an open file without waiting for the reply to each piece.
+
+    The replies are read at the end, and the first refusal is raised: paramiko
+    drops them when the file is closed, so 1 MB written to a full disk raised
+    nothing at all.
+    """
+    remote_file.set_pipelined(True)
+    yield
+    while remote_file._reqs:
+        remote_file.sftp._read_response(remote_file._reqs.popleft())
+
+
 def open_bounded_sftp(client):
     """Open an SFTP channel on `client` without any unbounded wait.
 
@@ -688,6 +702,7 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
     Never buffers the whole file in memory, handles 0-byte files cleanly
     without division by zero, and enforces ``max_bytes`` while reading.
     """
+    from . import exec_fs
     try:
         safe_path = sanitize_path(remote_path)
         if safe_path is None:
@@ -696,9 +711,10 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
         chunk_size = getattr(config, 'CHUNK_SIZE', 65536)
         declared_total = max(0, int(total_size or 0))
         transferred = 0
+        reported = None
 
-        with sftp_session(session_id) as (sftp, source_type):
-            with sftp.file(safe_path, 'wb') as remote_file:
+        with transfer_session(session_id) as sftp:
+            with sftp.file(safe_path, 'wb') as remote_file, pipelined(remote_file):
                 while True:
                     chunk = stream.read(chunk_size)
                     if not chunk:
@@ -711,6 +727,14 @@ def upload_file_stream(session_id, filename, stream, remote_path, total_size=0,
 
                     denom = max(declared_total, transferred)
                     percent = min(100, int((transferred * 100) // denom))
+                    # Pipelined writes only wait when the link is full.
+                    time.sleep(0)
+                    if percent == reported:
+                        continue
+                    reported = percent
+                    # A transfer that moves is use of its connection, which is
+                    # closed when idle.
+                    exec_fs.get_ssh_client(session_id)
                     emit_transfer_event(socketio_instance, to_sid, 'file_progress', {
                         'session_id': session_id,
                         'type': 'upload',
