@@ -28,21 +28,32 @@ class TestRateLimiter:
         assert limiter.allow('key_a', 5, 60) is False
         assert limiter.allow('key_b', 5, 60) is True
 
-    def test_cleanup_stale_keys(self):
-        from collections import deque
-        from app.rate_limiter import InMemoryRateLimiter
-        limiter = InMemoryRateLimiter()
-        # Create >50 keys so the cleanup branch (len > 50) is reached.
-        for i in range(55):
-            limiter.allow(f'key_{i}', 5, 60)
-        # Drain some queues so they become empty (= stale).
-        for i in range(10):
-            limiter.events[f'key_{i}'] = deque()
-        # Trigger cleanup via a new allow().
-        limiter.allow('trigger_cleanup', 5, 60)
-        # The empty keys should have been removed.
-        for i in range(10):
-            assert f'key_{i}' not in limiter.events
+    def test_a_key_that_never_returns_is_forgotten_after_its_window(self, monkeypatch):
+        """Restated: the queues used to be emptied by hand here, which hid that
+        a key nobody asks about again never becomes empty and stayed for ever."""
+        from app import rate_limiter
+        now = [1_000_000.0]
+
+        class Clock:
+            @staticmethod
+            def now(tz):
+                return datetime.fromtimestamp(now[0], tz)
+
+        monkeypatch.setattr(rate_limiter, 'datetime', Clock)
+        limiter = rate_limiter.InMemoryRateLimiter()
+        for i in range(200):
+            assert limiter.allow(f'login:10.0.0.{i}', 5, 60)
+        assert limiter.allow('download:7', 5, 3600)
+        now[0] += 61
+        assert limiter.allow('login:new', 5, 60)
+        assert set(limiter.events) == {'login:new', 'download:7'}
+
+    def test_the_cleanup_does_not_let_a_blocked_key_through(self, monkeypatch):
+        from app import rate_limiter
+        limiter = rate_limiter.InMemoryRateLimiter()
+        monkeypatch.setattr(rate_limiter, 'CLEANUP_INTERVAL_SECONDS', 0)
+        assert [limiter.allow('login:a', 2, 60) for _ in range(4)] == [
+            True, True, False, False]
 
     def test_parse_rate_limit_valid(self):
         from app.auth import parse_rate_limit
