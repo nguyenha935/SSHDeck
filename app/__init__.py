@@ -141,6 +141,11 @@ def _safe_upload_error(error):
     """Filter SFTP upload errors so internal paths/tracebacks never leak."""
     text = str(error or '').strip()
     lower = text.lower()
+    # Both name the file alone, never its folder.
+    if lower.endswith(' already exists'):
+        return text, 409
+    if lower.endswith(' is a folder'):
+        return text, 400
     if 'invalid remote path' in lower:
         return 'Invalid remote path', 400
     if 'file too large' in lower:
@@ -253,7 +258,9 @@ def create_app():
     @app.before_request
     def raise_the_upload_limit():
         if request.endpoint == 'api_upload' and current_user.is_authenticated:
-            request.max_content_length = config.MAX_UPLOAD_SIZE
+            # The body is the file plus its form fields and their boundaries.
+            # The view checks the file itself against MAX_UPLOAD_SIZE.
+            request.max_content_length = config.MAX_UPLOAD_SIZE + 64 * 1024
 
     @app.before_request
     def ensure_browser_identity_cookie():
@@ -592,10 +599,13 @@ def create_app():
         When the 30-min `session` cookie expires while `remember_token` and
         `sshdeck_browser_id` remain valid, a same-origin GET here lets
         Flask-Login re-hydrate `session` from `remember_token` and return a
-        fresh `csrf_token` so POST /logout succeeds cleanly without weakening
-        CSRF protection.
+        fresh `csrf_token` so the next POST succeeds cleanly without weakening
+        CSRF protection. The session cookie is written again as well: without
+        that the token would stop working as soon as the old cookie's 30
+        minutes were over, which can be a second from now.
         """
         g.pop('csrf_token', None)
+        session.modified = True
         resp = jsonify({'csrf_token': generate_csrf()})
         resp.headers['Cache-Control'] = 'no-store, no-cache, must-revalidate, max-age=0'
         resp.headers['Pragma'] = 'no-cache'
@@ -1035,6 +1045,7 @@ def create_app():
                 max_bytes=config.MAX_UPLOAD_SIZE,
                 socketio_instance=socketio if to_sid else None,
                 to_sid=to_sid,
+                overwrite=request.form.get('overwrite') == '1',
             )
 
             if error:

@@ -116,8 +116,12 @@ def test_the_signed_in_upload_reaches_its_view(signed_in):
 
 
 def test_an_upload_over_its_cap_is_refused_unread_in_json(app, signed_in):
+    # RESTATED: the body also holds the form fields and their boundaries, so a
+    # file of exactly the cap is a slightly larger body. The file itself is
+    # still held to the cap, in the view (tests/test_file_writes.py).
     app.config['WTF_CSRF_ENABLED'] = True
-    response, body = post_body(signed_in, '/api/upload', config.MAX_UPLOAD_SIZE + 1,
+    response, body = post_body(signed_in, '/api/upload',
+                               config.MAX_UPLOAD_SIZE + 64 * 1024 + 1,
                                'multipart/form-data; boundary=b')
     assert response.status_code == 413
     assert response.get_json() == {'error': 'File too large. Maximum: 100MB'}
@@ -267,8 +271,14 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
         def __enter__(self): return self
         def __exit__(self, *a): return False
         def write(self, data): written[self.path].extend(data)
+    # RESTATED: an upload lands in a temp file and is renamed, so the fake
+    # server has those calls too.
     class FakeSFTP:
         def file(self, path, mode): return FakeRF(path)
+        def normalize(self, path): return path
+        def stat(self, path): raise FileNotFoundError(path)
+        def rename(self, old, new): written[new] = written.pop(old)
+        def remove(self, path): del written[path]
 
     @contextmanager
     def fake_sess(_sid):
@@ -292,6 +302,7 @@ def test_upload_stream_handles_zero_byte_file_and_enforces_max_bytes(app, signed
         's-zero', 'big.bin', io.BytesIO(b'z' * 2048), '/tmp/big.bin',
         total_size=1024, max_bytes=1024)
     assert ok is False and 'File too large' in err
+    assert list(written) == ['/tmp/empty.txt']
 
     # Internal SFTP error details are filtered to safe JSON messages.
     monkeypatch.setattr(sftp_handler, 'upload_file_stream',
