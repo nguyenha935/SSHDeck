@@ -14,7 +14,7 @@ from flask import request
 
 import config
 from app import connection_pool, exec_fs, sftp_handler, ssh_manager
-from tests.accounts import account
+from tests.accounts import account, give_folders
 
 # Generous: a loaded CI box schedules threads late, never early.
 SLACK = 3.0
@@ -100,7 +100,7 @@ class _Files(paramiko.SFTPServerInterface):
 
 @pytest.fixture
 def remote(host_key, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    give_folders(tmp_path, monkeypatch, 1, 2)
     remote = types.SimpleNamespace(
         awake=threading.Event(), release=threading.Event(),
         reading=threading.Event(), sides=[],

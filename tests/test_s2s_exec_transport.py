@@ -467,7 +467,21 @@ class TestWhatACopiedFileIs:
         assert self.copy(src, dst) == (True, None)
         assert (dst.read_bytes(), oct(dst.stat().st_mode & 0o7777)) == (b'new', '0o600')
 
-    def test_nobody_else_can_read_it_while_it_streams(self, tmp_path, local_clients):
+    def test_the_page_is_told_at_a_bounded_rate(self, tmp_path, local_clients, monkeypatch):
+        """Each block told filled the queue of a page on a slow link."""
+        src = tmp_path / 'big'
+        src.write_bytes(os.urandom(400_000))
+        told = []
+        page = types.SimpleNamespace(emit=lambda event, data, room=None: told.append(
+            (data['status'], data['transferred'])) if event == 's2s_transfer_progress' else None)
+        monkeypatch.setattr(exec_fs, 'PROGRESS_EVERY_S', 60)
+        assert self.copy(src, tmp_path / 'copy', socketio_instance=page, user_room='r',
+                         chunk_size=4096) == (True, None)
+        assert [status for status, _n in told] == ['transferring', 'completed']
+        assert told[-1][1] == 400_000
+
+    def test_nobody_else_can_read_it_while_it_streams(self, tmp_path, local_clients, monkeypatch):
+        monkeypatch.setattr(exec_fs, 'PROGRESS_EVERY_S', 0)
         src, dst = tmp_path / 'id_key', tmp_path / 'copy'
         src.write_bytes(os.urandom(300_000))
         src.chmod(0o600)

@@ -189,7 +189,7 @@ window.__i18n.vi = {
         'connection.hostKeyJumpHost': 'máy chủ trung chuyển {host}',
         'connection.hostKeyChanged': 'Khóa của {machine} đã thay đổi nên SSHDeck không đăng nhập. Khóa đã lưu: {stored}. Khóa hiện tại: {offered}. Nếu máy vừa được cài lại, hãy nhờ xóa dòng của máy đó trong tệp {file} ở thư mục dữ liệu của SSHDeck rồi kết nối lại. Nếu không, có thể kết nối đang bị nghe lén.',
         'connection.privateNetwork': 'Tài khoản của bạn chưa được phép kết nối tới mạng nội bộ của máy chủ này. Quản trị viên có thể cho phép trong Cài đặt, mục Người dùng.',
-        'connection.tailscaleIdentity': '{host} dùng Tailscale SSH. Máy đó bỏ qua mật khẩu và khóa của bạn, và sẽ cho bạn vào với tư cách máy chủ SSHDeck. Tài khoản của bạn không được phép làm vậy.',
+        'connection.tailscaleIdentity': '{host} dùng Tailscale SSH. Máy đó bỏ qua mật khẩu và khóa của bạn, và sẽ cho bạn vào với tư cách máy chủ SSHDeck. Cài đặt Tailscale SSH của máy chủ không cho phép lần đăng nhập này.',
         'commandSets.manage': 'Bộ lệnh',
         'commandSets.manageOpen': 'Bộ lệnh…',
         'commandSets.manageHint': 'Tạo chuỗi lệnh có thể tái sử dụng và gán một bộ cho mỗi hồ sơ kết nối.',

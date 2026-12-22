@@ -11,7 +11,7 @@ import pytest
 
 from app import ssh_manager
 from app.connection_pool import TemporaryConnectionPool
-from tests.accounts import account
+from tests.accounts import account, give_folders
 
 
 pytestmark = pytest.mark.skipif(
@@ -87,7 +87,7 @@ def connect_terminal(**overrides):
 
 @pytest.fixture(autouse=True)
 def isolated_known_hosts(tmp_path, monkeypatch):
-    monkeypatch.setattr(ssh_manager.config, 'DATA_DIR', tmp_path)
+    give_folders(tmp_path, monkeypatch, 1)
     with ssh_manager.sessions_lock:
         ssh_manager.sessions.clear()
     yield account().known_hosts

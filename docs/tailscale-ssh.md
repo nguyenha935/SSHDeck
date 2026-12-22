@@ -13,9 +13,10 @@ same tailnet identity and all permissions assigned to that node or tag.
 
 Two rules keep that identity from every other account:
 
-- An account that is not an administrator reaches public addresses only. The
-  tailnet counts as private, whatever login is chosen, until an administrator
-  allows the private network for that account in Settings → Users.
+- An account that is not an administrator reaches public addresses only, and the
+  tailnet counts as private. A password or key login goes there only after an
+  administrator allows the private network for that account in Settings → Users.
+  A Tailscale login needs the allowlist below and not that permission.
 - Tailscale SSH accepts **any** password and any key, because it looks only at
   the calling machine. SSHDeck therefore recognises a Tailscale SSH server when
   it answers and stops a password or key login there, before it is sent, unless

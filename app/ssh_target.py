@@ -87,6 +87,7 @@ class Account:
         from .models import db
         revocations = revocation_count(user.id)
         db.session.refresh(user)
+        user.get_data_dir()  # known_hosts goes there
         return cls(user.id, user.username, bool(user.is_admin),
                    bool(user.private_network), revocations)
 

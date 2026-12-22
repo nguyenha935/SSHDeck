@@ -195,7 +195,7 @@ window.__i18n.en = {
         'connection.hostKeyJumpHost': 'the jump host {host}',
         'connection.hostKeyChanged': 'The key of {machine} has changed, so SSHDeck did not sign in. Saved: {stored}. Now: {offered}. If the machine was reinstalled, have its line removed from {file} in the SSHDeck data folder and connect again. If not, someone may be intercepting the connection.',
         'connection.privateNetwork': 'Your account may not connect to this server’s private network. An administrator can allow it in Settings, under Users.',
-        'connection.tailscaleIdentity': '{host} uses Tailscale SSH. It ignores your password or key and would let you in as the SSHDeck server, which your account is not allowed to do.',
+        'connection.tailscaleIdentity': '{host} uses Tailscale SSH. It ignores your password or key and would let you in as the SSHDeck server, which the server’s Tailscale SSH settings do not allow for this login.',
         'commandSets.manage': 'Command Sets',
         'commandSets.manageOpen': 'Command Sets…',
         'commandSets.manageHint': 'Build reusable command sequences and assign one to any connection profile.',

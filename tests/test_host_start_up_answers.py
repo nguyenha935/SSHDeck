@@ -18,7 +18,7 @@ import pytest
 
 import config
 from app import ssh_manager
-from tests.accounts import account
+from tests.accounts import account, give_folders
 
 LIMIT = 1.0
 SLACK = 3.0
@@ -94,7 +94,7 @@ def host_key():
 
 @pytest.fixture
 def host(host_key, monkeypatch, tmp_path):
-    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    give_folders(tmp_path, monkeypatch, 1)
     host = types.SimpleNamespace(
         release=threading.Event(), script=healthy, commands=[], shells=0,
         mute=False, holds_output_open=False, sides=[])

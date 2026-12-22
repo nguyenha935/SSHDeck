@@ -328,7 +328,7 @@ def disconnect_other_browsers(user_id, browser_id, socketio_instance=None):
     return len(socket_sids)
 
 
-def close_unreachable_connections(user):
+def close_unreachable_connections(user, socketio_instance):
     """Close the account's connections that its rights no longer allow, after a
     right was taken away: those into the server's private networks and those on
     its shared Tailscale identity. The tmux work on the hosts stays."""
@@ -347,7 +347,9 @@ def close_unreachable_connections(user):
             if str(session.get('user_id')) == str(account.id) and unreachable(session)
         ]
     for session_id, session in entries:
-        ssh_manager.close_session(session_id, kill_tmux=False, expected_session=session)
+        ssh_manager.retire_session(
+            session_id, session, socketio_instance,
+            reason='Closed by an administrator', code='admin', delete_row=False)
     connection_pool.temp_connection_pool.close_all_user_connections(
         str(account.id), which=unreachable)
 
@@ -443,32 +445,44 @@ def delete_user_account(user, socketio_instance=None):
 def split_known_hosts():
     """Give each account its own host keys out of the file all accounts shared.
 
-    Runs once: the shared file is set aside afterwards. An administrator gets
+    Runs once, and leaves a copy as the mark that it did. The shared file stays
+    where it is, unused: an image from before this still reads it after a
+    rollback. An administrator gets
     all of them. Anybody else gets the hosts they have saved or have a session
     on; the others would tell them where other accounts connect to. A copy, not
     a fresh start, because an empty list accepts whatever key a host shows next.
     """
     shared = config.DATA_DIR / 'known_hosts'
-    if not shared.exists():
+    done = config.DATA_DIR / 'known_hosts.shared'
+    if done.exists() or not shared.exists():
         return
     lines = shared.read_text(encoding='utf-8').splitlines(keepends=True)
-    accounts = [Account.of(user) for user in User.query.all()]
-    for account in accounts:
-        own = account.known_hosts
-        if own.exists():
-            continue
-        kept = lines
-        if not account.is_admin:
-            used = _hosts_of(account.id)
-            kept = [line for line in lines if _host_in(line) in used]
-        own.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        draft = own.with_name('known_hosts.tmp')
-        with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
-                       'w', encoding='utf-8') as out:
-            out.writelines(kept)
-        os.replace(draft, own)
-    os.replace(shared, shared.with_name('known_hosts.shared'))
-    log_info("Host keys are now kept per account", accounts=len(accounts))
+    users = User.query.all()
+    for user in users:
+        account = Account(user.id, user.username, user.is_admin)
+        try:
+            user.get_data_dir()
+            if account.known_hosts.exists():
+                continue
+            kept = lines
+            if not account.is_admin:
+                used = _hosts_of(account.id)
+                kept = [line for line in lines if _host_in(line) in used]
+            _write_private(account.known_hosts, kept)
+        except OSError as exc:
+            # One folder that cannot be written must not keep the server down.
+            log_error("Could not give an account its host keys",
+                      path=str(account.known_hosts), error=str(exc))
+    _write_private(done, lines)
+    log_info("Host keys are now kept per account", accounts=len(users))
+
+
+def _write_private(path, lines):
+    draft = path.with_name(f'{path.name}.tmp')
+    with os.fdopen(os.open(draft, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600),
+                   'w', encoding='utf-8') as out:
+        out.writelines(lines)
+    os.replace(draft, path)
 
 
 def _hosts_of(user_id):

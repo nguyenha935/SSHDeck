@@ -9,8 +9,9 @@ from engineio import payload as engineio_payload
 import config
 import os
 import secrets
+import socket
 from datetime import timezone
-from .models import db, User
+from .models import db, release_db_connection, User
 from .auth import (login_manager, init_auth, authenticate_user, register_user,
                    check_login_name_limit, check_rate_limit, check_socket_rate_limit,
                    password_exceeds_bcrypt_limit, username_is_reserved,
@@ -83,6 +84,12 @@ class _BoundedWsgiInput:
         return line
 
 
+# What the kernel may hold for one page. Its own choice grows to megabytes, and
+# a page on a slow link then looks as if it took nothing for half a minute
+# (ssh_manager.OutputBrake).
+WEBSOCKET_SEND_BUFFER = 256 * 1024
+
+
 class SocketPollingSizeGuard:
     """WSGI guard placed outside _SocketIOMiddleware and inside outer ProxyFix.
 
@@ -124,10 +131,13 @@ class SocketPollingSizeGuard:
         path = environ.get('PATH_INFO') or ''
         if not f'{path}/'.startswith(self._targets):
             return self.wsgi_app(environ, start_response)
-        if ((environ.get('HTTP_UPGRADE') or '').lower() == 'websocket'
-                and not self.signed_in(environ)):
-            return self._reject(start_response, '401 Unauthorized',
-                                b'{"error":"Sign in first"}')
+        if (environ.get('HTTP_UPGRADE') or '').lower() == 'websocket':
+            if not self.signed_in(environ):
+                return self._reject(start_response, '401 Unauthorized',
+                                    b'{"error":"Sign in first"}')
+            if 'gunicorn.socket' in environ:
+                environ['gunicorn.socket'].setsockopt(
+                    socket.SOL_SOCKET, socket.SO_SNDBUF, WEBSOCKET_SEND_BUFFER)
         if method == 'POST':
             from .socket_events import is_authenticated_eio_sid
             qs = parse_qs(environ.get('QUERY_STRING') or '', keep_blank_values=False)
@@ -308,6 +318,9 @@ def create_app():
         if (request.endpoint not in ('logout', 'static')
                 and current_user.is_authenticated):
             _ensure_browser_id()
+        # The body is read next, at the pace of whoever sends it. Fifteen
+        # uploads that stopped half way held the whole pool.
+        release_db_connection()
 
     @app.errorhandler(413)
     def request_too_large(error):
@@ -859,6 +872,9 @@ def create_app():
             if _is_last_admin():
                 return jsonify({'error': 'Cannot demote the last administrator'}), 400
             target.is_admin = False
+        elif action == 'allow_private_network' and config.BLOCK_INTERNAL_SSH:
+            return jsonify({'error': 'BLOCK_INTERNAL_SSH is on: the private network '
+                                     'is closed to every account'}), 400
         elif action in ('allow_private_network', 'deny_private_network'):
             target.private_network = action == 'allow_private_network'
         elif action == 'delete':
@@ -890,7 +906,7 @@ def create_app():
         if revoke_after_commit:
             user_lifecycle.revoke_user_access(target.id, socketio)
         if action in ('demote', 'deny_private_network'):
-            user_lifecycle.close_unreachable_connections(target)
+            user_lifecycle.close_unreachable_connections(target, socketio)
         log_info("Admin user action", admin=current_user.username,
                  user=target.username, action=action)
         return jsonify({'user': _user_to_dict(target)})

@@ -96,46 +96,72 @@ class OutputBrake:
     the server's memory for every account. A reader that waits lets the SSH
     window close, so the command waits too (and tmux skips frames instead).
 
-    One page must not hold up the others: when a queue has not shrunk for
+    A page can be behind on something else, another session's output for one. So
+    a reader waits only once it has added to the queue itself (`sent`).
+
+    One page must not hold up the others: when its queue has not shrunk for
     STALL_SECONDS and another page shows the same output, its connection is
-    closed. The browser opens a new one when it wakes and gets the replay.
+    closed. The browser opens a new one when it wakes and gets the replay. A
+    slow page is not a stalled one: the queue is taken in batches, so a batch
+    and what the kernel holds (WEBSOCKET_SEND_BUFFER in app/__init__.py) have to
+    be small enough to leave within that time.
     """
-    QUEUE_LIMIT = 32  # packets; one read of 32 KB is one packet
-    STALL_SECONDS = 10
+    QUEUE_LIMIT = 8  # packets; one read of 32 KB is one packet
+    STALL_SECONDS = 15
+    HEAD_START = 64 * 1024
 
     def __init__(self, socketio_instance, room):
         self._socketio = socketio_instance
         self._server = getattr(socketio_instance, 'server', None)
         self._room = room
+        self._sent = 0  # since the last time no page was behind
         self._behind = {}  # Engine.IO sid -> (packets waiting, since when)
+
+    def sent(self, text):
+        self._sent += len(text)
 
     def engaged(self):
         """Whether to read nothing now."""
         if self._server is None:
             return False
         pages = {}
-        for _sid, eio_sid in self._server.manager.get_participants('/', self._room):
+        for sid, eio_sid in self._server.manager.get_participants('/', self._room):
             page = self._server.eio.sockets.get(eio_sid)
-            if page is not None and not page.closed:
-                pages[eio_sid] = page
+            if page is not None and not (page.closing or page.closed):
+                pages[eio_sid] = (sid, page)
+        late = {eio_sid: page.queue.qsize() for eio_sid, (_sid, page) in pages.items()
+                if page.queue.qsize() > self.QUEUE_LIMIT}
+        if not late:
+            self._sent = 0
+        if self._sent <= self.HEAD_START:
+            self._behind = {}
+            return False
         now = time.monotonic()
         behind = {}
-        for eio_sid, page in pages.items():
-            waiting = page.queue.qsize()
-            if waiting <= self.QUEUE_LIMIT:
-                continue
+        for eio_sid, waiting in late.items():
             before, since = self._behind.get(eio_sid, (waiting, now))
             if waiting < before:
                 since = now
             if len(pages) > 1 and now - since > self.STALL_SECONDS:
-                log_warning("Closed a page that stopped taking output",
-                            room=self._room, waiting=waiting)
-                # In the background: the disconnect handlers run inside close().
-                self._socketio.start_background_task(page.close, wait=False, abort=True)
+                self._close(*pages[eio_sid], waiting)
                 continue
             behind[eio_sid] = (waiting, since)
         self._behind = behind
         return bool(behind)
+
+    def _close(self, sid, page, waiting):
+        log_warning("Closed a page that stopped taking output",
+                    room=self._room, waiting=waiting)
+        # Out of the room first: closing waits for the disconnect handlers, and
+        # its queue would go on growing until they are done.
+        self._server.leave_room(sid, self._room)
+        self._socketio.start_background_task(page.close, wait=False, abort=True)
+
+
+def _shell_ended(channel):
+    """Whether a shell is over AND everything it printed was read: its exit
+    status can arrive while up to a whole SSH window of output still waits."""
+    return (channel.closed or channel.exit_status_ready()) and not channel.recv_ready()
 
 
 def publish_session_output(session_id, socketio_instance, text, room=None):
@@ -1584,8 +1610,10 @@ class PersistentHostKeyPolicy(paramiko.MissingHostKeyPolicy):
         log_warning(f"SECURITY: New SSH host key detected",
                     host=hostname, key_type=key.get_name(), fingerprint=key.fingerprint)
 
+        # Its folder is there as long as the account is: a connection that was
+        # opening while the account was deleted must not leave a file for the
+        # next account, which gets the same id.
         path = self.known_hosts_path
-        path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         with storage_lock(str(path)):
             stored = _stored_host_keys(path, {hostname.lower()})
             known = stored.lookup(hostname)
@@ -2791,6 +2819,7 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
                                 publish_session_output(
                                     session_id, socketio_instance, decoded_data,
                                     room=cached_room)
+                                brake.sent(decoded_data)
 
                                 with sessions_lock:
                                     # Re-validate for state consistency. Authority
@@ -2846,7 +2875,7 @@ def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
                         log_error(f"Error reading from channel", error=str(e), exc_info=True)
                     break
 
-                if channel.closed or channel.exit_status_ready():
+                if _shell_ended(channel):
                     break
 
     except Exception as e:
@@ -3866,6 +3895,7 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
                         'ssh_output',
                         {'session_id': session_id, 'data': decoded},
                         to=socket_sid)
+                    brake.sent(decoded)
                     with sessions_lock:
                         session = sessions.get(session_id)
                         if session is not None:
@@ -3879,7 +3909,7 @@ def read_view_output(session_id, socket_sid, channel, transport_generation,
                 reason = str(exc)
                 break
 
-            if channel.closed or channel.exit_status_ready():
+            if _shell_ended(channel):
                 reason = 'attach exited'
                 break
     except Exception as exc:

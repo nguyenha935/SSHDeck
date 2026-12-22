@@ -330,7 +330,7 @@ window.__i18n.fr = {
         'connection.hostKeyJumpHost': 'de l’hôte de rebond {host}',
         'connection.hostKeyChanged': 'La clé {machine} a changé, SSHDeck ne s’est donc pas connecté. Enregistrée : {stored}. Actuelle : {offered}. Si la machine a été réinstallée, faites supprimer sa ligne du fichier {file} dans le dossier de données de SSHDeck, puis reconnectez-vous. Sinon, quelqu’un intercepte peut-être la connexion.',
         'connection.privateNetwork': 'Votre compte ne peut pas se connecter au réseau privé de ce serveur. Un administrateur peut l’autoriser dans Paramètres, sous Utilisateurs.',
-        'connection.tailscaleIdentity': '{host} utilise Tailscale SSH. Il ignore votre mot de passe ou votre clé et vous laisserait entrer en tant que serveur SSHDeck, ce que votre compte n’a pas le droit de faire.',
+        'connection.tailscaleIdentity': '{host} utilise Tailscale SSH. Il ignore votre mot de passe ou votre clé et vous laisserait entrer en tant que serveur SSHDeck. Les réglages Tailscale SSH du serveur ne l’autorisent pas pour cette connexion.',
         'commandSets.manage': 'Ensembles de commandes',
         'commandSets.manageOpen': 'Ensembles de commandes…',
         'commandSets.manageHint': 'Créez des séquences réutilisables et associez-en une à chaque profil de connexion.',

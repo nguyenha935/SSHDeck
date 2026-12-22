@@ -12,7 +12,7 @@ import config
 from app import connection_pool, jump_host_manager, profile_manager
 from app import socket_events, ssh_manager, ssh_target
 from tests.test_connection_pool import create_connection, make_pool
-from tests.accounts import account
+from tests.accounts import account, give_folders
 
 
 def host_key():
@@ -26,10 +26,8 @@ def host_key():
 
 @pytest.fixture
 def known_hosts(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
-    path = account().known_hosts
-    path.parent.mkdir(parents=True)
-    return path
+    give_folders(tmp_path, monkeypatch, 1, 7)
+    return account().known_hosts
 
 
 class Client(paramiko.SSHClient):

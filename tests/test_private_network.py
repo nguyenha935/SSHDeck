@@ -16,10 +16,10 @@ import pytest
 from flask import request
 
 import config
-from app import connection_pool, socket_events, ssh_manager, ssh_target
+from app import connection_pool, socket_events, ssh_manager, ssh_target, user_lifecycle
 from app.ssh_target import PRIVATE_NETWORK_ERROR, Account, is_inside, note_revocation
 from app.user_lifecycle import split_known_hosts
-from tests.accounts import account
+from tests.accounts import account, give_folders
 from tests.test_connection_pool import make_pool
 
 STRANGER = Account(2, 'stranger')
@@ -34,7 +34,7 @@ INTERNAL = ['127.0.0.1', 'localhost', '::1', '10.0.0.5', '192.168.1.10',
 
 @pytest.fixture(autouse=True)
 def data_dir(tmp_path, monkeypatch):
-    monkeypatch.setattr(config, 'DATA_DIR', tmp_path)
+    give_folders(tmp_path, monkeypatch, 1, 2, 3)
     monkeypatch.setattr(config, 'SSH_CONNECT_TIMEOUT', 3)
     return tmp_path
 
@@ -372,9 +372,12 @@ def test_an_administrator_gives_and_takes_the_right(app, monkeypatch):
 
     assert act('allow_private_network')['private_network'] is True
 
-    closed = []
+    told, closed = [], []
+    monkeypatch.setattr(socket_events.socketio, 'emit',
+                        lambda event, payload, **kw: told.append((event, payload, kw)))
     monkeypatch.setattr(ssh_manager, 'close_session',
-                        lambda sid, **kw: closed.append((sid, kw['kill_tmux'])))
+                        lambda sid, kill_tmux=False, expected_session=None:
+                        closed.append((sid, kill_tmux)) or True)
     pool = make_pool()
     pool.connections = {
         'lan': {'user_id': str(guest_id), 'client': None, 'private_network': True},
@@ -388,11 +391,19 @@ def test_an_administrator_gives_and_takes_the_right(app, monkeypatch):
 
     assert act('deny_private_network')['private_network'] is False
     assert closed == [('lan', False)], 'the tmux work on the host stays'
+    assert told == [('ssh_disconnected', {
+        'session_id': 'lan', 'reason': 'Closed by an administrator', 'code': 'admin'},
+        {'room': f'user_{guest_id}'})], 'its pages say why'
     assert list(pool.connections) == ['web']
     assert ssh_target.revocation_count(guest_id) == before + 1, \
         'a connection still opening is dropped too'
     db.session.expire_all()
     assert not db.session.get(User, guest_id).private_network
+
+    monkeypatch.setattr(config, 'BLOCK_INTERNAL_SSH', True)
+    refused = client.post(f'/admin/api/users/{guest_id}/allow_private_network')
+    assert refused.status_code == 400 and 'BLOCK_INTERNAL_SSH' in refused.get_json()['error'], \
+        'a right that would do nothing is not reported as given'
 
 
 def test_a_reconnect_in_flight_does_not_outlive_the_right(monkeypatch):
@@ -431,12 +442,45 @@ def test_an_account_is_read_again_after_its_count(app):
     assert before.revoked and not Account.of(db.session.get(User, guest.id)).revoked
 
 
-def test_a_session_remembers_what_it_owes_to_the_servers_place(
-        tailscale_host, identity_shared, monkeypatch):
-    result, error = by_password(ADMIN, tailscale_host.port, monkeypatch)
-    assert error is None
-    assert (result['private_network'], result['shared_identity']) == (True, True)
-    result['client'].close()
+@pytest.mark.parametrize('version, right', [
+    ('SSH-2.0-OpenSSH_9.6', {'private_network': False, 'shared_identity': False}),
+    ('SSH-2.0-Tailscale', {'private_network': False, 'shared_identity': True})])
+def test_connections_made_for_real_carry_what_they_owe(
+        app, tailscale_host, identity_shared, monkeypatch, version, right):
+    """An administrator opens a session, reconnects it and opens a quick
+    connection; without the administrator's rights none of them may stay."""
+    from app.auth import register_user
+    from app.models import db
+    tailscale_host.version = version
+    user, _error = register_user('boss', 'pw-123456789')
+    port, told = tailscale_host.port, []
+    pool = make_pool()
+    monkeypatch.setattr(connection_pool, 'temp_connection_pool', pool)
+    monkeypatch.setattr(ssh_manager, 'sessions', {})
+    page = types.SimpleNamespace(emit=lambda event, payload, **_kw: told.append(
+        (event, payload['session_id'])))
+    ids = []
+    for _ in range(2):
+        session_id, error = ssh_manager.create_ssh_connection(
+            '127.0.0.1', port, 'root', account=Account.of(user), password='x')
+        assert error is None
+        ids.append(session_id)
+    # The second one is told apart by a mark only a reconnect replaces.
+    ssh_manager.sessions[ids[1]].update(private_network=False, shared_identity=False)
+    assert ssh_manager.reconnect_live_session(
+        ids[1], None, None, '127.0.0.1', port, 'root',
+        account=Account.of(user), password='x') == (True, None)
+    quick, error = pool.create_connection(
+        '127.0.0.1', port, 'root', account=Account.of(user), password='x')
+    assert error is None and quick in pool.connections
+    if right['shared_identity']:
+        # The network right alone does not keep them.
+        user.private_network = True
+    user.is_admin = False
+    db.session.commit()
+    user_lifecycle.close_unreachable_connections(user, page)
+    assert ssh_manager.sessions == {} and pool.connections == {}
+    assert sorted(told) == sorted(('ssh_disconnected', session_id) for session_id in ids)
 
 
 def test_an_older_database_gets_the_column_without_the_right(app):
@@ -476,7 +520,6 @@ def test_a_host_key_file_is_read_by_name_and_has_an_end(data_dir, monkeypatch):
     key = paramiko.RSAKey.generate(1024)
     line = f'{key.get_name()} {key.get_base64()}'
     path = GUEST.known_hosts
-    path.parent.mkdir(parents=True)
     hashed = paramiko.HostKeys.hash_host('secret.example')
     path.write_text(f'other.example {line}\nbroken\nA.example,192.0.2.7 {line}\n{hashed} {line}')
     parsed = []
@@ -520,7 +563,6 @@ def test_the_shared_host_keys_are_split_once(app, data_dir, monkeypatch):
     shared = data_dir / 'known_hosts'
     shared.write_text(''.join(lines))
     kept = Account.of(late).known_hosts
-    kept.parent.mkdir(parents=True)
     kept.write_text('kept\n')
 
     split_known_hosts()
@@ -529,22 +571,64 @@ def test_the_shared_host_keys_are_split_once(app, data_dir, monkeypatch):
     assert of_guest.read_text() == ''.join(guests), 'nothing about where others connect to'
     assert kept.read_text() == 'kept\n', 'one interrupted half way goes on where it stopped'
     assert stat.S_IMODE(of_guest.stat().st_mode) == 0o600
-    assert not shared.exists()
-    assert (data_dir / 'known_hosts.shared').read_text() == ''.join(lines)
+    mark = data_dir / 'known_hosts.shared'
+    assert mark.read_text() == shared.read_text() == ''.join(lines), \
+        'an older image still finds its file after a rollback'
     of_guest.unlink()
+    shared.write_text('box.example ssh-rsa LEARNED-DURING-THE-ROLLBACK\n')
     split_known_hosts()
-    assert not of_guest.exists(), 'once'
+    assert not of_guest.exists() and mark.read_text() == ''.join(lines), 'once'
+
+
+def test_one_folder_that_cannot_be_written_does_not_stop_the_start(app, data_dir, monkeypatch):
+    from app import user_lifecycle
+    from app.auth import register_user
+    register_user('owner', 'pw-123456789')
+    register_user('broken', 'pw-123456789')
+    monkeypatch.setattr(config, 'DATA_DIR', data_dir)
+    (data_dir / 'known_hosts').write_text('box.example ssh-rsa A\n')
+    real = user_lifecycle._write_private
+
+    def write(path, lines):
+        if 'user_2' in str(path):
+            raise PermissionError(13, 'Permission denied')
+        real(path, lines)
+    monkeypatch.setattr(user_lifecycle, '_write_private', write)
+    split_known_hosts()
+    assert ADMIN.known_hosts.exists() and not STRANGER.known_hosts.exists()
+    assert (data_dir / 'known_hosts.shared').exists(), 'and it is not tried again for later accounts'
+
+
+def test_the_start_splits_the_shared_list(data_dir, monkeypatch, app):
+    from app import create_app
+    from app.auth import register_user
+    register_user('owner', 'pw-123456789')
+    from pathlib import Path
+    import os
+    folder = Path(os.environ['DATA_DIR'])
+    (folder / 'known_hosts').write_text('box.example ssh-rsa A\n')
+    monkeypatch.setattr(config, 'DATA_DIR', folder)
+    create_app()
+    assert ADMIN.known_hosts.read_text() == 'box.example ssh-rsa A\n'
+
+
+def test_a_deleted_account_leaves_no_host_key_to_the_next_one(data_dir):
+    client, name = ssh_manager.host_key_client(GUEST, 'box.example', 22)
+    GUEST.known_hosts.parent.rename(data_dir / 'quarantine')
+    with pytest.raises(OSError):
+        client._policy.missing_host_key(client, name, paramiko.RSAKey.generate(1024))
+    assert not GUEST.known_hosts.parent.exists()
 
 
 # ── output a page does not take ─────────────────────────────────────────────
 
 class Page:
     def __init__(self, waiting):
-        self.waiting, self.closed = waiting, False
+        self.waiting, self.closing, self.closed = waiting, False, False
         self.queue = types.SimpleNamespace(qsize=lambda: self.waiting)
 
     def close(self, **_kwargs):
-        self.closed = True
+        self.closing = True  # `closed` only when the disconnect handlers are done
 
 
 @pytest.fixture
@@ -552,14 +636,20 @@ def brake(monkeypatch):
     clock = types.SimpleNamespace(now=0.0)
     monkeypatch.setattr(ssh_manager.time, 'monotonic', lambda: clock.now)
 
-    def make(**pages):
+    def make(sent=True, **pages):
+        room = {f'sid-{name}': name for name in pages}
         server = types.SimpleNamespace(
             eio=types.SimpleNamespace(sockets=pages),
-            manager=types.SimpleNamespace(get_participants=lambda _ns, _room: [
-                (f'sid-{name}', name) for name in pages]))
-        return ssh_manager.OutputBrake(types.SimpleNamespace(
+            leave_room=lambda sid, _room: room.pop(sid),
+            manager=types.SimpleNamespace(
+                get_participants=lambda _ns, _room: list(room.items())))
+        held = ssh_manager.OutputBrake(types.SimpleNamespace(
             server=server,
-            start_background_task=lambda task, **kwargs: task(**kwargs)), 'user_1'), clock
+            start_background_task=lambda task, **kwargs: task(**kwargs)), 'user_1')
+        held.room = room
+        if sent:
+            held.sent('x' * (ssh_manager.OutputBrake.HEAD_START + 1))
+        return held, clock
     return make
 
 
@@ -568,12 +658,27 @@ STALL = ssh_manager.OutputBrake.STALL_SECONDS
 
 
 def test_a_reader_waits_while_a_page_is_behind(brake):
-    page = Page(LIMIT)
+    page = Page(LIMIT + 1)
     held, _clock = brake(phone=page)
+    assert held.engaged()
+    page.waiting = LIMIT
+    assert not held.engaged()
+
+
+def test_a_reader_that_added_nothing_neither_waits_nor_closes(brake):
+    """The page is behind on something else: another shell, a tmux view."""
+    page, other = Page(LIMIT + 500), Page(0)
+    held, clock = brake(sent=False, phone=page, laptop=other)
+    for clock.now in (0, STALL * 5, STALL * 10):
+        assert not held.engaged()
+    held.sent('an echo')
+    assert not held.engaged() and not page.closing
+    held.sent('x' * held.HEAD_START)
+    assert held.engaged()
+    # Everything was taken: what it sent before no longer counts.
+    page.waiting = 0
     assert not held.engaged()
     page.waiting = LIMIT + 1
-    assert held.engaged()
-    page.waiting = 0
     assert not held.engaged()
 
 
@@ -582,10 +687,11 @@ def test_a_page_that_stopped_does_not_hold_up_the_others(brake):
     held, clock = brake(asleep=asleep, awake=awake)
     assert held.engaged()
     clock.now = STALL
-    assert held.engaged() and not asleep.closed
+    assert held.engaged() and not asleep.closing
     clock.now = STALL + 1
     assert not held.engaged()
-    assert asleep.closed and not awake.closed
+    assert asleep.closing and not awake.closing
+    assert held.room == {'sid-awake': 'awake'}, 'its queue grows no more while it closes'
 
 
 def test_a_slow_page_that_still_takes_output_is_kept(brake):
@@ -595,7 +701,7 @@ def test_a_slow_page_that_still_takes_output_is_kept(brake):
         assert held.engaged()
         clock.now += STALL - 1
         slow.waiting -= 1
-    assert not slow.closed
+    assert not slow.closing
 
 
 def test_the_only_page_is_waited_for(brake):
@@ -603,7 +709,61 @@ def test_the_only_page_is_waited_for(brake):
     held, clock = brake(phone=page)
     for clock.now in (0, STALL * 5):
         assert held.engaged()
-    assert not page.closed
+    assert not page.closing
+
+
+def test_the_kernel_holds_little_for_one_page():
+    from app import WEBSOCKET_SEND_BUFFER, SocketPollingSizeGuard
+    ours, theirs = socket.socketpair()
+    environ = {'PATH_INFO': '/socket.io/', 'REQUEST_METHOD': 'GET',
+               'HTTP_UPGRADE': 'websocket', 'gunicorn.socket': ours}
+    guard = SocketPollingSizeGuard(lambda *_a: ['through'], signed_in=lambda _e: True)
+    before = ours.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF)
+    assert guard({**environ, 'HTTP_UPGRADE': ''}, None) == ['through']
+    assert ours.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) == before
+    ours.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 4096)
+    assert guard(environ, None) == ['through']
+    assert ours.getsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF) in (
+        WEBSOCKET_SEND_BUFFER, 2 * WEBSOCKET_SEND_BUFFER), 'Linux counts it twice'
+    ours.close(), theirs.close()
+
+
+@pytest.mark.parametrize('ended', ['exit_status_ready', 'closed'])
+def test_the_last_output_of_a_shell_is_read_before_its_end(app, monkeypatch, ended):
+    """The end of the shell can be known while a whole SSH window still waits."""
+    from app.auth import register_user
+    from app.models import SSHSession, db
+    user, _error = register_user('owner', 'pw-123456789')
+    db.session.add(SSHSession(session_id='s', user_id=user.id, host='h', port=22,
+                              username='u', connected=True))
+    db.session.commit()
+
+    class Channel:
+        def __init__(self):
+            self.left = [b'1', b'2', b'3']
+            self.closed = ended == 'closed'
+
+        def recv(self, _size):
+            return self.left.pop(0)
+        exit_status_ready = lambda self: ended == 'exit_status_ready'
+        recv_ready = lambda self: bool(self.left)
+        close = lambda self: None
+
+    said = []
+    page = types.SimpleNamespace(emit=lambda event, payload, **_kw: said.append(
+        payload['data']) if event == 'ssh_output' else None)
+    monkeypatch.setattr(ssh_manager, '_retire_view', lambda *_a, **_k: None)
+    for read in ('shell', 'view'):
+        channel = Channel()
+        monkeypatch.setattr(ssh_manager, 'sessions', {'s': {
+            'connected': True, 'channel': channel, 'transport_generation': 0,
+            'user_id': user.id, 'views': {'page': {'channel': channel}}}})
+        said.clear()
+        if read == 'shell':
+            ssh_manager.read_ssh_output('s', page, app)
+        else:
+            ssh_manager.read_view_output('s', 'page', channel, 0, page, app)
+        assert said == ['1', '2', '3'], read
 
 
 def test_a_silent_shell_keeps_no_database_connection(app, monkeypatch):
@@ -647,6 +807,9 @@ def test_both_readers_hold_back(app, monkeypatch):
     class Brake:
         def __init__(self, _socketio, room):
             self.room, self.turns = room, 3
+
+        def sent(self, _text):
+            pass
 
         def engaged(self):
             self.turns -= 1

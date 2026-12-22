@@ -318,7 +318,7 @@ window.__i18n.de = {
         'connection.hostKeyJumpHost': 'Jump-Host {host}',
         'connection.hostKeyChanged': 'Der Schlüssel von {machine} hat sich geändert, deshalb hat sich SSHDeck nicht angemeldet. Gespeichert: {stored}. Jetzt: {offered}. Wurde der Rechner neu installiert, lass seine Zeile in der Datei {file} im Datenordner von SSHDeck löschen und verbinde dich erneut. Wenn nicht, wird die Verbindung möglicherweise abgefangen.',
         'connection.privateNetwork': 'Dein Konto darf sich nicht mit dem privaten Netz dieses Servers verbinden. Ein Administrator kann das in den Einstellungen unter Benutzer erlauben.',
-        'connection.tailscaleIdentity': '{host} verwendet Tailscale SSH. Es ignoriert dein Passwort oder deinen Schlüssel und würde dich als SSHDeck-Server anmelden. Das ist deinem Konto nicht erlaubt.',
+        'connection.tailscaleIdentity': '{host} verwendet Tailscale SSH. Es ignoriert dein Passwort oder deinen Schlüssel und würde dich als SSHDeck-Server anmelden. Die Tailscale-SSH-Einstellungen des Servers erlauben das für diese Anmeldung nicht.',
         'commandSets.manage': 'Befehlssätze',
         'commandSets.manageOpen': 'Befehlssätze…',
         'commandSets.manageHint': 'Erstelle wiederverwendbare Befehlsfolgen und ordne jeder Verbindung optional einen Satz zu.',

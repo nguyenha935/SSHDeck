@@ -147,7 +147,9 @@ restart is needed. A host behind a jump host is stored as `host@jump-host:port`.
 Every SSH connection leaves from the server, and so arrives with the server's
 place in its networks. Only administrators, and accounts an administrator allows
 in Settings → Users, may connect to loopback, link-local, private, tailnet and
-other non-public addresses. Every other account reaches public addresses only.
+other non-public addresses. Every other account reaches public addresses only
+(and the tailnet with a Tailscale login, if it is on that
+[allowlist](tailscale-ssh.md)).
 The check covers the address the connection really uses, after DNS resolution,
 for terminals, jump hosts and file-transfer connections alike; a target behind a
 jump host is reached from the jump host and is not affected. A public address

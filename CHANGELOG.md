@@ -34,7 +34,7 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   that permission too if they use hosts on the server's LAN or tailnet.
 - Accepted host keys are kept per account, up to 5,000. An existing
   administrator gets a copy of the shared list, any other account the hosts it
-  has saved or has a session on; the old file stays as `known_hosts.shared`.
+  has saved or has a session on. The old file stays, unused.
 - **Every browser signs in again once** after this update. A login now ends on
   the server after seven days, with a lock and with the account.
 - The right mouse button in the terminal always opens the browser's menu;
@@ -68,8 +68,9 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   view or the keyboard away from another. Files and running transfers count as
   use of a session.
 - **Memory.** One fast command no longer fills the server's memory while a page
-  is asleep: the command waits, and a page that takes nothing for ten seconds is
-  disconnected if another one shows the same session.
+  is asleep: the command waits, and a page that takes nothing for 15 seconds is
+  disconnected if another one shows the same session. The last output of a shell
+  that ends at once is no longer cut off.
 - **Hosts that stop answering** no longer freeze other sessions, exhaust the
   database connections or leave SSH channels taken, and every wait has an end.
 - **tmux.** Accounts whose shell is zsh, fish or tcsh can use persistent
@@ -95,7 +96,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   deleting one ends its logins and its connections at once.
 - Password sign-ins are limited per user name as well as per address.
 - A password or key login enters a Tailscale SSH server only for an account that
-  may use the server's own Tailscale identity. Tailscale SSH accepts any password.
+  may use the server's own Tailscale identity: it accepts any password. For
+  administrators too this now needs `TAILSCALE_SSH_ENABLED=true`.
+- Unfinished uploads, slow name servers and shells that print nothing no longer
+  hold the database connections every page needs.
 - A changed host key is reported with both fingerprints.
 - `BLOCK_INTERNAL_SSH` holds for the address a connection really uses.
 - Changing a profile's jump host forgets the saved target password.

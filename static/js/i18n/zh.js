@@ -318,7 +318,7 @@ window.__i18n.zh = {
         'connection.hostKeyJumpHost': '跳板机 {host}',
         'connection.hostKeyChanged': '{machine} 的密钥已更改，因此 SSHDeck 没有登录。已保存：{stored}。当前：{offered}。如果这台机器重装过，请让人在 SSHDeck 数据文件夹的 {file} 文件中删除它的那一行，然后重新连接。否则，连接可能正被他人拦截。',
         'connection.privateNetwork': '您的账户不能连接此服务器的内网。管理员可以在“设置”的“用户”中允许。',
-        'connection.tailscaleIdentity': '{host} 使用 Tailscale SSH。它会忽略您的密码或密钥，让您以 SSHDeck 服务器的身份登录，而您的账户没有此权限。',
+        'connection.tailscaleIdentity': '{host} 使用 Tailscale SSH。它会忽略您的密码或密钥，让您以 SSHDeck 服务器的身份登录。服务器的 Tailscale SSH 设置不允许此次登录。',
         'commandSets.manage': '命令集',
         'commandSets.manageOpen': '命令集…',
         'commandSets.manageHint': '创建可重复使用的命令序列，并为每个连接配置文件分配一个命令集。',
