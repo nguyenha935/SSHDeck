@@ -5077,14 +5077,15 @@
              */
             if (reconnectMeta && !resetMeta) {
                 connectionData.use_tmux = !!reconnectMeta.tmuxSessionName;
+                // The SOURCE session id travels with every reconnect. The
+                // server replaces the transport of a session that still runs
+                // under that id, and binds a tmux name to exactly this row --
+                // same session, same host/port/username -- refusing one that
+                // belongs to any other session rather than connecting fresh
+                // under Reconnect's label.
+                connectionData.session_id = reconnectMeta.sessionId;
                 if (reconnectMeta.tmuxSessionName) {
                     connectionData.reconnect_tmux_name = reconnectMeta.tmuxSessionName;
-                    // The SOURCE session id travels with every reattach
-                    // claim. The server binds the claim to exactly this row --
-                    // same session, same host/port/username -- and refuses a
-                    // name that belongs to any other session rather than
-                    // dropping it and connecting fresh under Reconnect's label.
-                    connectionData.session_id = reconnectMeta.sessionId;
                     if (reconnectMeta.fromCandidate) {
                         connectionData.from_candidate = true;
                     }

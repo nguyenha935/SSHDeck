@@ -673,9 +673,11 @@ def handle_ssh_connect(data, current_user=None):
     key_content = None
     bastion_password = None
     bastion_key_content = None
-    # The saved session this connect reattaches under its own id, once its
-    # reconnect claim is held; released in the finally block.
+    # The session this connect comes back to under its own id, once its
+    # reconnect claim is held; released in the finally block. `swap_live` when
+    # it is still running, so its transport is replaced underneath it.
     reattach_session_id = None
+    swap_live = False
     # Session_id is pre-bound BEFORE client_request_id, and the order
     # matters. The except block drops this session's announce gate, and an
     # exception BEFORE create_ssh_connection returns would otherwise raise
@@ -890,20 +892,36 @@ def handle_ssh_connect(data, current_user=None):
             # in tab_order, the remembered selection, other devices' copies of
             # the chip -- stays valid. It used to be retired and re-inserted
             # under a fresh id, which lost the pane and replaced every chip.
-            if (not existing.connected
-                    and ssh_manager.get_session(source_session_id) is None):
-                if not ssh_manager.begin_reconnect(source_session_id):
-                    emit_error('This session is already being reconnected',
-                               code='in_flight')
-                    return
-                reattach_session_id = source_session_id
-            elif data.get('from_candidate') is True:
+            reattach_session_id = source_session_id
+            swap_live = ssh_manager.get_session(source_session_id) is not None
+            if swap_live and data.get('from_candidate') is True:
                 # Another device reattached this offer first: its announcement
                 # has turned (or is turning) the chip live here, so there is
                 # nothing to do -- and a second transport would duplicate it.
+                reattach_session_id = None
                 emit_error('This session has already been reconnected',
                            code='already_live')
                 return
+        elif data.get('session_id'):
+            # Reconnect of a plain shell. While it still runs, its connection
+            # is replaced too; once it has died there is nothing to go back to
+            # and this is an ordinary connect.
+            source = SSHSession.query.filter_by(
+                session_id=str(data['session_id']), user_id=current_user.id,
+                host=host, port=port, username=username).first()
+            live = (ssh_manager.get_session(source.session_id)
+                    if source is not None else None)
+            if live and not live.get('use_tmux'):
+                reattach_session_id = source.session_id
+                swap_live = True
+                use_tmux = False
+
+        if reattach_session_id and not ssh_manager.begin_reconnect(
+                reattach_session_id):
+            reattach_session_id = None
+            emit_error('This session is already being reconnected',
+                       code='in_flight')
+            return
 
         # Display name is normalized BEFORE the transport is created so the
         # in-RAM session record and the DB row share the exact same value.
@@ -915,15 +933,12 @@ def handle_ssh_connect(data, current_user=None):
         # on copying SSHDeck's onto it -- so the pooled connection the login
         # check took goes back first (models.release_db_connection).
         release_db_connection()
-        session_id, error = ssh_manager.create_ssh_connection(
+        transport_params = dict(
             host=host,
             port=int(port),
             username=username,
             password=password,
             key_content=key_content,
-            socketio_instance=socketio,
-            app=current_app._get_current_object(),
-            user_id=current_user.id,
             proxy_jump_host=bastion_host,
             proxy_jump_port=bastion_port,
             proxy_jump_username=bastion_username,
@@ -932,14 +947,26 @@ def handle_ssh_connect(data, current_user=None):
             use_tmux=use_tmux,
             reconnect_tmux_name=reconnect_tmux_name,
             auth_type=auth_type,
-            startup_commands='' if reconnect_tmux_name else startup_commands,
-            display_name=display_name,
-            session_id=reattach_session_id,
-            # A host without tmux may get one first, which can take a while;
-            # the page shows that instead of a bare connect counter.
-            on_progress=lambda stage: emit('ssh_connect_progress', {
-                'client_request_id': client_request_id, 'stage': stage}),
         )
+        if swap_live:
+            session_id = reattach_session_id
+            _swapped, error = ssh_manager.reconnect_live_session(
+                session_id, socketio, current_app._get_current_object(),
+                **transport_params)
+        else:
+            session_id, error = ssh_manager.create_ssh_connection(
+                **transport_params,
+                socketio_instance=socketio,
+                app=current_app._get_current_object(),
+                user_id=current_user.id,
+                startup_commands='' if reconnect_tmux_name else startup_commands,
+                display_name=display_name,
+                session_id=reattach_session_id,
+                # A host without tmux may get one first, which can take a while;
+                # the page shows that instead of a bare connect counter.
+                on_progress=lambda stage: emit('ssh_connect_progress', {
+                    'client_request_id': client_request_id, 'stage': stage}),
+            )
 
         if password:
             password = None
@@ -1138,8 +1165,7 @@ def handle_ssh_reconnect(data, current_user=None):
             })
 
         if not verify_session_ownership(session_id, current_user.id):
-            emit('ssh_error', {'error': 'Unauthorized access to session',
-                               'session_id': session_id})
+            emit_failure('Unauthorized access to session', 'unauthorized')
             return
 
         if check_socket_rate_limit(current_user.id, 'ssh_connect',
@@ -1244,12 +1270,11 @@ def handle_ssh_reconnect(data, current_user=None):
         key_content = password = None
 
         def _run_reconnect():
-            transport_result = None
             local_key_content = pending_key_content
             local_password = pending_password
             try:
-                transport_result, build_error = ssh_manager._build_transport(
-                    host, port, username,
+                swapped, swap_error = ssh_manager.reconnect_live_session(
+                    session_id, socketio, app, host, port, username,
                     password=local_password,
                     key_content=local_key_content,
                     use_tmux=use_tmux,
@@ -1261,33 +1286,15 @@ def handle_ssh_reconnect(data, current_user=None):
                     login_shell=live.get('login_shell'),
                 )
                 local_key_content = local_password = None
-                if build_error:
+                if not swapped:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
-                        'error': build_error,
+                        'error': swap_error,
                         'code': 'failed',
                     }, to=client_sid)
                     return
-
-                swapped, swap_error = ssh_manager.swap_session_transport(
-                    session_id, transport_result,
-                    socketio_instance=socketio, app=app)
-                if not swapped:
-                    # The session died while the replacement was connecting.
-                    # Close the orphan so the new transport is not leaked.
-                    ssh_manager._close_transport_parts(
-                        transport_result.get('client'),
-                        transport_result.get('channel'),
-                        transport_result.get('bastion_client'))
-                    socketio.emit('ssh_reconnect_failed', {
-                        'session_id': session_id,
-                        'error': swap_error or 'Reconnect failed',
-                        'code': 'failed',
-                    }, to=client_sid)
-                    return
-                transport_result = None
 
                 with app.app_context():
                     row = SSHSession.query.filter_by(session_id=session_id).first()
@@ -1328,11 +1335,6 @@ def handle_ssh_reconnect(data, current_user=None):
             except Exception as task_err:
                 log_error("Reconnect task failed", error=str(task_err),
                           session_id=session_id)
-                if transport_result is not None:
-                    ssh_manager._close_transport_parts(
-                        transport_result.get('client'),
-                        transport_result.get('channel'),
-                        transport_result.get('bastion_client'))
                 socketio.emit('ssh_reconnect_failed', {
                     'session_id': session_id,
                     'error': 'Reconnect failed',

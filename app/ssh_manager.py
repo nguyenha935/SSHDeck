@@ -2170,6 +2170,40 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
 
     return True, None
 
+def reconnect_live_session(session_id, socketio_instance, app, host, port,
+                           username, **transport_params):
+    """Rebuild a LIVE session's transport under its own id: ``(ok, error)``.
+
+    The old transport serves the session until the new one is ready, and still
+    does when this fails. The caller holds the session's reconnect claim
+    (begin_reconnect).
+    """
+    transport_result, error = _build_transport(
+        host, port, username, **transport_params)
+    if error:
+        return False, error
+    swapped = False
+    try:
+        swapped, error = swap_session_transport(
+            session_id, transport_result, socketio_instance=socketio_instance,
+            app=app)
+    finally:
+        if not swapped:
+            # The session ended while the replacement was connecting: the new
+            # transport belongs to nobody.
+            _close_transport_parts(transport_result.get('client'),
+                                   transport_result.get('channel'),
+                                   transport_result.get('bastion_client'))
+    if not swapped:
+        return False, error or 'Reconnect failed'
+    with sessions_lock:
+        session = sessions.get(session_id)
+        if session is not None:
+            session['auth_type'] = transport_params.get('auth_type')
+            session['proxy_jump_host'] = transport_params.get('proxy_jump_host')
+    return True, None
+
+
 def read_ssh_output(session_id, socketio_instance, app, transport_generation=0):
     """Background greenthread to continuously read SSH output and emit to client.
 

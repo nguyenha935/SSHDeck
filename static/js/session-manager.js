@@ -739,6 +739,8 @@ const SessionManager = {
         if (!(TerminalManager.sessionTerminals[sessionId] || []).length) {
             this.buildTerminal(sessionId, session.terminalId);
         }
+        // Its tmux client went with the transport this one replaces.
+        TerminalManager.noteViewDropped?.(sessionId);
         Object.assign(session, {
             host: sessionData.host ?? session.host,
             port: sessionData.port ?? session.port,

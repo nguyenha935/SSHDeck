@@ -116,14 +116,19 @@ def _named(events, name):
 
 
 def _fake_build(monkeypatch, new_session_id, tmux_name):
-    monkeypatch.setattr(
-        ssh_manager, 'create_ssh_connection',
-        lambda **_kw: (new_session_id, None))
+    registered = set()
+
+    def create(session_id=None, **_kw):
+        registered.add(session_id or new_session_id)
+        return session_id or new_session_id, None
+
+    monkeypatch.setattr(ssh_manager, 'create_ssh_connection', create)
     monkeypatch.setattr(
         ssh_manager, 'get_session',
-        lambda _sid: {'tmux_session_name': tmux_name, 'connected': True,
-                      'use_tmux': True, 'legacy_tmux_locale': None,
-                      'auth_type': 'password', 'display_name': 'Prod box'})
+        lambda sid: {'tmux_session_name': tmux_name, 'connected': True,
+                     'use_tmux': True, 'legacy_tmux_locale': None,
+                     'auth_type': 'password', 'display_name': 'Prod box'}
+        if sid in registered else None)
 
 
 def _connect_payload(**extra):
@@ -136,8 +141,10 @@ def _connect_payload(**extra):
 
 # ── §1 connects ──────────────────────────────────────────────────────────────
 
-def test_a_reconnect_claim_is_announced_live_with_the_row_it_replaced(
+def test_a_reconnect_claim_is_announced_live_under_the_id_it_kept(
         app, monkeypatch):
+    # Restated: the fake reported the saved row's id as already running, so the
+    # claim took a new id and replaced the row. No claim does that any more.
     user_id, desktop, phone = _user_with_two_sockets(app, 'prop_claim')
     _seed_row(app, user_id, 'old-row', 'sshdeck_prop_claim')
     _fake_build(monkeypatch, 'new-live', 'sshdeck_prop_claim')
@@ -151,9 +158,9 @@ def test_a_reconnect_claim_is_announced_live_with_the_row_it_replaced(
                            'ssh_session_restored')
         assert len(announced) == 1
         frame = announced[0]
-        assert frame['session_id'] == 'new-live'
+        assert frame['session_id'] == 'old-row'
         assert frame['live'] is True
-        assert frame['replaces_session_id'] == 'old-row'
+        assert frame['replaces_session_id'] is None
         assert frame['tmux_session_name'] == 'sshdeck_prop_claim'
         assert frame['connected'] is True
         # Restore-shaped, so the client's one restore path handles it -- and

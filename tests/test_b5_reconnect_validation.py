@@ -316,11 +316,13 @@ def test_a_valid_reattach_claim_reaches_build_with_the_exact_name(
     monkeypatch.setattr(
         ssh_manager, 'create_ssh_connection',
         lambda **kw: build_calls.append(kw) or ('new-b5-session', None))
+    # Restated: nothing runs under the source's id until this connect does. A
+    # source that still ran would have its transport swapped instead.
     monkeypatch.setattr(
         ssh_manager, 'get_session',
         lambda _sid: {'tmux_session_name': 'sshdeck_b5_valid',
                       'legacy_tmux_locale': None,
-                      'auth_type': 'password'})
+                      'auth_type': 'password'} if build_calls else None)
     from app import socket_events
 
     try:
