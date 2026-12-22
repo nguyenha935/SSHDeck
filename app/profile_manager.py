@@ -95,12 +95,14 @@ def _merge_secrets(user_id, validated, payload, existing):
             validated[stored] = encrypt_key_content(user_id, value).decode('ascii')
         elif existing.get(stored) and payload.get(f'clear_{field}') is not True:
             validated[stored] = existing[stored]
-    endpoint_changed = bool(existing) and not _same_endpoint(
-        existing, validated['host'], validated['port'], validated['username'])
+    jump_host_id = validated.get('jump_host_id')
+    # The same address behind another jump host is another machine.
+    endpoint_changed = bool(existing) and not (
+        _same_endpoint(existing, validated['host'], validated['port'], validated['username'])
+        and (existing.get('jump_host_id') or None) == jump_host_id)
     if validated.get('auth_type') != 'password' or (
             endpoint_changed and not payload.get('password')):
         validated.pop('password_enc', None)
-    jump_host_id = validated.get('jump_host_id')
     if not jump_host_id or (existing.get('jump_host_id') != jump_host_id
                             and not payload.get('jump_password')):
         validated.pop('jump_password_enc', None)
@@ -171,7 +173,8 @@ def saved_password(user_id, host, port, username, profile_id=None,
 
 
 def clear_deleted_jump_host(user_id, jump_host_id):
-    """Drop dangling jump_host_id and jump_password_enc after jump host deletion."""
+    """After a jump host is deleted: drop it from the profiles that used it, with
+    both saved passwords -- without it the address may be another machine."""
     if not jump_host_id:
         return False
     try:
@@ -185,6 +188,7 @@ def clear_deleted_jump_host(user_id, jump_host_id):
                 if profile.get('jump_host_id') == jump_host_id:
                     profile.pop('jump_host_id', None)
                     profile.pop('jump_password_enc', None)
+                    profile.pop('password_enc', None)
                     profile['updated_at'] = now
                     changed = True
             if changed:

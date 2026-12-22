@@ -643,7 +643,10 @@ const ProfileManager = {
         const host = String(document.getElementById('profileEditorHost')?.value || '').trim().toLowerCase();
         const port = Number(document.getElementById('profileEditorPort')?.value) || 22;
         const username = String(document.getElementById('profileEditorUsername')?.value || '').trim();
-        const endpointChanged = host !== orig.host || port !== orig.port || username !== orig.username;
+        const jumpId = document.getElementById('profileEditorJumpHostSelect')?.value || '';
+        // The same address behind another jump host is another machine.
+        const endpointChanged = host !== orig.host || port !== orig.port
+            || username !== orig.username || jumpId !== (orig.jump_host_id || '');
 
         const pwInput = document.getElementById('profileEditorPassword');
         const pwHint = document.getElementById('profileEditorPasswordHint');
@@ -664,7 +667,6 @@ const ProfileManager = {
                         'Saved, encrypted on the server. Leave blank to keep it.'));
         }
 
-        const jumpId = document.getElementById('profileEditorJumpHostSelect')?.value || '';
         const jumpChanged = jumpId !== orig.jump_host_id;
         const jpwInput = document.getElementById('profileEditorJumpPassword');
         const jpwHint = document.getElementById('profileEditorJumpPasswordHint');
