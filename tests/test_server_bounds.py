@@ -520,6 +520,50 @@ def test_a_handler_waiting_for_a_host_holds_no_database_connection(
             ssh_manager.sessions.pop(SESSION, None)
 
 
+# ---- a copy between two hosts -----------------------------------------------
+
+class _SilentChannel:
+    """Every read and write runs into the channel's one-second timeout."""
+
+    def __init__(self, clock, chunks=()):
+        self.clock, self.chunks = clock, list(chunks)
+
+    def settimeout(self, seconds):
+        self.seconds = seconds
+
+    def recv(self, size):
+        if self.chunks:
+            return self.chunks.pop(0)
+        self.clock.now += self.seconds
+        raise socket.timeout()
+
+    def send(self, data):
+        self.clock.now += self.seconds
+        raise socket.timeout()
+
+
+@pytest.mark.parametrize('chunks', [(), (b'never written',)], ids=['source', 'destination'])
+def test_a_copy_ends_when_a_host_goes_silent(monkeypatch, chunks):
+    clock = types.SimpleNamespace(now=1000.0)
+    monkeypatch.setattr(exec_fs.time, 'monotonic', lambda: clock.now)
+    with pytest.raises(exec_fs.RemoteSilent):
+        exec_fs._relay_with_backpressure(
+            _SilentChannel(clock, chunks), _SilentChannel(clock),
+            cancel_event=None, max_bytes=100, chunk_size=16)
+    assert 60 <= clock.now - 1000 <= 62
+
+
+def test_the_user_is_told_which_copy_went_silent(monkeypatch):
+    monkeypatch.setattr(exec_fs, 'get_ssh_client', lambda _id: (object(), None))
+
+    def silent(*args, **kwargs):
+        raise exec_fs.RemoteSilent('The server stopped answering')
+
+    monkeypatch.setattr(exec_fs, '_stat_remote', silent)
+    assert exec_fs.transfer_server_to_server('a', '/f', 'b', '/f', 't') == (
+        False, 'The server stopped answering')
+
+
 # ---- one event may not carry any amount of text -----------------------------
 
 @pytest.mark.parametrize('extra, sent', [(0, 1), (1, 0)])
