@@ -832,7 +832,8 @@ const TerminalManager = {
             // through the same turn cannot both ask for the scrollback.
             history: !this.viewHistoryDone[sessionId],
         });
-        this.viewHistoryDone[sessionId] = true;
+        // Spent only once the server answers: see forgetUnansweredHistory.
+        this.viewHistoryDone[sessionId] ||= 'asked';
         if (this.viewAttachTimers[sessionId]) {
             clearTimeout(this.viewAttachTimers[sessionId]);
         }
@@ -840,6 +841,13 @@ const TerminalManager = {
             () => this.noteViewError(sessionId, 'attach timed out'),
             this.VIEW_ATTACH_TIMEOUT_MS);
         return true;
+    },
+
+    // An attach that failed before any scrollback came asks for it again.
+    forgetUnansweredHistory(sessionId) {
+        if (this.viewHistoryDone[sessionId] === 'asked') {
+            delete this.viewHistoryDone[sessionId];
+        }
     },
 
     /*
@@ -934,6 +942,7 @@ const TerminalManager = {
      * re-attach has to carry.
      */
     noteViewDropped(sessionId) {
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.pendingViewSizes[sessionId];
@@ -981,6 +990,7 @@ const TerminalManager = {
             delete this.viewAttachTimers[sessionId];
         }
         this.views[sessionId] = 'attached';
+        this.viewHistoryDone[sessionId] = true;
         delete this.viewAttachRetried[sessionId];
         delete this.viewRetryDelays[sessionId];
         if (this.viewRetryTimers[sessionId]) {
@@ -1063,6 +1073,7 @@ const TerminalManager = {
             clearTimeout(this.viewAttachTimers[sessionId]);
             delete this.viewAttachTimers[sessionId];
         }
+        this.forgetUnansweredHistory(sessionId);
         this.views[sessionId] = 'detached';
         delete this.reportedSizes[sessionId];
         delete this.windowGeometry[sessionId];
@@ -1094,11 +1105,20 @@ const TerminalManager = {
         if (this.viewRetryTimers[sessionId]) {
             clearTimeout(this.viewRetryTimers[sessionId]);
         }
-        this.viewRetryTimers[sessionId] = setTimeout(() => {
-            delete this.viewRetryTimers[sessionId];
-            delete this.viewAttachRetried[sessionId];
-            this.syncViews();
-        }, delay);
+        this.viewRetryTimers[sessionId] = setTimeout(
+            () => this.retryViewNow(sessionId), delay);
+    },
+
+    // The spaced-out retry of a failed attach, due or brought forward because
+    // the host has just answered a latency probe.
+    retryViewNow(sessionId) {
+        if (!this.viewRetryTimers[sessionId]) {
+            return;
+        }
+        clearTimeout(this.viewRetryTimers[sessionId]);
+        delete this.viewRetryTimers[sessionId];
+        delete this.viewAttachRetried[sessionId];
+        this.syncViews();
     },
 
 
@@ -3396,6 +3416,9 @@ const TerminalManager = {
      */
     acceptReplayChunk(sessionId, payload) {
         if (!payload) return;
+        if (this.viewHistoryDone[sessionId]) {
+            this.viewHistoryDone[sessionId] = true;
+        }
         let replay = this.replayState[sessionId];
         if (!replay) {
             // A chunk for a session whose window was never opened (or already
