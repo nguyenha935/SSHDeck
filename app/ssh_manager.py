@@ -5,7 +5,7 @@ from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
 import re
 import shlex
 import time
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 import uuid
 import socket
 from threading import Condition, Lock, Thread, Timer
@@ -19,6 +19,8 @@ from . import tmux_control
 sessions = {}
 sessions_lock = Lock()
 _pending_connections = 0
+# user id -> that user's share of the attempts still in progress.
+_pending_by_user = Counter()
 
 # ============================================================================
 # ONE TMUX CLIENT PER BROWSER SOCKET ("views"). redesign.
@@ -1905,7 +1907,9 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
             (see _build_transport).
     """
     # S2 step 6 (R6-A): per-user ceiling BEFORE any transport work or global
-    # reservation. Count this user's live registry entries under the lock.
+    # reservation. Count this user's live registry entries under the lock, and
+    # the attempts still connecting: each holds one of the MAX_SESSIONS places
+    # for as long as its host takes, so uncounted they let one account take all.
     # Distinct error string so the client can tell per-user from global.
     # _build_transport has no user_id (shared with prepare-and-swap), so the
     # per-user check lives here, where user_id is known.
@@ -1914,18 +1918,28 @@ def create_ssh_connection(host, port, username, password=None, key_path=None, ke
             user_live = sum(
                 1 for s in sessions.values()
                 if str(s.get('user_id')) == str(user_id))
-            if user_live >= config.MAX_SESSIONS_PER_USER:
+            if (user_live + _pending_by_user[str(user_id)]
+                    >= config.MAX_SESSIONS_PER_USER):
                 return None, "Per-user session limit reached"
+            _pending_by_user[str(user_id)] += 1
 
-    transport_result, error = _build_transport(
-        host, port, username,
-        password=password, key_path=key_path, key_content=key_content,
-        proxy_jump_host=proxy_jump_host, proxy_jump_port=proxy_jump_port,
-        proxy_jump_username=proxy_jump_username,
-        proxy_jump_password=proxy_jump_password,
-        proxy_jump_key_content=proxy_jump_key_content,
-        use_tmux=use_tmux, reconnect_tmux_name=reconnect_tmux_name,
-        auth_type=auth_type, login_shell=login_shell, on_progress=on_progress)
+    try:
+        transport_result, error = _build_transport(
+            host, port, username,
+            password=password, key_path=key_path, key_content=key_content,
+            proxy_jump_host=proxy_jump_host, proxy_jump_port=proxy_jump_port,
+            proxy_jump_username=proxy_jump_username,
+            proxy_jump_password=proxy_jump_password,
+            proxy_jump_key_content=proxy_jump_key_content,
+            use_tmux=use_tmux, reconnect_tmux_name=reconnect_tmux_name,
+            auth_type=auth_type, login_shell=login_shell,
+            on_progress=on_progress)
+    finally:
+        if user_id is not None:
+            with sessions_lock:
+                _pending_by_user[str(user_id)] -= 1
+                if not _pending_by_user[str(user_id)]:
+                    del _pending_by_user[str(user_id)]
     if error:
         return None, error
 

@@ -364,6 +364,35 @@ def test_a_quick_connect_whose_user_left_is_not_kept(remote, pool):
     assert _until(lambda: not remote.sides[-1].is_active())
 
 
+# ---- the per-user limit counts what is still connecting ---------------------
+
+def test_connects_in_progress_count_towards_the_users_limit(monkeypatch):
+    monkeypatch.setattr(config, 'MAX_SESSIONS_PER_USER', 2)
+    arrived, gate = [], threading.Event()
+
+    def slow_build(host, *args, **kwargs):
+        arrived.append(host)
+        gate.wait(10)
+        return None, 'gone'
+
+    monkeypatch.setattr(ssh_manager, '_build_transport', slow_build)
+
+    def connect(host, user_id):
+        return _start(ssh_manager.create_ssh_connection, host, 22, 'u',
+                      password='pw', user_id=user_id)
+
+    waiting = [connect('a1', 1), connect('a2', 1)]
+    assert _until(lambda: len(arrived) == 2)
+    assert _finish(connect('a3', 1), 'the third') == (None, 'Per-user session limit reached')
+    waiting.append(connect('b1', 2))
+    assert _until(lambda: 'b1' in arrived)
+    gate.set()
+    assert [_finish(handle, 'a connect') for handle in waiting] == [(None, 'gone')] * 3
+    # Their places came back with them.
+    assert _finish(connect('a4', 1), 'a later one') == (None, 'gone')
+    assert not ssh_manager._pending_by_user
+
+
 # ---- no handler keeps a database connection while it waits for a host -------
 
 SESSION = 'waiting'
