@@ -341,12 +341,17 @@ def create_app():
         """Add comprehensive security headers to all responses."""
         response.headers['Content-Security-Policy'] = (
             "default-src 'self'; "
-            "script-src 'self' 'unsafe-inline'; "
+            "script-src 'self'; "
             "style-src 'self' 'unsafe-inline'; "
-            "img-src 'self' data: https:; "
+            # blob: is a picture previewed from a remote host.
+            "img-src 'self' data: blob:; "
             "font-src 'self' data:; "
             "media-src 'self' data:; "
-            "connect-src 'self' ws: wss:; "
+            # 'self' does not cover the page's own socket in older Safari.
+            f"connect-src 'self' ws://{request.host} wss://{request.host}; "
+            "object-src 'none'; "
+            "base-uri 'none'; "
+            "form-action 'self'; "
             "frame-ancestors 'none';"
         )
 

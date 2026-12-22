@@ -1964,16 +1964,6 @@
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->
     <script src="{{ url_for('static', filename='js/touch-action-row.js') }}?v=9"></script>
-    <script>
-        const flashedMessages = {{ get_flashed_messages(with_categories=true) | tojson }};
-        flashedMessages.forEach(([category, message]) => {
-            if (!window.showNotification) {
-                return;
-            }
-            const type = category === 'error' ? 'error' : (category === 'success' ? 'success' : 'info');
-            showNotification(message, type);
-        });
-    </script>
 
 </body>
 </html>

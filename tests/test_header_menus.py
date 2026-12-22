@@ -46,13 +46,9 @@ def _html() -> str:
 
 def test_no_inline_script_block_remains_in_the_template():
     html = _html()
-    # The flashed-messages block is the one legitimate inline script: it renders
-    # a Jinja value (get_flashed_messages) that has no meaning outside the
-    # template. Everything else must be a real file with a ?v= pin.
-    inline_blocks = html.count('<script>')
-    assert inline_blocks == 1, (
-        f'expected only the flashed-messages inline block, found {inline_blocks}'
-    )
+    # Not one: the flashed messages are data now (application/json), because the
+    # policy no longer lets a page run inline script.
+    assert html.count('<script>') == 0
     assert 'get_flashed_messages' in html
 
 
