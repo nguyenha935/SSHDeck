@@ -4537,42 +4537,42 @@ const TerminalManager = {
 
     stripAnsiSequences(text) {
         return text
-            .replace(/\x1b\][^\x07]*(\x07|\x1b\\)/g, '')
+            // An OSC ends at its FIRST terminator, BEL or ESC \.
+            .replace(/\x1b\][^\x07\x1b]*(\x07|\x1b\\)/g, '')
+            // Erase to the end of the line, as the VT that
+            // normalizeControlChars takes for it.
+            .replace(/\x1b\[0?K/g, '\x0b')
             .replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '')
-            .replace(/\x1b[()][0-2]?/g, '')
+            .replace(/\x1b[()*+][ -/]*[0-~]/g, '')
             .replace(/\x1b[>=]/g, '')
             .replace(/\x1b[0-9A-Za-z]/g, '')
             .replace(/\x07/g, '');
     },
 
+    // What a terminal would show of each line: CR goes back to its start and
+    // what follows is written over it, so a line that ends in CR LF stays.
     normalizeControlChars(text) {
         const output = [];
         let lineStart = 0;
+        let at = 0;
         for (let i = 0; i < text.length; i++) {
             const ch = text[i];
             if (ch === '\n') {
                 output.push('\n');
-                lineStart = output.length;
-                continue;
-            }
-            if (ch === '\r') {
-                output.splice(lineStart);
-                continue;
-            }
-            if (ch === '\b') {
-                if (output.length > lineStart) {
-                    output.pop();
+                lineStart = at = output.length;
+            } else if (ch === '\r') {
+                at = lineStart;
+            } else if (ch === '\x0b') {
+                output.length = at;
+            } else if (ch === '\b') {
+                if (at > lineStart) {
+                    at -= 1;
+                    if (at === output.length - 1) output.pop();
                 }
-                continue;
+            } else if (ch === '\t' || ch >= ' ') {
+                output[at] = ch;
+                at += 1;
             }
-            if (ch === '\t') {
-                output.push('\t');
-                continue;
-            }
-            if (ch < ' ') {
-                continue;
-            }
-            output.push(ch);
         }
         return output.join('');
     },
