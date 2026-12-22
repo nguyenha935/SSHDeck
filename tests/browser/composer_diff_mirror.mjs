@@ -9,8 +9,9 @@
  * every settled edit is turned into the bytes that make that true -- one DEL
  * per grapheme cluster for what changed, then the new tail. Nothing streams
  * DURING an IME composition; the settled syllable streams at compositionend.
- * A newline in the box is ESC+CR; Send is the CR. Backspace on an empty box
- * is a raw DEL. Broadcast makes the box a local draft for Send-all.
+ * A newline in the box goes to the line as a bracketed paste where the program
+ * takes one and waits for Send where it does not; Send is the CR. Backspace on
+ * an empty box is a raw DEL. Broadcast makes the box a local draft for Send-all.
  *
  * Real browser, production template and JS; only the socket is a recorder.
  * Typing goes through page.keyboard so the events are trusted; the IME is
@@ -21,18 +22,21 @@
  *   §1  typing streams the typed characters, one edit at a time
  *   §2  an edit in the middle: DELs back to the common prefix, then the tail
  *   §3  Backspace on an empty box is one raw DEL
- *   §4  Enter is ESC+CR; Send is CR, clears the box and the mirror
+ *   §4  Enter is a pasted newline; Send is CR, clears the box and the mirror
  *   §5  Telex: zero bytes while composing, the settled syllable once, one DEL
  *       erases one cluster
- *   §6  paste and a whole-selection replacement are just edits
+ *   §6  paste and a whole-selection replacement are just edits; several lines
+ *       never run before Send; nothing is cut short; a file name keeps its bytes
  *   §7  a Command Library insert (synthetic input event) streams
  *   §8  per-session boxes across a switch; bytes never cross
  *   §9  Broadcast: local draft, Send-all through sendAll, a bracketed paste
  *       for a multi-line draft, refused while the mirror is non-empty
  *   §10 reverse sync: an empty box on bind asks for the line and adopts the
- *       text after the prompt, and the next edit diffs against it
+ *       text after the prompt, and the next edit diffs against it; a line
+ *       wrapped, completed, or run from another device is read right
  *   §11 a session that cannot be written to gets no bytes and Send refuses
  *   §12 the keypad ^U clears the line and the box together
+ *   §14 a Send lost with its connection comes back into the box
  *   §Z  zero page errors
  *
  * Run: node tests/browser/composer_diff_mirror.mjs   (from source/)
@@ -140,7 +144,10 @@ async function newPage() {
         };
         window.socket.emit = (ev, payload, ack) => {
             window.__emits.push({ ev, payload });
-            if (typeof ack === 'function') ack({ success: true });
+            if (typeof ack !== 'function') return;
+            if (ev === 'get_paste_mode') ack({ bracketed: window.__bracketed ?? null });
+            else if (ev !== 'ssh_input') ack({ success: true });
+            else if (!window.__linkDead) ack({ ok: true });
         };
     });
     await page.waitForTimeout(50);
@@ -184,6 +191,29 @@ async function focusComposer(page) {
     await page.waitForTimeout(30);
 }
 const DEL = '\x7f';
+const NEWLINE = '\x1b[200~\r\x1b[201~';
+const TAB = '\x1b[200~\t\x1b[201~';
+const bracketed = (page, on) => page.evaluate(v => { window.__bracketed = v; }, on);
+async function paste(page, text) {
+    await page.evaluate(t => navigator.clipboard.writeText(t), text);
+    await page.keyboard.press('Control+V');
+    await page.waitForTimeout(80);
+}
+const sentBytes = async page => (await inputs(page)).map(i => i.data).join('');
+// The session's real xterm, wired as the app wires it: the engine encodes keys
+// and its output is what tells the composer that a key was answered.
+const openTerminal = (page, id) => page.evaluate((id) => {
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const terminal = new Terminal({ cols: 60, rows: 6 });
+    terminal.open(host);
+    terminal.onData(data => window.emitTerminalInput(id, data));
+    TerminalManager.terminals[id] = terminal;
+}, id);
+const output = (page, id, data) => page.evaluate(({ id, data }) => new Promise(
+    done => TerminalManager.terminals[id].write(data, done)), { id, data });
+const lineIs = (page, frame) => page.evaluate(
+    f => window.__server('terminal_line_data', f), frame);
 
 // ── §1 ───────────────────────────────────────────────────────────────────────
 console.log('\n--- §1 typing streams the typed characters ---');
@@ -253,11 +283,18 @@ console.log('\n--- §3 Backspace on an empty box ---');
 }
 
 // ── §4 ───────────────────────────────────────────────────────────────────────
-console.log('\n--- §4 Enter is ESC+CR; Send is CR ---');
+/*
+ * RESTATED: this section pinned Enter as ESC+CR. Measured in bash 5.2 the
+ * ESC+CR vanished while its removal still sent a DEL, which ate the last real
+ * character; a bracketed paste of the newline is on the line in bash, codex and
+ * Claude Code alike, and one DEL erases it.
+ */
+console.log('\n--- §4 Enter is a pasted newline; Send is CR ---');
 {
     const { ctx, page, errors } = await newPage();
-    await seedSession(page, 'live');
+    await seedSession(page, 'live', { tmux: true });
     await activate(page, 'live');
+    await bracketed(page, true);
     await focusComposer(page);
     await page.keyboard.type('one');
     await page.waitForTimeout(40);
@@ -265,8 +302,14 @@ console.log('\n--- §4 Enter is ESC+CR; Send is CR ---');
     await page.keyboard.press('Enter');
     await page.waitForTimeout(60);
     check('§4 Enter put a newline in the box', await box(page), 'one\n');
-    check('§4 and ESC+CR on the line', await inputs(page),
-        [{ to: 'live', data: '\x1b\r' }]);
+    check('§4 and a pasted newline on the line', await inputs(page),
+        [{ to: 'live', data: NEWLINE }]);
+    await clearEmits(page);
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(40);
+    check('§4 Backspace takes that newline off the line', await inputs(page),
+        [{ to: 'live', data: DEL }]);
+    await page.keyboard.press('Enter');
     await page.keyboard.type('two');
     await page.waitForTimeout(40);
     await clearEmits(page);
@@ -284,6 +327,28 @@ console.log('\n--- §4 Enter is ESC+CR; Send is CR ---');
     await page.keyboard.press('Control+Enter');
     await page.waitForTimeout(40);
     check('§4 Ctrl+Enter is Send', await inputs(page), [{ to: 'live', data: '\r' }]);
+
+    // A tmux that cannot tell whether the program takes a bracketed paste: the
+    // newline might be Enter there, so it waits in the box.
+    await bracketed(page, null);
+    await page.keyboard.type('echo abc');
+    await page.waitForTimeout(40);
+    await clearEmits(page);
+    await page.keyboard.press('Enter');
+    await page.keyboard.press('Backspace');
+    await page.waitForTimeout(40);
+    check('§4 cannot tell: Enter then Backspace leaves the line alone', await inputs(page), []);
+    await page.keyboard.press('Enter');
+    await page.keyboard.type('x');
+    await page.waitForTimeout(40);
+    check('§4 cannot tell: nothing after the newline leaves before Send',
+        await inputs(page), []);
+    check('§4 cannot tell: the program is asked once for the line',
+        (await emitsOf(page, 'get_paste_mode')).length, 1);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(60);
+    check('§4 cannot tell: Send delivers the rest, then runs it', await inputs(page),
+        [{ to: 'live', data: `${NEWLINE}x` }, { to: 'live', data: '\r' }]);
     check('§4 no errors', errors.join(' | '), '');
     await ctx.close();
 }
@@ -341,6 +406,50 @@ console.log('\n--- §6 paste and replacement are edits ---');
     check('§6 replacing the selection: DEL x4 then "zz"', await inputs(page),
         [{ to: 'live', data: `${DEL}${DEL}${DEL}${DEL}zz` }]);
     check('§6 box', await box(page), 'zz');
+
+    // Several lines, and a tab: characters of the text, never keys.
+    await page.click('#mobileSendBtn');
+    await seedSession(page, 'tm', { tmux: true });
+    await activate(page, 'tm');
+    await focusComposer(page);
+    const script = 'echo one\necho "a\tb"\necho three';
+    await bracketed(page, false);
+    await clearEmits(page);
+    await paste(page, script);
+    check('§6 lines pasted at a program without bracketed paste wait for Send',
+        await sentBytes(page), 'echo one');
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§6 and Send delivers every line, in order, then one CR',
+        await sentBytes(page), 'echo one\recho "a\tb"\recho three\r');
+    await bracketed(page, true);
+    await clearEmits(page);
+    await paste(page, script);
+    check('§6 a program with bracketed paste gets them at once, nothing run',
+        await sentBytes(page), `echo one${NEWLINE}echo "a${TAB}b"${NEWLINE}echo three`);
+    await clearEmits(page);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§6 and Send is the CR alone', await sentBytes(page), '\r');
+
+    // The box used to stop at 4096 characters without a word.
+    await clearEmits(page);
+    const long = `echo ${'x'.repeat(6000)} | wc -c`;
+    await paste(page, long);
+    check('§6 a long paste arrives whole', (await sentBytes(page)) === long, true);
+    await page.click('#mobileSendBtn');
+
+    // A file name from a Mac is decomposed on the disk; typed text is composed.
+    const name = 'tie\u0302\u0301ng.txt';
+    await focusComposer(page);
+    await page.keyboard.type('cat ');
+    await clearEmits(page);
+    await paste(page, name);
+    check('§6 a pasted name keeps its bytes', await sentBytes(page), name);
+    await clearEmits(page);
+    await page.keyboard.type(' ');
+    await page.waitForTimeout(40);
+    check('§6 and typing on does not rewrite it', await sentBytes(page), ' ');
     check('§6 no errors', errors.join(' | '), '');
     await ctx.close();
 }
@@ -510,6 +619,88 @@ console.log('\n--- §10 reverse sync ---');
     await page.evaluate(() => window.__server('terminal_line_unavailable',
         { session_id: 'T', reason: 'alternate screen' }));
     check('§10 unavailable: the box stays empty', await box(page), '');
+
+    const reread = () => page.evaluate(() => window.dispatchEvent(new Event('pageshow')));
+    const cleared = async () => {
+        await page.evaluate(() => {
+            const el = document.getElementById('mobileInput');
+            el.value = ''; el.dispatchEvent(new Event('input', { bubbles: true }));
+        });
+        await page.waitForTimeout(20);
+    };
+    // A line the pane wrapped arrives joined, with the cursor's column in its
+    // last row: 72 cells over a 53-column pane, cursor at 19.
+    const wrapped = 'echo aaaaaaaaaa bbbbbbbbbb cccccccccc dddddddddd eeeeeeeeee';
+    await reread();
+    await lineIs(page, { session_id: 'T', line: `deck@host:~$ ${wrapped}`,
+        cursor_x: 19, cursor_y: 1, pane_width: 53 });
+    check('§10 a wrapped line comes back whole', await box(page), wrapped);
+    await cleared();
+
+    // Output is not a typed line.
+    await reread();
+    await lineIs(page, { session_id: 'T', line: 'file.iso  45%  512MB   00:45 ETA',
+        cursor_x: 32, cursor_y: 3, pane_width: 53 });
+    check('§10 a percentage is not a prompt', await box(page), '');
+
+    // The keypad's Tab completes on the remote side: the box follows, so
+    // clearing it afterwards erases the line that is really there.
+    await openTerminal(page, 'T');
+    await focusComposer(page);
+    await page.keyboard.type('ls /tmp/proj');
+    const keypad = async (selector) => {
+        await page.click('#mobileKeypadBtn');
+        await page.click(`#mobileKeypad ${selector}`);
+    };
+    await keypad('[data-key="Tab"]');
+    await page.waitForTimeout(40);
+    await clearEmits(page);
+    await output(page, 'T', 'ects-long/');
+    await page.waitForTimeout(250);
+    check('§10 the answer to Tab makes it read the line',
+        (await emitsOf(page, 'get_terminal_line')).length, 1);
+    await lineIs(page, { session_id: 'T', line: '$ ls /tmp/projects-long/',
+        cursor_x: 24, cursor_y: 3, pane_width: 53 });
+    check('§10 and the box follows the completion', await box(page), 'ls /tmp/projects-long/');
+    await focusComposer(page);
+    await page.evaluate(() => document.getElementById('mobileInput').select());
+    await clearEmits(page);
+    await page.keyboard.insertText('pwd');
+    await page.waitForTimeout(40);
+    check('§10 replacing it erases the whole completed line', await sentBytes(page),
+        `${DEL.repeat(22)}pwd`);
+
+    // An answer older than the last keystroke is not adopted.
+    await reread();
+    await page.keyboard.type('!');
+    await lineIs(page, { session_id: 'T', line: '$ pwd', cursor_x: 5, cursor_y: 3, pane_width: 53 });
+    check('§10 a stale answer changes nothing', await box(page), 'pwd!');
+    await clearEmits(page);
+    await page.waitForTimeout(400);
+    check('§10 and the line is read again',
+        (await emitsOf(page, 'get_terminal_line')).length, 1);
+
+    // Another device pressed Enter: the line is empty now, the box keeps its
+    // text, and the next edit puts all of it on the line.
+    await lineIs(page, { session_id: 'T', line: '$ ', cursor_x: 2, cursor_y: 3, pane_width: 53 });
+    check('§10 a line run elsewhere leaves the box alone', await box(page), 'pwd!');
+    await clearEmits(page);
+    await page.keyboard.type('?');
+    await page.waitForTimeout(40);
+    check('§10 and the next edit streams the whole box', await sentBytes(page), 'pwd!?');
+
+    // A reconnect without tmux is a new shell with an empty line.
+    await seedSession(page, 'N');
+    await activate(page, 'N');
+    await focusComposer(page);
+    await page.keyboard.type('echo pending');
+    await page.evaluate(() => window.__server('ssh_reconnected',
+        { session_id: 'N', use_tmux: false }));
+    await clearEmits(page);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§10 without tmux, Send after a Reconnect sends the whole box',
+        await sentBytes(page), 'echo pending\r');
     check('§10 no errors', errors.join(' | '), '');
     await ctx.close();
 }
@@ -567,6 +758,62 @@ console.log('\n--- §12 a line-kill empties the box with the line ---');
     check('§12 the mirror emptied',
         await page.evaluate(() => window.__composerMirrorLen()), 0);
     check('§12 no errors', errors.join(' | '), '');
+    await ctx.close();
+}
+
+
+// ── §14 ──────────────────────────────────────────────────────────────────────
+console.log('\n--- §14 a Send lost with its connection ---');
+{
+    const { ctx, page, errors } = await newPage();
+    await seedSession(page, 'T', { tmux: true });
+    await activate(page, 'T');
+    const dead = (on) => page.evaluate(v => { window.__linkDead = v; }, on);
+    const drop = () => page.evaluate(() => {
+        window.__notes = [];
+        window.__server('disconnect', 'ping timeout');
+        window.__linkDead = false;
+        window.__server('connect');
+    });
+    const warned = () => page.evaluate(() => window.__notes.filter(n => n.kind === 'warning').length);
+    await focusComposer(page);
+    await page.keyboard.type('echo A');
+    await page.click('#mobileSendBtn');
+    await drop();
+    check('§14 an acknowledged Send does not come back', [await box(page), await warned()], ['', 0]);
+
+    await page.keyboard.type('echo ');
+    await page.waitForTimeout(40);
+    await dead(true);
+    await page.keyboard.type('B');
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§14 Send empties the box', await box(page), '');
+    await clearEmits(page);
+    await drop();
+    check('§14 the connection died first: the text is back', await box(page), 'echo B');
+    check('§14 with one word about it', await warned(), 1);
+    check('§14 and nothing went out by itself', await inputs(page), []);
+    check('§14 the line is read again',
+        (await emitsOf(page, 'get_terminal_line')).length, 1);
+    await lineIs(page, { session_id: 'T', line: '$ echo ', cursor_x: 7, cursor_y: 3, pane_width: 53 });
+    check('§14 the box keeps the text', await box(page), 'echo B');
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§14 Send adds only what the line lacks', await sentBytes(page), 'B\r');
+
+    // The same while Broadcast owns the box.
+    await seedSession(page, 'U');
+    await page.evaluate(() => { BroadcastInput.show(); });
+    await focusComposer(page);
+    await page.keyboard.type('uptime');
+    await dead(true);
+    await page.click('#mobileSendBtn');
+    await page.waitForTimeout(40);
+    check('§14 Broadcast: the box empties', await box(page), '');
+    await drop();
+    check('§14 Broadcast: the text is back', await box(page), 'uptime');
+    check('§14 no errors', errors.join(' | '), '');
     await ctx.close();
 }
 

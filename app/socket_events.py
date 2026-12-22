@@ -1437,11 +1437,13 @@ def _handle_ssh_input_in_turn(data, current_user=None):
             session_id, input_data, socket_sid=request.sid)
         if error:
             emit('ssh_error', {'error': error, 'session_id': session_id})
-            return
+        # The ack of a composer's write: its text is given back without one.
+        return {'ok': not error}
 
     except Exception as e:
         log_error(f"SSH input error", error=str(e))
         emit('ssh_error', {'error': 'Input error'})
+        return {'ok': False}
 
 @socketio.on('tmux_exit_copy_mode')
 @socket_login_required
@@ -2485,7 +2487,20 @@ def handle_get_terminal_line(data, current_user=None):
         'line': pending['line'],
         'cursor_x': pending['cursor_x'],
         'cursor_y': pending['cursor_y'],
+        'pane_width': pending['pane_width'],
     })
+
+
+@socketio.on('get_paste_mode')
+@socket_login_required
+def handle_get_paste_mode(data, current_user=None):
+    """Ack whether the program in an owned session takes a bracketed paste."""
+    session_id = data.get('session_id') if isinstance(data, dict) else None
+    if not isinstance(session_id, str) \
+            or not verify_session_ownership(session_id, current_user.id):
+        return {'bracketed': None}
+    return {'bracketed': ssh_manager.read_tmux_bracketed_paste(session_id)}
+
 
 @socketio.on('kbdebug_log')
 @socket_login_required

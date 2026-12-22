@@ -37,6 +37,7 @@ window.__i18n.vi = {
         'terminal.mobileInputPlaceholder': 'Nhập lệnh…',
         'terminal.mobileInputLabel': 'Ô nhập lệnh',
         'terminal.composerHelp': 'Sửa rồi Gửi.',
+        'composer.sendUnconfirmed': 'Mất kết nối trước khi máy chủ xác nhận nên lệnh vừa gửi có thể chưa chạy. Nội dung đã được trả lại ô nhập: hãy xem terminal trước khi gửi lại.',
         'commandPanel.send': 'Gửi',
         'terminal.keypad': 'Phím chức năng',
         'terminal.notepad': 'Ghi chú',

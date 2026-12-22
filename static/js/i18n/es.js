@@ -37,6 +37,7 @@ window.__i18n.es = {
         'terminal.mobileInputPlaceholder': 'Comando…',
         'terminal.mobileInputLabel': 'Entrada de comando',
         'terminal.composerHelp': 'Editar y Enviar.',
+        'composer.sendUnconfirmed': 'La conexión se cortó antes de que el servidor lo confirmara, así que quizá no se haya ejecutado. El texto está de nuevo en el campo: revisa la terminal antes de volver a enviarlo.',
         'commandPanel.send': 'Enviar',
         'terminal.keypad': 'Teclas de función',
         'terminal.notepad': 'Notas',

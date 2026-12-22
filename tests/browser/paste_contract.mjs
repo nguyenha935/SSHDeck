@@ -239,7 +239,9 @@ for (const [label, w, h] of [
     check('§2 paste: draft cleared after commit',
         await page.evaluate(() => document.getElementById('mobileInput').value), '');
 
-    // A multi-line paste: each newline is ESC+CR on the line, in one edit.
+    // A multi-line paste. RESTATED: each newline used to leave as ESC+CR, which
+    // a shell drops, so its lines ran glued together. Here nothing says the
+    // program takes a bracketed paste, so the lines wait for Send.
     const MULTI = 'line one\nline two\nline three';
     await page.evaluate(() => { window.__sshInputEmits.length = 0; });
     await page.evaluate((text) => {
@@ -249,13 +251,13 @@ for (const [label, w, h] of [
     }, MULTI);
     await page.waitForTimeout(60);
     const emits2 = await page.evaluate(() => window.__sshInputEmits);
-    check('§2 paste multi-line: one edit carries the whole paste', emits2.length, 1);
-    check('§2 paste multi-line: newlines travel as ESC+CR',
-        emits2[0]?.data, MULTI.replace(/\n/g, '\x1b\r'));
+    check('§2 paste multi-line: only the first line is on the line',
+        emits2.map(e => e.data), ['line one']);
     await page.click('#mobileSendBtn');
     await page.waitForTimeout(60);
-    check('§2 paste multi-line: Send is still the bare CR',
-        await page.evaluate(() => window.__sshInputEmits.at(-1)?.data), '\r');
+    check('§2 paste multi-line: Send delivers the other lines, then the CR',
+        await page.evaluate(() => window.__sshInputEmits.map(e => e.data)),
+        ['line one', '\rline two\rline three', '\r']);
 
     check('§2 paste: no page errors', errors, []);
     await ctx.close();

@@ -37,6 +37,7 @@ window.__i18n.de = {
         'terminal.mobileInputPlaceholder': 'Befehl…',
         'terminal.mobileInputLabel': 'Befehlseingabe',
         'terminal.composerHelp': 'Ändern, senden.',
+        'composer.sendUnconfirmed': 'Die Verbindung brach ab, bevor der Server dies bestätigt hat; es wurde vielleicht nicht ausgeführt. Der Text steht wieder im Feld: vor dem erneuten Senden das Terminal prüfen.',
         'commandPanel.send': 'Senden',
         'terminal.keypad': 'Funktionstasten',
         'terminal.notepad': 'Notizen',

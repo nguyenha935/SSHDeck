@@ -42,6 +42,7 @@ window.__i18n.en = {
         'terminal.mobileInputPlaceholder': 'Command…',
         'terminal.mobileInputLabel': 'Command input',
         'terminal.composerHelp': 'Edit, then Send.',
+        'composer.sendUnconfirmed': 'The connection dropped before the server confirmed this, so it may not have run. Your text is back in the box: check the terminal before sending it again.',
         'commandPanel.send': 'Send',
         'terminal.keypad': 'Function keys',
         'terminal.notepad': 'Notepad',

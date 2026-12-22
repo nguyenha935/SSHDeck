@@ -1689,7 +1689,7 @@
      * mechanism: it is exactly what the `tmux_copy_mode_exited` handler above
      * does, the same two calls in the same order.
      */
-    window.emitTerminalInput = (sessionId, data) => {
+    window.emitTerminalInput = (sessionId, data, onResult) => {
         if (!window.socket || !sessionId) return false;
         const payload = { session_id: sessionId, data };
         /*
@@ -1711,7 +1711,9 @@
         if (leaving) {
             payload.leave_scroll = true;
         }
-        window.socket.emit('ssh_input', payload);
+        // `onResult` is the server's word that it wrote the bytes ({ok}); a
+        // connection that dies first never calls it.
+        window.socket.emit('ssh_input', payload, ...(onResult ? [onResult] : []));
         if (leaving) {
             TerminalManager.scrollSessionToBottom(sessionId);
             TerminalManager.setScrollState(sessionId, false);
@@ -2308,10 +2310,8 @@
          * edit becomes the bytes that make the line match the box again: the
          * box is compared with `mirror` (what was streamed), the differing tail
          * is erased with one DEL per grapheme cluster and the new tail typed.
-         * A newline in the box is ESC+CR (a newline inside Claude Code and
-         * codex; ignored by bash and zsh -- on the host:
-         * "ESC+CR then ZQ2" painted `ZQ1ZQ2` in both shells and a new line in
-         * Claude Code); Send is the CR that runs the line. Backspace on an
+         * A newline or a tab in the box is text, not a key (TEXT_KEYS below);
+         * Send is the CR that runs the line. Backspace on an
          * empty box is one raw DEL, so text typed elsewhere or before a reload
          * can still be erased, and the keypad's ^U clears the whole line.
          *
@@ -2335,7 +2335,19 @@
          * mirror is empty.
          */
         const DEL = '\x7f';
-        const NEWLINE_KEYS = '\x1b\r';
+        /*
+         * Each newline and tab goes to the line as a bracketed paste of its
+         * own. bash 5.1+, codex and Claude Code put it on the line as one
+         * character that one DEL erases (measured in all three); an ESC+CR
+         * vanished in a shell and glued two commands together. To a program
+         * without bracketed paste the same byte is the KEY, which would run
+         * the line, so there it stays in the box until Send (streamLine).
+         */
+        const TEXT_KEYS = /[\n\t]/;
+        const typedText = (text, marks) => text.replace(/[\n\t]/g, (ch) => {
+            const key = ch === '\n' ? '\r' : ch;
+            return marks ? `\x1b[200~${key}\x1b[201~` : key;
+        });
         const KILL_LINE = '\x15';
         const segmenter = typeof Intl !== 'undefined' && Intl.Segmenter
             ? new Intl.Segmenter('vi', { granularity: 'grapheme' }) : null;
@@ -2344,6 +2356,7 @@
         const clusters = (text) => (segmenter
             ? Array.from(segmenter.segment(text), part => part.segment)
             : Array.from(text));
+        const sameText = (a, b) => a === b || a.normalize('NFC') === b.normalize('NFC');
 
         /*
          * Per session: `mirror`, what this device has streamed to its line, and
@@ -2352,11 +2365,20 @@
          * be written to, or while Broadcast held the box). Memory only: a
          * streamed line survives a reload IN THE TERMINAL, and the reverse sync
          * below pulls it back into the box.
+         *
+         * `confirmed` is the mirror as far as the server has acknowledged it,
+         * and `unsent` the Sends it has not: what a connection that dies takes
+         * with it (giveBackUnsent). `pasted` is the box as a paste left it,
+         * whose exact bytes are kept; `takesPaste`, what the program on this
+         * line was last asked (askTakesPaste).
          */
         const composerStates = new Map();
         const stateFor = (key) => {
             if (!composerStates.has(key)) {
-                composerStates.set(key, { mirror: '', draft: '' });
+                composerStates.set(key, {
+                    mirror: '', draft: '', confirmed: '', unsent: [],
+                    pasted: null, takesPaste: undefined, askingPaste: false,
+                });
             }
             return composerStates.get(key);
         };
@@ -2613,6 +2635,12 @@
         // Initial layout must be correct before first paint, not one frame later.
         growMobileInputNow();
 
+        // Combining marks (the Vietnamese-relevant ranges plus the general
+        // block) take a cell from their base character rather than one of
+        // their own.
+        const COMBINING = /[\u0300-\u036f\u1ab0-\u1aff\u20d0-\u20f0\ufe20-\ufe2f]/;
+        const cellCount = (row) => Array.from(row).filter(ch => !COMBINING.test(ch)).length;
+
         /*
          * Terminal column -> string index, for the reverse sync below: the
          * cursor column from tmux counts CELLS, and Vietnamese text has more
@@ -2623,15 +2651,8 @@
             let col = 0;
             let i = 0;
             while (i < row.length) {
-                const cp = row.codePointAt(i);
-                const wide = cp > 0xffff;
-                // Combining marks (the Vietnamese-relevant ranges plus the
-                // general block) take a cell from their base character rather
-                // than one of their own.
-                const combining = (cp >= 0x0300 && cp <= 0x036f)
-                    || (cp >= 0x1ab0 && cp <= 0x1aff)
-                    || (cp >= 0x20d0 && cp <= 0x20f0)
-                    || (cp >= 0xfe20 && cp <= 0xfe2f);
+                const wide = row.codePointAt(i) > 0xffff;
+                const combining = COMBINING.test(row[i]);
                 /*
                  * Stop only at a code point that would OCCUPY the next cell. The
                  * marks that decorate the last accepted character sit at the
@@ -2662,13 +2683,70 @@
         };
 
         /*
-         * The one place an edit becomes bytes. Called for every settled edit:
-         * `input` outside a composition, compositionend, the Enter newline, a
-         * Command Library insert (its synthetic `input`), and Send (so a draft
-         * that could not stream when it was typed reaches the line before the
-         * CR). Idempotent: a box equal to the mirror sends nothing.
+         * The one place a line becomes bytes: the DELs and the text that turn
+         * what the session's line holds into `text`. Idempotent: a line equal
+         * to the mirror sends nothing. With `hold` it stops before the first
+         * newline or tab still to be sent, and says so.
          */
-        const settleEdit = () => {
+        const streamLine = (session, text, { marks = true, hold = false } = {}) => {
+            const st = stateFor(session);
+            const had = clusters(st.mirror);
+            const want = clusters(text);
+            let common = 0;
+            while (common < had.length && common < want.length
+                    && sameText(had[common], want[common])) {
+                common += 1;
+            }
+            let tail = want.slice(common).join('');
+            const held = hold ? tail.search(TEXT_KEYS) : -1;
+            if (held !== -1) tail = tail.slice(0, held);
+            const bytes = DEL.repeat(had.length - common) + typedText(tail, marks);
+            const line = had.slice(0, common).join('') + tail;
+            if (bytes !== '' && window.emitTerminalInput(session, bytes, (result) => {
+                if (result?.ok) st.confirmed = line;
+            })) {
+                st.mirror = line;
+            }
+            return held !== -1;
+        };
+
+        // An IME may hand over decomposed letters, which a line editor counts
+        // differently, so typed text goes out composed. A paste goes out as it
+        // is: a file name from a Mac is decomposed on the disk too.
+        const boxText = (st) => (mobileInput.value === st.pasted
+            ? mobileInput.value : mobileInput.value.normalize('NFC'));
+
+        // Does the program on this session's line take a bracketed paste? True,
+        // false, or null when nobody can tell. Without tmux this page's own
+        // terminal knows. Under tmux it only knows what tmux asked for, so the
+        // server reads the pane. Anything but true holds for the whole line;
+        // true is asked again for each newline, because the next program may
+        // not take one.
+        const askTakesPaste = (key) => {
+            const st = stateFor(key);
+            if (st.askingPaste || st.takesPaste === false || st.takesPaste === null) return;
+            const answer = (takes) => {
+                st.askingPaste = false;
+                st.takesPaste = takes;
+                if (takes && !mobileComposing && streamTarget() === key) {
+                    streamLine(key, boxText(st));
+                }
+            };
+            if (!SessionManager.getSession(key)?.useTmux) {
+                answer(TerminalManager.terminals[key]?.modes?.bracketedPasteMode === true);
+                return;
+            }
+            st.askingPaste = true;
+            window.socket.emit('get_paste_mode', { session_id: key },
+                (result) => answer(result?.bracketed ?? null));
+        };
+
+        /*
+         * Called for every settled edit: `input` outside a composition,
+         * compositionend, the Enter newline, a Command Library insert (its
+         * synthetic `input`).
+         */
+        const settleEdit = (pasted = false) => {
             if (!mobileInput) return;
             growMobileInput();
             // An edit is also a binding event: text can be placed in the box
@@ -2679,31 +2757,20 @@
             if (boundKey === null) return;
             const st = stateFor(boundKey);
             st.draft = mobileInput.value;
+            if (pasted) st.pasted = mobileInput.value;
             if (mobileComposing) return;
             const session = streamTarget();
             if (session === null) return;
-            const next = mobileInput.value.normalize('NFC');
-            const had = clusters(st.mirror);
-            const want = clusters(next);
-            let common = 0;
-            while (common < had.length && common < want.length
-                    && had[common] === want[common]) {
-                common += 1;
-            }
-            const bytes = DEL.repeat(had.length - common)
-                + want.slice(common).join('').replace(/\n/g, NEWLINE_KEYS);
-            if (bytes === '') return;
-            if (window.emitTerminalInput(session, bytes)) {
-                st.mirror = next;
-            }
+            if (streamLine(session, boxText(st), { hold: true })) askTakesPaste(session);
         };
 
-        // The remote line was killed (keypad ^U): nothing is on it any more,
+        // The remote line was cleared (^U, ^C): nothing is on it any more,
         // so the mirror and the box are emptied together.
         const composerLineCleared = (sessionId) => {
             const st = stateFor(sessionId);
             st.mirror = '';
             st.draft = '';
+            st.takesPaste = undefined;
             if (sessionId === boundKey && mobileInput && !mobileComposing) {
                 mobileInput.value = '';
                 growMobileInput();
@@ -2711,56 +2778,151 @@
         };
 
         /*
-         * REVERSE SYNC: an empty box asks the server what the shell's line
-         * holds (`get_terminal_line` -> `terminal_line_data`, a read-only
-         * capture-pane on tmux; refused on the alternate screen, where a TUI
-         * owns the row). The text after the last prompt marker becomes the box
-         * AND the mirror, so the next edit diffs against what is really there.
-         * Asked once per session per trigger -- a bind, the page coming back,
-         * the session becoming sendable -- never on a timer. If the line cannot
-         * be read the box simply stays empty, and Backspace on it still erases.
+         * The connection died, or the server could not write. The line holds
+         * what was acknowledged, and a Send without its acknowledgement goes
+         * back into the box, never out again by itself: it may have run.
+         * Bytes Socket.IO still queues for the reconnect are not lost.
          */
-        const reverseSyncPending = new Set();
-        const requestReverseSync = (key) => {
+        const giveBackUnsent = (key) => {
+            if (window.socket.sendBuffer?.some(
+                packet => packet.data?.[1]?.session_id === key)) return;
+            const st = stateFor(key);
+            st.mirror = st.confirmed;
+            if (st.unsent.length === 0) return;
+            const bound = key === boundKey;
+            st.draft = [...st.unsent.map(sent => sent.text),
+                bound ? mobileInput.value : st.draft].filter(Boolean).join('\n');
+            st.unsent = [];
+            if (bound) {
+                mobileInput.value = st.draft;
+                growMobileInput();
+            }
+            showNotification(window.i18n ? i18n.t('composer.sendUnconfirmed')
+                : 'This may not have been sent. Your text is back in the box.',
+            'warning', 8000);
+        };
+        // One Send, `left` acknowledgements away from being certain.
+        const trackSend = (key, text, left) => {
+            const st = stateFor(key);
+            const sent = { text, left };
+            st.unsent.push(sent);
+            return () => {
+                sent.left -= 1;
+                if (sent.left === 0) st.unsent = st.unsent.filter(other => other !== sent);
+            };
+        };
+
+        /*
+         * REVERSE SYNC: ask the server what the shell's line really holds
+         * (`get_terminal_line` -> `terminal_line_data`, a read-only
+         * capture-pane on tmux; refused on the alternate screen, where a TUI
+         * owns the row, and while a command runs). The text after the prompt
+         * becomes the mirror, so the next edit diffs against what is there.
+         * Asked when the line can have changed without this box -- a bind, the
+         * page, the box or the connection coming back, a key that edits the
+         * line on the remote side -- never on a timer.
+         *
+         * The box follows the line only when it holds nothing of its own: it
+         * equals the mirror, and either the line continues it (an empty box
+         * takes any line) or `follow` says a key of this device rewrote it. If
+         * the line cannot be read, box and mirror stay as they are.
+         */
+        const lineReads = new Map();
+        const LINE_READ_RETRY_MS = 300;
+        const requestReverseSync = (key, follow = false) => {
             if (!key || !window.socket || typeof window.socket.emit !== 'function') return;
-            if (mobileInput.value !== '' || mobileComposing) return;
-            if (reverseSyncPending.has(key)) return;
+            if (mobileComposing) return;
+            const pending = lineReads.get(key);
+            if (pending) {
+                pending.again = true;
+                pending.follow = pending.follow || follow;
+                return;
+            }
             const session = SessionManager.getSession(key);
-            if (!session || !session.useTmux
+            const { mirror } = stateFor(key);
+            // Only the last row of a multi-line entry could be read back.
+            if (!session || !session.useTmux || mirror.includes('\n')
                     || !SessionManager.isSendableSession(session)) {
                 return;
             }
-            reverseSyncPending.add(key);
+            lineReads.set(key, { mirror, follow, again: false });
             window.socket.emit('get_terminal_line', { session_id: key });
         };
         const PROMPT_MARKER = /[$#%❯➜›]\s/g;
-        const typedAfterPrompt = (line, cursorX) => {
-            const head = line.slice(0, indexForColumn(line, cursorX));
-            let end = -1;
+        // What follows the prompt, up to the cursor; null without a prompt.
+        const typedAfterPrompt = ({ line, cursor_x: cursorX, pane_width: width }, mirror) => {
+            // The rows of a wrapped line arrive joined, and the cursor's column
+            // counts from the start of the last one.
+            const wrapped = width > 0
+                ? Math.floor(Math.max(0, cellCount(line) - 1) / width) * width : 0;
+            const head = line.slice(0, indexForColumn(line, wrapped + cursorX));
+            let typed = null;
             for (const match of head.matchAll(PROMPT_MARKER)) {
-                end = match.index + match[0].length;
+                // "45% " is progress, not a prompt.
+                if (match[0][0] === '%'
+                        && /(^|\s)[\d.]+$/.test(head.slice(0, match.index))) continue;
+                typed = head.slice(match.index + match[0].length);
+                // A marker inside the command is not the prompt's.
+                if (mirror !== '' && typed.startsWith(mirror)) break;
             }
-            return end === -1 ? '' : head.slice(end);
+            return typed;
         };
         if (window.socket && typeof window.socket.on === 'function') {
             window.socket.on('terminal_line_data', (data) => {
-                if (!data || !data.session_id) return;
-                reverseSyncPending.delete(data.session_id);
-                if (data.session_id !== boundKey || !mobileInput) return;
-                if (mobileInput.value !== '' || mobileComposing) return;
-                const typed = typedAfterPrompt(String(data.line || ''),
-                    Number(data.cursor_x) || 0);
-                if (typed === '') return;
-                const st = stateFor(boundKey);
-                st.mirror = typed.normalize('NFC');
-                st.draft = typed;
-                mobileInput.value = typed;
-                growMobileInput();
+                const read = data && lineReads.get(data.session_id);
+                if (!read) return;
+                const key = data.session_id;
+                lineReads.delete(key);
+                if (key !== boundKey || !mobileInput) return;
+                const st = stateFor(key);
+                if (read.again || mobileComposing || st.mirror !== read.mirror) {
+                    // Overtaken by a later key or edit: read it again.
+                    setTimeout(() => requestReverseSync(key, read.follow), LINE_READ_RETRY_MS);
+                    return;
+                }
+                const typed = typedAfterPrompt({
+                    line: String(data.line || ''),
+                    cursor_x: Number(data.cursor_x) || 0,
+                    pane_width: Number(data.pane_width) || 0,
+                }, st.mirror);
+                if (typed === null) return;
+                const follows = sameText(mobileInput.value, st.mirror)
+                    && (read.follow || typed.startsWith(mobileInput.value));
+                st.mirror = st.confirmed = typed;
+                if (follows && mobileInput.value !== typed) {
+                    st.draft = typed;
+                    mobileInput.value = typed;
+                    growMobileInput();
+                }
             });
             window.socket.on('terminal_line_unavailable', (data) => {
-                if (data && data.session_id) reverseSyncPending.delete(data.session_id);
+                if (data && data.session_id) lineReads.delete(data.session_id);
+            });
+            window.socket.on('disconnect', () => {
+                lineReads.clear();
+                composerStates.forEach((_st, key) => giveBackUnsent(key));
+            });
+            window.socket.on('ssh_reconnected', (data) => {
+                const key = data && data.session_id;
+                // Without tmux the new shell's line starts empty.
+                if (key && !SessionManager.getSession(key)?.useTmux) {
+                    const st = stateFor(key);
+                    st.mirror = st.confirmed = '';
+                }
             });
         }
+
+        // A key of this device that edits the line on the remote side (Tab,
+        // history): once the program has answered it, the box follows.
+        const KEY_ANSWER_MS = 150;
+        const KEY_ANSWER_LIMIT_MS = 2000;
+        const followLineAfterKey = (key) => {
+            const answer = TerminalManager.terminals[key]?.onWriteParsed?.(() => {
+                answer.dispose();
+                setTimeout(() => requestReverseSync(key, true), KEY_ANSWER_MS);
+            });
+            if (answer) setTimeout(() => answer.dispose(), KEY_ANSWER_LIMIT_MS);
+        };
 
         const bindComposerTo = (key) => {
             const carried = mobileInput && boundKey === null
@@ -2780,7 +2942,7 @@
                 mobileInput.value = draft;
                 growMobileInput();
             }
-            if (key !== null && draft === '') requestReverseSync(key);
+            if (key !== null) requestReverseSync(key);
         };
 
         // Re-read the bound target after any event that can change it. Cheap and
@@ -2804,41 +2966,48 @@
             const normalized = draft.value.replace(/\r\n?/g, '\n');
             const clear = () => {
                 draft.value = '';
-                if (draft === mobileInput) {
-                    if (boundKey !== null) stateFor(boundKey).draft = '';
-                    growMobileInput();
-                }
+                if (boundKey !== null) stateFor(boundKey).draft = '';
+                growMobileInput();
             };
 
             if (window.BroadcastInput?.open === true) {
                 const text = normalized.includes('\n')
                     ? `\x1b[200~${normalized.replace(/\n/g, '\r')}\x1b[201~`
                     : normalized;
-                const count = window.BroadcastInput.sendAll(text);
+                let acked = () => {};
+                const count = window.BroadcastInput.sendAll(text, () => acked());
                 if (!count) {
                     showNotification(window.i18n
                         ? i18n.t('broadcast.noTargets')
                         : 'No sessions to broadcast to', 'warning');
                     return false;
                 }
+                if (boundKey !== null) acked = trackSend(boundKey, normalized, count);
                 clear();
                 return true;
             }
 
-            const session = draft === mobileInput
-                ? streamTarget() : SessionManager.getActiveSession();
+            const session = streamTarget();
             if (!session) {
                 showNotification('No active session', 'warning');
                 return false;
             }
-            if (draft === mobileInput) {
-                settleEdit();
-            } else if (normalized !== '') {
-                window.emitTerminalInput(session, normalized.replace(/\n/g, NEWLINE_KEYS));
-            }
-            window.emitTerminalInput(session, '\r');
+            // Everything the line does not hold yet, newlines included: this
+            // is the run. Without bracketed paste each line runs in turn.
             const st = stateFor(session);
+            settleEdit();
+            streamLine(session, boxText(st), { marks: st.takesPaste !== false });
+            const acked = trackSend(session, normalized, 1);
+            window.emitTerminalInput(session, '\r', (result) => {
+                if (result?.ok === false) {
+                    giveBackUnsent(session);
+                    return;
+                }
+                st.confirmed = '';
+                acked();
+            });
             st.mirror = '';
+            st.takesPaste = undefined;
             clear();
             return true;
         };
@@ -2898,7 +3067,8 @@
                     growMobileInput();
                     return;
                 }
-                settleEdit();
+                settleEdit(e.inputType === 'insertFromPaste'
+                    || e.inputType === 'insertFromDrop');
             });
             // iOS blurs the box on the Send tap, sometimes mid-composition, and
             // used to leave mobileComposing stuck. A Send-caused blur keeps the
@@ -2953,9 +3123,8 @@
                     commitMobileInput();
                     return;
                 }
-                // A bare Enter is a newline IN THE BOX -- and, through the diff,
-                // ESC+CR on the line (a newline in Claude Code / codex). The
-                // visible Send is what runs the line.
+                // A bare Enter is a newline IN THE BOX, and on the line where
+                // the program takes one. The visible Send is what runs it.
                 const start = mobileInput.selectionStart;
                 const end = mobileInput.selectionEnd;
                 mobileInput.setRangeText('\n', start, end, 'end');
@@ -2973,19 +3142,22 @@
                 mobileComposing = false;
                 mobileComposingSession = null;
             });
-            // The page coming back, or the bound session becoming writable,
-            // are the moments an empty box may have a line to pull back.
-            const reverseSyncIfEmpty = () => {
+            // The page or the connection coming back, or the bound session
+            // becoming writable: the line may have changed without this box,
+            // and an answer asked for before may never come.
+            const readLineOnReturn = () => {
                 if (document.visibilityState === 'hidden') return;
                 syncComposerBinding();
                 if (boundKey !== null) {
-                    reverseSyncPending.delete(boundKey);
+                    lineReads.delete(boundKey);
                     requestReverseSync(boundKey);
                 }
             };
-            document.addEventListener('visibilitychange', reverseSyncIfEmpty);
-            window.addEventListener('pageshow', reverseSyncIfEmpty);
-            document.addEventListener('sshdeck:session-status-changed', reverseSyncIfEmpty);
+            document.addEventListener('visibilitychange', readLineOnReturn);
+            window.addEventListener('pageshow', readLineOnReturn);
+            document.addEventListener('sshdeck:session-status-changed', readLineOnReturn);
+            mobileInput.addEventListener('focus', () => requestReverseSync(boundKey));
+            window.socket?.on?.('connect', readLineOnReturn);
 
             // Establish the initial binding so the first keystroke has a target.
             syncComposerBinding();
@@ -3092,7 +3264,8 @@
                                 SessionManager.getSession(key))) {
                         const erased = clusters(st.mirror).length;
                         if (erased > 0
-                                && window.emitTerminalInput(key, DEL.repeat(erased))) {
+                                && window.emitTerminalInput(key, DEL.repeat(erased),
+                                    () => { st.confirmed = ''; })) {
                             st.mirror = '';
                         }
                     }
@@ -3508,6 +3681,8 @@
                     bubbles: true,
                     cancelable: true,
                 }));
+                // Completion and history rewrite the line the box mirrors.
+                if (['Tab', 'ArrowUp', 'ArrowDown'].includes(key)) followLineAfterKey(active);
             };
 
             mobileKeypad.addEventListener('pointerdown', (e) => {
