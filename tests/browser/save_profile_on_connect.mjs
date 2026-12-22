@@ -573,6 +573,9 @@ const fillForm = async (page, { check } = {}) => {
             useTmux: true, tmuxSessionName: 'sshdeck_root_inner2_example_22_33334444',
             viaJump: 'deleted-bastion.example', jumpHostId: 'jh-deleted',
         };
+        // Restated: the form still served the reconnect above, and it is no
+        // longer refilled for another session while it does.
+        document.getElementById('closeConnectionModal').click();
         SessionManager.prefillConnectionForm('s-jh-gone');
         document.getElementById('passwordInput').value = 'some-pw';
         window.__emits.length = 0;

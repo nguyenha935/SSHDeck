@@ -90,13 +90,27 @@
             modal.classList.remove('show');
             modal.setAttribute('aria-hidden', 'true');
             if (this.activeModal === modal) {
-                this.activeModal = null;
+                this.activeModal = this.topmost();
             }
             const previouslyFocused = this.previouslyFocused.get(modal);
             if (previouslyFocused?.isConnected) {
                 previouslyFocused.focus();
             }
             this.previouslyFocused.delete(modal);
+        },
+
+        // The open dialog painted over the others.
+        topmost() {
+            const plane = modal => Number(getComputedStyle(modal).zIndex) || 0;
+            return Array.from(document.querySelectorAll('.modal.show')).reduce(
+                (top, modal) => (top && plane(top) > plane(modal) ? top : modal), null);
+        },
+
+        // Escape and a click on the backdrop are the dialog's own Close button:
+        // what that button undoes on the way out belongs to closing this
+        // dialog, and it may keep it open (the editor's unsaved-changes question).
+        dismiss(modal) {
+            modal.querySelector('.modal-header .close')?.click();
         },
 
         trapFocus(event) {
@@ -565,18 +579,6 @@
             }
 
             document.getElementById('closeFilePreviewModal')?.addEventListener('click', () => this.close());
-
-            this.modal.addEventListener('click', (e) => {
-                if (e.target === this.modal) {
-                    this.close();
-                }
-            });
-
-            document.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && this.modal.classList.contains('show')) {
-                    this.close();
-                }
-            });
 
             document.getElementById('previewCopyBtn')?.addEventListener('click', () => this.copyToClipboard());
             document.getElementById('previewDownloadBtn')?.addEventListener('click', () => this.downloadFile());
@@ -4785,8 +4787,6 @@
                     item.action();
                     closePalette();
                 }
-            } else if (e.key === 'Escape') {
-                closePalette();
             }
         });
 
@@ -5438,13 +5438,7 @@
 
         window.addEventListener('click', (e) => {
             if (e.target.classList.contains('modal')) {
-                window.ModalManager.close(e.target);
-                if (e.target.id === 'connectionModal') {
-                    clearPaneQueue();
-                    if (connectTimer) { clearInterval(connectTimer); connectTimer = null; }
-                    // Same single owner as the X / Cancel buttons.
-                    SessionManager.resetConnectionModalIntent();
-                }
+                window.ModalManager.dismiss(e.target);
             }
         });
 
@@ -5506,13 +5500,16 @@
                 }
             }
 
-            if (e.key === 'Escape') {
+            // Escape during an IME composition cancels the composition.
+            if (e.key === 'Escape' && !e.isComposing && !e.defaultPrevented) {
                 if (TerminalSearch.isOpen) {
                     TerminalSearch.close();
                 } else {
-                    document.querySelectorAll('.modal.show').forEach(modal => {
-                        window.ModalManager.close(modal);
-                    });
+                    const modal = window.ModalManager.topmost();
+                    if (modal) {
+                        e.preventDefault();
+                        window.ModalManager.dismiss(modal);
+                    }
                 }
             }
 

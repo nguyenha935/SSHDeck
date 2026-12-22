@@ -7,12 +7,8 @@
  * for the nested editor and form. */
 window.CommandWorkspace = {
     init() {
-        const modal = document.getElementById('commandSetsModal');
         document.getElementById('closeCommandSetsModal')?.addEventListener('click', () => {
             this.requestClose();
-        });
-        modal?.addEventListener('click', event => {
-            if (event.target === modal) this.requestClose();
         });
     },
 

@@ -1721,6 +1721,12 @@ const SessionManager = {
         this.reconnectingSessions = this.reconnectingSessions || {};
         this.reconnectingSessions[sessionId] = requestId;
         if (ownsModal) this.activeReconnectRequestId = requestId;
+        if (ownsModal && this.pendingResetMeta) {
+            // The form serves this reconnect now: a Reset left armed on it
+            // would win at submit and close the session it was armed for.
+            this.releaseInFlightCandidateReset(this.pendingResetMeta.sessionId);
+            this.pendingResetMeta = null;
+        }
         return intent;
     },
 
@@ -2368,7 +2374,7 @@ const SessionManager = {
     },
 
     /*
-     * MODAL DISMISSAL cleanup: the X button, Cancel, the outside-click dismiss,
+     * MODAL DISMISSAL cleanup: X, Cancel, Escape, the outside-click dismiss,
      * and immediately before an ordinary New Connection opens the form. It means
      * "the user closed this form", so it clears everything the form was serving.
      *
@@ -4967,6 +4973,13 @@ const SessionManager = {
         if (!session) {
             return;
         }
+        // requestCandidateReconnect has armed the intent already. A form opened
+        // without one of its own would submit whichever reconnect owns it.
+        const owner = this.activeReconnectIntent();
+        if (owner?.sessionId !== sessionId && !this.beginReconnectIntent(
+            sessionId, { ownsModal: true, retireOnSuccess: true })) {
+            return;
+        }
 
         const authType = session.authType || (session.keyId ? 'key' : 'password');
 
@@ -5061,37 +5074,8 @@ const SessionManager = {
          * connection -- the retirement rule applies only to sessions this
          * function was asked to restore.
          */
-        const hasTmuxIdentity = !!(session.useTmux || session.tmuxSessionName
-            || session.isPersistentCandidate);
-        const alreadyClaimed = !!(this.reconnectingSessions
-            && this.reconnectingSessions[sessionId]);
-        if (hasTmuxIdentity && !alreadyClaimed) {
-            const tmuxCheck = document.getElementById('useTmuxCheck');
-            if (tmuxCheck) {
-                tmuxCheck.checked = true;
-            }
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (!alreadyClaimed) {
-            /*
-             * D2a second half: a DISCONNECTED session with no tmux identity
-             * (the ordinary Retry surface) used to arm NO intent at all, which
-             * is what left its dead chip in place on success -- the reply found
-             * no intent and did nothing. It now arms the same request-keyed
-             * intent, so success retires its chip and adopts its transcript via
-             * the exact completePendingReconnect path. It carries no tmux name,
-             * so the submit gate adds none: the payload stays a plain
-             * ssh_connect that restores the logical session, unchanged.
-             *
-             * The one-owner guards all still hold: a session already mid-
-             * reconnect refuses a second arm, and ownsModal refuses while
-             * another request holds the credential form.
-             */
-            this.beginReconnectIntent(sessionId, {
-                ownsModal: true, retireOnSuccess: true,
-            });
-        } else if (hasTmuxIdentity) {
+        if (session.useTmux || session.tmuxSessionName
+            || session.isPersistentCandidate) {
             const tmuxCheck = document.getElementById('useTmuxCheck');
             if (tmuxCheck) {
                 tmuxCheck.checked = true;
