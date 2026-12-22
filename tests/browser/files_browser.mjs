@@ -1088,6 +1088,16 @@ await withPage('§13', { width: 1440, height: 900 }, false, async (page) => {
     check('§13 it lands at that host\'s home', await names(page), ['..', 'src', 'notes.md']);
     check('§13 nothing carried over: no selection, no history', [await selectedNames(page),
         await page.evaluate(() => document.querySelector('#filesBrowser [data-act="back"]').disabled)], [[], true]);
+
+    // A question about one host's file must not be answered for another's.
+    await clickRow(page, 'notes.md');
+    await page.click('.fb-toolbar [data-act="delete"]');
+    check('§13 the delete question is open', await page.locator('.fb-dialog').count(), 1);
+    await clear(page);
+    await page.click(`#tab-${S1}`);
+    await page.waitForTimeout(200);
+    check('§13 changing host withdraws the question, and nothing is deleted',
+        [await page.locator('.fb-dialog').count(), await emitted(page, 'delete_items')], [0, []]);
 });
 
 // ── §14 the header's Files button ───────────────────────────────────────────

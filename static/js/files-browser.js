@@ -481,7 +481,9 @@
                 this.history = { session: s.sessionId, back: [], forward: [] };
             }
             if (s.sessionId !== this.listed.session || s.path !== this.listed.path) {
-                // A new directory: nothing is selected, filtered or being edited.
+                // A new directory: nothing is selected, filtered, being edited or
+                // waiting to be deleted. A question about the old one goes unanswered.
+                this.closeDialog(null);
                 this.listed = { session: s.sessionId, path: s.path };
                 this.selected.clear();
                 this.anchor = null;
@@ -1330,6 +1332,7 @@
             const warning = folders
                 ? this.t('fb.deleteWarnFolders', 'Folders are deleted with everything inside. This cannot be undone.')
                 : this.t('fb.deleteWarn', 'This cannot be undone.');
+            const target = { session_id: this.sessionId(), paths: files.map(file => this.pathOf(file.name)) };
             const confirmed = await this.openDialog({
                 title: files.length === 1
                     ? this.fmt('fb.deleteOne', 'Delete “{name}”?', { name: files[0].name })
@@ -1343,10 +1346,7 @@
                 ],
             });
             if (confirmed !== 'delete') return;
-            const reply = await this.request('delete_items', {
-                session_id: this.sessionId(),
-                paths: files.map(file => this.pathOf(file.name)),
-            });
+            const reply = await this.request('delete_items', target);
             const results = reply.results || [];
             const failed = results.filter(result => !result.ok);
             const done = results.length - failed.length;
