@@ -1286,7 +1286,7 @@ def test_a_files_request_counts_as_human_interaction(registry, monkeypatch):
 def test_a_moving_copy_is_use_of_both_its_sessions(registry, monkeypatch):
     from app import exec_fs
     monkeypatch.setattr(exec_fs, '_stat_remote',
-                        lambda _client, _path: {'exists': True, 'size': 10})
+                        lambda _client, _path, **_kw: {'exists': True, 'size': 10})
 
     def copying(*_args, progress=None, **_kw):
         for session in registry.values():

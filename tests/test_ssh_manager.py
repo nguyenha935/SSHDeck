@@ -175,6 +175,9 @@ class FakeChannel:
             return b''
         if self.command and 'show-environment' in self.command:
             return self.session_locale_output or b''
+        if self.command and 'has-session' in self.command:
+            return (b"can't find session\n" if self.has_session_exit_status == 1
+                    else b'')
         return self._probe_payload()
 
     def exit_status_ready(self):

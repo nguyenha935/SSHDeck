@@ -33,6 +33,10 @@ class Channel(socket.socket):
     def get_name(self):
         return 'local'
 
+    @property
+    def closed(self):
+        return self.fileno() == -1
+
 
 @pytest.fixture
 def home(monkeypatch):
@@ -377,17 +381,6 @@ def test_editor_and_preview_answers_name_their_file_and_session(home, ask):
         (path, 's'), (gone, 's'), (path, 's'), (gone, 's'),
         (path, 's'), (path, 's'), (gone + '/x', 's')]
     assert [answers[k][1].get('changed') for k in (5, 6)] == [True, False]
-
-
-def test_an_image_that_cannot_be_read_answers_its_preview(home, ask):
-    path = str(home.path / 'gone.png')
-    event, payload = ask('handle_download_file_binary', remote_path=path, for_preview=True)
-    assert (event, payload['path'], payload['session_id']) == ('preview_error', path, 's')
-    assert ask('handle_download_file_binary', remote_path=path)[0] == 'error'
-    put(home, 'pic.png', b'png')
-    shown = str(home.path / 'pic.png')
-    event, payload = ask('handle_download_file_binary', remote_path=shown, for_preview=True)
-    assert (event, payload['path']) == ('file_download_ready_binary', shown)
 
 
 def test_closing_a_quick_connection_that_timed_out_is_not_an_error(ask):

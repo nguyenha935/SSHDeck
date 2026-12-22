@@ -442,6 +442,9 @@ class _RuntimeChannel:
     def recv(self, _size):
         if self.command and 'show-environment' in self.command:
             return b'LC_CTYPE=C.utf8\n'
+        if self.command and 'has-session' in self.command:
+            return (b"can't find session\n" if self.host.has_session_status == 1
+                    else b'')
         if self.command == ssh_manager.TMUX_PROBE_COMMAND:
             return (b'C.utf8\n'
                     + ssh_manager.TMUX_PROBE_SENTINEL.encode() + b'\n'

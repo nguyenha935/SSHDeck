@@ -657,7 +657,7 @@ def test_exit_copy_mode_still_leaves_the_mode_when_the_key_is_refused():
     assert (ok, err, was_in_mode) == (True, None, True)
     assert fx.sendkeys[0].command == "tmux send-keys -t /dev/pts/7 -K Escape"
     assert fx.copy.command == (
-        "tmux copy-mode -t =sshdeck_alice_host_22_abcd1234: -q")
+        "tmux copy-mode -t '=sshdeck_alice_host_22_abcd1234:' -q")
     assert fx.pty.sent == []
 
 

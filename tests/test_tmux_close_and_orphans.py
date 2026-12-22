@@ -74,6 +74,12 @@ class FakeExecChannel:
         self._drained = True
         return self.output[:n]
 
+    def sendall(self, _data):
+        pass
+
+    def shutdown_write(self):
+        pass
+
     def exit_status_ready(self):
         return True
 
@@ -243,8 +249,8 @@ def test_a_failed_kill_keeps_the_row_as_a_saved_session_and_offers_it(app):
         events = _collect(client)
         # Restated: a refused kill asks once whether the session is still there.
         assert _commands(transport) == [
-            'tmux kill-session -t =sshdeck_u_h_22_dddd4444',
-            'tmux has-session -t =sshdeck_u_h_22_dddd4444 2>&1']
+            "tmux kill-session -t '=sshdeck_u_h_22_dddd4444'",
+            "tmux has-session -t '=sshdeck_u_h_22_dddd4444' 2>&1"]
         assert _row(app, 'live-kept') == {'connected': False,
                                           'tmux': 'sshdeck_u_h_22_dddd4444'}
         assert ssh_manager.get_session('live-kept') is None
@@ -427,7 +433,7 @@ def test_an_attach_tmux_refused_is_not_reported_as_attached(app, monkeypatch):
         monkeypatch.setattr(ssh_manager, 'ensure_tmux_window_options', lambda _sid: (True, None))
         monkeypatch.setattr(ssh_manager, '_list_client_ttys', lambda _sid: None)
         monkeypatch.setattr(ssh_manager, 'tmux_session_exists', lambda *_a: None)
-        monkeypatch.setattr(FakeExecChannel, 'get_pty', lambda *_a: None, raising=False)
+        monkeypatch.setattr(FakeExecChannel, 'get_pty', lambda *_a, **_kw: None, raising=False)
         assert ssh_manager.open_session_view(
             'refused', 'sid-A', 80, 24, RecordingSocketIO(), app) == (
                 False, 'The tmux attach ended')

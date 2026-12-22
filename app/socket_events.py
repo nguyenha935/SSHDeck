@@ -823,13 +823,13 @@ def handle_ssh_connect(data, current_user=None):
             # Reconnect of a plain shell. While it still runs, its connection
             # is replaced too; once it has died there is nothing to go back to
             # and this is an ordinary connect.
-            source = SSHSession.query.filter_by(
+            existing = SSHSession.query.filter_by(
                 session_id=str(data['session_id']), user_id=current_user.id,
                 host=host, port=port, username=username).first()
-            live = (ssh_manager.get_session(source.session_id)
-                    if source is not None else None)
+            live = (ssh_manager.get_session(existing.session_id)
+                    if existing is not None else None)
             if live and not live.get('use_tmux'):
-                reattach_session_id = source.session_id
+                reattach_session_id = existing.session_id
                 swap_live = True
                 use_tmux = False
 
@@ -1213,12 +1213,12 @@ def handle_ssh_reconnect(data, current_user=None):
                 if not swapped:
                     # Nothing was swapped: the OLD transport is still serving
                     # this session, so the client keeps everything it has.
-                    _audit_host_key(build_error, account_name, host, port, client_ip)
+                    _audit_host_key(swap_error, account_name, host, port, client_ip)
                     socketio.emit('ssh_reconnect_failed', {
                         'session_id': session_id,
                         'error': swap_error,
                         'code': 'failed',
-                        **getattr(build_error, 'details', {}),
+                        **getattr(swap_error, 'details', {}),
                     }, to=client_sid)
                     return
 
@@ -1357,6 +1357,9 @@ def _handle_ssh_input_in_turn(data, current_user=None):
                 'code': 'input_too_large', 'session_id': session_id})
             return {'ok': False}
 
+        # The id is read before the release: a read after it takes a connection
+        # again (models.release_db_connection).
+        user_room = f'user_{current_user.id}'
         release_db_connection()
         if data.get('leave_scroll') is True:
             try:
@@ -1371,7 +1374,7 @@ def _handle_ssh_input_in_turn(data, current_user=None):
         # put it on its clipboard.
         if ssh_manager.note_input_device(session_id, request.sid):
             emit('session_used_elsewhere', {'session_id': session_id},
-                 room=f'user_{current_user.id}', include_self=False)
+                 room=user_room, include_self=False)
 
         # The bytes go to THIS socket's own tmux client when it has one, so a
         # keystroke reaches the pane as a keystroke from that device's terminal.

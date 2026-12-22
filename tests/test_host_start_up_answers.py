@@ -210,7 +210,9 @@ def test_a_slow_answer_is_waited_for_and_read_whole(host):
 ])
 def test_only_tmux_can_say_the_session_is_gone(host, status, error):
     """127 is a tmux that did not run; it knows nothing about the session."""
-    host.script = lambda command: ((b'', status) if 'has-session' in command
+    said = {1: b"can't find session: sshdeck\n",
+            127: b'sh: 1: tmux: not found\n'}.get(status, b'')
+    host.script = lambda command: ((said, status) if 'has-session' in command
                                    else healthy(command))
     result, answer, _seconds = build(host, use_tmux=True, reconnect_tmux_name=NAME)
     assert result is None

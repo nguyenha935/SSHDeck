@@ -438,9 +438,9 @@ def test_a_websocket_nobody_signed_in_for_is_refused(app, client, monkeypatch, u
 
 @pytest.mark.parametrize('cookies_gone, status', [
     ([], 200),
-    (['session'], 200),
-    (['remember_token'], 200),
-    (['session', 'remember_token'], 401),
+    (['sshdeck_session'], 200),
+    (['sshdeck_remember'], 200),
+    (['sshdeck_session', 'sshdeck_remember'], 401),
 ])
 def test_a_signed_in_websocket_passes_by_either_cookie(
         app, client, monkeypatch, cookies_gone, status):

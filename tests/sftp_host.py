@@ -108,6 +108,24 @@ def _interface(host):
                 return SFTPServer.convert_errno(exc.errno)
             return Handle(path, file)
 
+        def _change(self, call, *paths):
+            try:
+                call(*map(host.real, paths))
+            except OSError as exc:
+                return SFTPServer.convert_errno(exc.errno)
+            return SFTP_OK
+
+        def remove(self, path):
+            return self._change(os.remove, path)
+
+        def rename(self, old, new):
+            if os.path.lexists(host.real(new)):
+                return SFTP_FAILURE
+            return self._change(os.rename, old, new)
+
+        def posix_rename(self, old, new):
+            return self._change(os.replace, old, new)
+
     return Interface
 
 

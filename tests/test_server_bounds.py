@@ -453,7 +453,7 @@ WAITS = [
      {'session_id': SESSION, 'transport': 'exec'}),
     ('handle_list_directory', 'app.sftp_handler.get_any_sftp_client',
      {'session_id': SESSION, 'remote_path': '/'}),
-    ('handle_download_folder_binary', 'app.sftp_handler.get_any_sftp_client',
+    ('handle_request_download', 'app.exec_fs.get_ssh_client',
      {'session_id': SESSION, 'remote_path': '/'}),
 ]
 
@@ -591,7 +591,7 @@ def test_input_past_one_megabyte_is_refused_and_the_page_is_told(
             ssh_manager.sessions.pop('paste', None)
     assert len(delivered) == sent
     assert [(event, payload['code'], payload['session_id'])
-            for event, payload in emitted] == (
+            for event, payload in emitted if event == 'ssh_error'] == (
         [] if sent else [('ssh_error', 'input_too_large', 'paste')])
 
 
