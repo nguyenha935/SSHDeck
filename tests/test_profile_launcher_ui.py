@@ -66,7 +66,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v76: the theme and language pickers' rules went with them to Settings
         # (settings.css).
         # v77: the pane clips its grid vertically instead of scrolling it.
-        "filename='css/style.css'": '?v=78',
+        "filename='css/style.css'": '?v=79',
         # v30: W13-A4 legacy tmux locale chip badge (.chip-locale-warning).
         # v31: W14 item 2 bounded menus + item 6 broadcast picker.
         # v35: the drag-armed chip's lift was a black rgba() literal -- the one
@@ -723,7 +723,7 @@ def test_profile_launcher_stylesheet_uses_current_cache_version():
     # test_merged_profile_frontend_assets_have_distinct_cache_versions above --
     # this file states the style.css pin TWICE, so a raise must move both or one
     # row goes red while the other passes.
-    assert "filename='css/style.css') }}?v=78" in template
+    assert "filename='css/style.css') }}?v=79" in template
 
 
 def test_retired_upload_modules_are_fully_gone():

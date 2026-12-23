@@ -353,16 +353,20 @@ await withContext('§6b', async (ctx) => {
     await progress('r1', 'https://login.tailscale.com.evil.example/a/1');
     check('§6b only a page of Tailscale’s own is offered', await notices(), []);
     await progress('r1', 'https://login.tailscale.com/a/l01');
-    check('§6b the notice names the host', await notices(), ['Tailscale asks you to confirm the login to nas.Open the page']);
+    check('§6b the notice names the host', await notices(), ['Tailscale asks you to confirm the login to nas.Open the pageClose']);
     await page.click('.notification-action');
     check('§6b its button opens the page', await page.evaluate(() => window.__opened),
         [['https://login.tailscale.com/a/l01', '_blank', 'noopener']]);
+    await progress('r1', 'https://login.tailscale.com/a/l01');
+    await page.click('.notification-action >> nth=1');
+    check('§6b it can be closed, and opens nothing then', [await notices(),
+        await page.evaluate(() => window.__opened.length)], [[], 1]);
     await progress('r1', 'https://login.tailscale.com/a/l01');
     await progress('r2', 'https://login.tailscale.com/a/l02');
     await page.evaluate(() => window.__server('ssh_error', { client_request_id: 'r1', error: 'in English',
         code: 'tailscale_refused', host: 'nas', said: 'tailscale: tailnet policy does not permit you' }));
     check('§6b the answer takes that notice away, and says why not', await notices(), [
-        'Tailscale asks you to confirm the login to nas.Open the page',
+        'Tailscale asks you to confirm the login to nas.Open the pageClose',
         'SSH Error: Tailscale on nas refused this login. tailscale: tailnet policy does not permit you']);
 });
 

@@ -199,7 +199,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // (it had lost to the caption rule), and touch fields are 44 px at
         // 16 px at every width. A cached v74 keeps the text under the box.
         // v77: the pane clips its grid vertically instead of scrolling it.
-        ['css/style.css', 78],
+        ['css/style.css', 79],
         // deck.css owns the v5 shell and is edited every bucket, so it needs the
         // same pin contract as style.css. It was missing from this table -- which
         // is exactly the "no pin at all" failure described above.

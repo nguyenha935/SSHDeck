@@ -45,24 +45,32 @@
     });
 
     // `action` ({ label, run }) adds one button that closes the notice and runs
-    // inside its click or tap. Returns the notice.
+    // inside its click or tap; with `canClose` a second one only closes it, for a
+    // notice that stays long. Returns the notice.
     window.showNotification = function(message, type = 'info', duration, action) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');
         notification.className = `notification notification-${type}`;
         notification.textContent = message;
-        if (action) {
+        const buttons = document.createElement('div');
+        buttons.className = 'notification-actions';
+        const addButton = (label, look, run) => {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'notification-action btn btn-primary btn-sm';
-            button.textContent = action.label;
+            button.className = `notification-action btn ${look} btn-sm`;
+            button.textContent = label;
             // Focus stays in the terminal, or in a phone's composer.
             button.addEventListener('mousedown', event => event.preventDefault());
             button.addEventListener('click', () => {
                 notification.remove();
-                action.run();
+                run?.();
             });
-            notification.append(button);
+            buttons.append(button);
+        };
+        if (action) {
+            addButton(action.label, 'btn-primary', action.run);
+            if (action.canClose) addButton(i18n.t('common.close'), 'btn-secondary');
+            notification.append(buttons);
         }
         container.appendChild(notification);
 
@@ -1427,6 +1435,7 @@
                 i18n.t('connect.tailscaleConfirm').replace('{host}', data.host), 'warning', 180000, {
                     label: i18n.t('connect.tailscaleConfirmOpen'),
                     run: () => window.open(data.page, '_blank', 'noopener'),
+                    canClose: true,
                 }));
         }
         if (!data.client_request_id || data.client_request_id !== currentConnectRequestId) return;

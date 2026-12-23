@@ -281,7 +281,7 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # on the static label instead of on the control's height. A browser on v63 keeps
     # the thickened toggle and the shortened note area, so the pin must move.
     # v76 -> v77: the pane clips its grid vertically instead of scrolling it.
-    assert "filename='css/style.css') }}?v=78" in idx
+    assert "filename='css/style.css') }}?v=79" in idx
     # sftp-file-manager.js 19 -> 20: the quick-connect captions mark the
     # required fields.
     # 20 -> 21: opening and closing the Files panel is chrome, not a resize.
@@ -419,7 +419,7 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # v109 -> v110: what a Vietnamese IME commits is sent once. A browser on
     # v109 resends stretches of the line when keys arrive in a burst.
     assert "filename='js/terminal-manager.js') }}?v=113" in idx
-    assert "\"filename='css/style.css'\": '?v=78'," in tp
+    assert "\"filename='css/style.css'\": '?v=79'," in tp
     assert "\"filename='js/file-transfer.js'\": '?v=4'," in tp
     assert "\"filename='js/sftp-file-manager.js'\": '?v=23'," in tp
     assert "\"filename='js/app.js'\": '?v=115'," in tp
@@ -439,7 +439,7 @@ def test_cache_pins_coupled_to_profile_launcher_test():
     # source changes what a wider pane renders under the S36 minimum).
     assert "\"filename='js/session-manager.js'\": '?v=75'," in tp
     assert "\"filename='js/terminal-manager.js'\": '?v=113'," in tp
-    assert "style.css') }}?v=78\" in template" in tp
+    assert "style.css') }}?v=79\" in template" in tp
 
 
 def test_command_workspace_modal_renamed_to_command_sets():
