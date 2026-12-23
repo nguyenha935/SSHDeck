@@ -312,14 +312,15 @@ reader gets a cached file.
 
 ---
 
-## 11. Commits and pull requests carry a person's name, not a tool's
+## 11. Commits and pull requests carry a person's identity, not a tool's
 
 No commit and no pull request here carries an AI tool's signature: no
 `Co-Authored-By` trailer naming a model, no `Claude-Session` trailer or session
 link, no "Generated with" line -- whatever the tool's own defaults are.
-Working for the owner, commit as the owner, `Nguyen Thanh Ha
-<nguyenthanhha935@gmail.com>`; working for anyone else, as that person. Sign
-off with `git commit -s`, as CONTRIBUTING.md asks of every commit.
+Working for the owner, commit as the owner's GitHub account, `nguyenha935
+<208228297+nguyenha935@users.noreply.github.com>`, never with the owner's real
+name or personal address; working for anyone else, as that person. Sign off with
+`git commit -s`, as CONTRIBUTING.md asks of every commit.
 
 > **This has already gone wrong.** On 2026-09-24 a cloud session merged PR #16
 > with three commits authored `Claude <noreply@anthropic.com>`, each with a
