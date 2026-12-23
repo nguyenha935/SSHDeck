@@ -22,7 +22,7 @@ import config
 from app import (connection_pool, ssh_manager, ssh_target, tailscale_ssh, user_lifecycle,
                  user_tailscale)
 from app.ssh_target import PRIVATE_NETWORK_ERROR, Account
-from tests.accounts import give_folders
+from tests.accounts import account, give_folders
 from tests.test_connection_pool import make_pool
 from tests.test_private_network import host_key, tailscale_host  # noqa: F401
 
@@ -570,11 +570,11 @@ def test_leaving_closes_what_is_open_through_it(tailscale, two_users, tailscale_
     user_id, page, _http = two_users['thanh']
     joined(tailscale, user_id, nas={'ip': NAS, 'port': tailscale_host.port})
     pool = connection_pool.temp_connection_pool
-    connection, error = pool.create_connection('nas', 22, 'root',
-                                               account=Account(user_id, 'thanh'), password='x')
+    thanh = account(user_id, username='thanh', is_admin=False)
+    connection, error = pool.create_connection('nas', 22, 'root', account=thanh, password='x')
     assert error is None
     session, error = ssh_manager.create_ssh_connection(
-        'nas', 22, 'root', password='x', account=Account(user_id, 'thanh'))
+        'nas', 22, 'root', password='x', account=thanh)
     assert error is None and ssh_manager.sessions[session]['own_tailnet'] is True
     page.get_received()
     assert ask(page, 'tailscale_sign_out')['state'] == 'off'
