@@ -35,7 +35,9 @@ Files, file transfers and jump hosts, with a password, a key or *Tailscale SSH*.
 - It runs while a connection uses it, rests five minutes after the last one, and
   starts again by itself, which takes a few seconds.
 - *Disconnect* closes what goes through it, signs the machine out of the tailnet
-  and deletes its files. Deleting the account does the same; locking it stops the
+  and deletes its files. Tailscale goes on listing the machine, as expired, until
+  someone removes it in the admin console; connecting again adds a new one.
+  Deleting the account does the same as *Disconnect*; locking it stops the
   connection and keeps the login.
 - A tailnet's rules can want each Tailscale SSH login confirmed in a browser
   (`check`, as a new tailnet's do). SSHDeck then shows a button that opens the

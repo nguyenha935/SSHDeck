@@ -348,8 +348,8 @@ def close_unreachable_connections(user, socketio_instance):
 
 def leave_own_tailnet(user_id, socketio_instance):
     """Close what the account has open through its own Tailscale and sign SSHDeck
-    out of it. False when Tailscale still lists this machine. The tmux work on
-    the hosts stays."""
+    out of it. False when Tailscale could not be told. The tmux work on the hosts
+    stays."""
     _close_connections(user_id, lambda connection: connection.get('own_tailnet'),
                        socketio_instance,
                        reason='Your Tailscale was disconnected', code='tailscale')

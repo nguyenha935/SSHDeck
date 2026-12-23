@@ -3839,8 +3839,8 @@ def handle_tailscale_cancel(data=None, current_user=None):
 @socket_login_required
 def handle_tailscale_sign_out(data=None, current_user=None):
     """Disconnect the account's own tailnet and what is open through it.
-    `still_listed` when Tailscale could not be told and goes on showing SSHDeck
-    among the account's machines."""
+    `not_told` when Tailscale could not be told, and the machine has not expired
+    there."""
     left = []
 
     def leave(user_id, username):
@@ -3851,5 +3851,5 @@ def handle_tailscale_sign_out(data=None, current_user=None):
     if left:
         socketio.emit('tailscale_changed', answer, room=f'user_{current_user.id}',
                       skip_sid=request.sid)
-        answer = {**answer, 'still_listed': not left[0]}
+        answer = {**answer, 'not_told': not left[0]}
     return answer

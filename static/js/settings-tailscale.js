@@ -84,8 +84,8 @@
             onAccept: async () => {
                 const answer = await act('tailscale_sign_out');
                 if (!answer || answer.error) return;
-                notify(t(answer.still_listed ? 'ownTailscale.stillListed' : 'ownTailscale.disconnected'),
-                    answer.still_listed ? 'warning' : 'success', answer.still_listed ? 12000 : undefined);
+                notify(t(answer.not_told ? 'ownTailscale.notTold' : 'ownTailscale.disconnected'),
+                    answer.not_told ? 'warning' : 'success', answer.not_told ? 12000 : undefined);
             },
         });
     }

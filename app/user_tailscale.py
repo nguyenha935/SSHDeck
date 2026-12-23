@@ -542,8 +542,9 @@ def cancel_sign_in(user_id):
 
 
 def sign_out(user_id):
-    """Take SSHDeck out of the account's tailnet and erase what it kept there.
-    False when Tailscale could not be told, and so still lists the machine."""
+    """Sign SSHDeck out of the account's tailnet and erase what it kept of it.
+    Tailscale goes on listing the machine, as expired. False when it could not be
+    told, and the machine has not expired there."""
     told = _saved(user_id) is None
     if not told or user_id in _nodes:
         try:

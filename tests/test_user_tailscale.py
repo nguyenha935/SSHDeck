@@ -553,7 +553,7 @@ def test_the_page_signs_in_looks_and_leaves(tailscale, two_users):
     _id, other, _http = two_users['admin']
     assert ask(other, 'tailscale_state')['state'] == 'off'
     left = ask(page, 'tailscale_sign_out')
-    assert (left['state'], left['still_listed']) == ('off', False)
+    assert (left['state'], left['not_told']) == ('off', False)
 
 
 def test_the_page_is_told_why_not_and_how_often(tailscale, two_users, monkeypatch):

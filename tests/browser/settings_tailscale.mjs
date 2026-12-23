@@ -289,7 +289,7 @@ await withContext('§4', async (ctx) => {
 // ── §5 ──────────────────────────────────────────────────────────────────────
 await withContext('§5', async (ctx) => {
     const page = await openPage(ctx, { state: ON });
-    await answer(page, { tailscale_refresh: ON, tailscale_sign_out: { ...OFF, still_listed: true } });
+    await answer(page, { tailscale_refresh: ON, tailscale_sign_out: { ...OFF, not_told: true } });
     await show(page);
     await settle(page);
     await forget(page);
@@ -307,7 +307,7 @@ await withContext('§5', async (ctx) => {
         [['tailscale_sign_out'], 'warning', true]);
     await forget(page);
     await tell(page, ON);
-    await answer(page, { tailscale_sign_out: { ...OFF, still_listed: false } });
+    await answer(page, { tailscale_sign_out: { ...OFF, not_told: false } });
     await press(page, 'Disconnect');
     await page.click('#sessionConfirmAccept');
     await settle(page);
