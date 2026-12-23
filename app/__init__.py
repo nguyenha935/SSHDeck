@@ -26,6 +26,7 @@ from .app_settings import is_registration_enabled
 from .page_queue import count_page_queues
 from . import sftp_handler
 from .tailscale_ssh import user_can_use_tailscale_ssh
+from . import user_tailscale
 from .version import COPYRIGHT_NOTICE, notice_payload
 
 socketio = SocketIO()
@@ -259,6 +260,10 @@ def create_app():
             'registration_enabled': is_registration_enabled(),
             'tmux_enabled': config.TMUX_ENABLED,
             'tmux_default': config.TMUX_DEFAULT,
+            'own_tailscale_offered': user_tailscale.available(),
+            'own_tailscale_signed_in': (
+                current_user.is_authenticated
+                and user_tailscale.is_signed_in(current_user.id)),
             'tailscale_ssh_allowed': user_can_use_tailscale_ssh(current_user),
             # Every rendered page can show the licence notice without each
             # route having to remember to pass it.
@@ -526,6 +531,10 @@ def create_app():
                     cleanup_idle_sessions()
                 except Exception as e:
                     log_error(f"SSH cleanup error", error=str(e))
+                try:
+                    user_tailscale.stop_unused()
+                except Exception as e:
+                    log_error("Tailscale cleanup error", error=str(e))
 
         def guard_heartbeat_task():
             """Keep the single-worker claim live while this worker serves.

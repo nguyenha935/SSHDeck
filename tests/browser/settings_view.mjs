@@ -284,7 +284,7 @@ await withContext('§2', async (ctx) => {
     check('§2 ...the list says what each section is set to', await page.evaluate(() =>
         Object.fromEntries([...document.querySelectorAll('.sv-nav-value')].map(v => [v.dataset.value, v.textContent]))),
     { appearance: 'Glass Ops · English', terminal: '5000 lines · Standard', account: 'pwuser',
-        users: '0', sessions: '0 / 100', diagnostics: 'Off' });
+        tailscale: 'Not connected', users: '0', sessions: '0 / 100', diagnostics: 'Off' });
     check('§2 ...and covers the header and the dock',
         await onTop(page, [[20, 20], [200, 830]]), [true, true]);
     await page.tap('.sv-nav-item[data-section="terminal"]');
@@ -597,7 +597,7 @@ await withContext('§9', async (ctx) => {
             .filter(id => document.getElementById(id)),
         [...document.scripts].filter(script => script.src.includes('settings-admin.js')).length,
         SettingsView.section,
-    ]), [['appearance', 'terminal', 'account'], [], 0, 'appearance']);
+    ]), [['appearance', 'terminal', 'account', 'tailscale'], [], 0, 'appearance']);
     check('§9 what is stored on the device switches nothing on, and sends nothing', await page.evaluate(() =>
         [DeviceSettings.isAdmin(), DeviceSettings.perf(), DeviceSettings.attachReport(),
             DeviceSettings.keyboardLog(), typeof window.SSHDeckPerf,

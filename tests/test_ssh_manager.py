@@ -4,6 +4,7 @@ import socket
 import paramiko
 import pytest
 
+import config
 from app import ssh_manager
 from tests.accounts import account
 
@@ -270,6 +271,12 @@ class FakeSSHClient:
 
     def close(self):
         self.closed = True
+
+
+@pytest.fixture(autouse=True)
+def tailscale_login_is_on(monkeypatch):
+    """The connection asks for it itself, not only its handler."""
+    monkeypatch.setattr(config, 'TAILSCALE_SSH_ENABLED', True)
 
 
 @pytest.fixture(autouse=True)

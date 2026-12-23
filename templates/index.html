@@ -44,7 +44,7 @@
     <link rel="stylesheet" href="{{ url_for('static', filename='css/deck.css') }}?v=46">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/sftp-file-manager.css') }}?v=10">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/files-browser.css') }}?v=2">
-    <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=2">
+    <link rel="stylesheet" href="{{ url_for('static', filename='css/settings.css') }}?v=3">
 </head>
 <body data-theme="{{ theme|default('glass') }}">
     {% include '_brand_symbol.html' %}
@@ -545,6 +545,9 @@
                         <button type="button" class="sv-nav-item" data-section="appearance" aria-controls="sv-appearance"><svg class="icon sv-nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-palette"></use></svg><span class="sv-nav-label" data-i18n="settings.appearance">Appearance</span><span class="sv-nav-value" data-value="appearance"></span><svg class="icon sv-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-chevron-right"></use></svg></button>
                         <button type="button" class="sv-nav-item" data-section="terminal" aria-controls="sv-terminal"><svg class="icon sv-nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-square-terminal"></use></svg><span class="sv-nav-label" data-i18n="settings.terminal">Terminal</span><span class="sv-nav-value" data-value="terminal"></span><svg class="icon sv-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-chevron-right"></use></svg></button>
                         <button type="button" class="sv-nav-item" data-section="account" aria-controls="sv-account"><svg class="icon sv-nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-contact-round"></use></svg><span class="sv-nav-label" data-i18n="settings.account">Account</span><span class="sv-nav-value" data-value="account"></span><svg class="icon sv-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-chevron-right"></use></svg></button>
+                        {% if own_tailscale_offered %}
+                        <button type="button" class="sv-nav-item" data-section="tailscale" aria-controls="sv-tailscale"><svg class="icon sv-nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-link"></use></svg><span class="sv-nav-label">Tailscale</span><span class="sv-nav-value" data-value="tailscale"></span><svg class="icon sv-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-chevron-right"></use></svg></button>
+                        {% endif %}
                         {% if current_user.is_admin %}
                         <div class="sv-group" data-i18n="settings.groupAdmin">Administration</div>
                         <button type="button" class="sv-nav-item" data-section="users" aria-controls="sv-users"><svg class="icon sv-nav-icon" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-users"></use></svg><span class="sv-nav-label" data-i18n="admin.users">Users</span><span class="sv-nav-value" data-value="users"></span><svg class="icon sv-chevron" aria-hidden="true"><use href="{{ url_for('static', filename='icons/icons.svg') }}?v=8#icon-chevron-right"></use></svg></button>
@@ -639,6 +642,10 @@
                                 </div>
                             </form>
                         </section>
+                        {% if own_tailscale_offered %}
+                        <!-- Filled by settings-tailscale.js. -->
+                        <section class="sv-section" id="sv-tailscale" data-section="tailscale" aria-labelledby="settingsSectionTitle" hidden></section>
+                        {% endif %}
                         {% if current_user.is_admin %}
                         <section class="sv-section" id="sv-users" data-section="users" aria-labelledby="settingsSectionTitle" hidden>
                             <div class="sv-head">
@@ -1075,8 +1082,8 @@
                         <select id="authTypeSelect" class="form-control">
                             <option value="password" data-i18n="auth.password">Password</option>
                             <option value="key" data-i18n="connection.sshKey">SSH Key</option>
-                            {% if tailscale_ssh_allowed %}
-                            <option value="tailscale" data-i18n="connection.tailscaleSSH">Tailscale SSH</option>
+                            {% if tailscale_ssh_allowed or own_tailscale_signed_in %}
+                            <option value="tailscale" data-i18n="connection.tailscaleSSH"{% if not tailscale_ssh_allowed %} data-own{% endif %}>Tailscale SSH</option>
                             {% endif %}
                         </select>
                     </div>
@@ -1262,7 +1269,7 @@
                             <select id="profileEditorAuthType" class="form-control">
                                 <option value="password" data-i18n="auth.password">Password</option>
                                 <option value="key" data-i18n="connection.sshKey">SSH Key</option>
-                                {% if tailscale_ssh_allowed %}<option value="tailscale" data-i18n="connection.tailscaleSSH">Tailscale SSH</option>{% endif %}
+                                {% if tailscale_ssh_allowed or own_tailscale_signed_in %}<option value="tailscale" data-i18n="connection.tailscaleSSH"{% if not tailscale_ssh_allowed %} data-own{% endif %}>Tailscale SSH</option>{% endif %}
                             </select>
                         </div>
                         <div class="form-group hidden" id="profileEditorKeyGroup">
@@ -1933,13 +1940,13 @@
          gates render this template with a plain substitution that cannot
          evaluate Jinja expressions, and a computed src would reach them as an
          empty one. -->
-    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=15"></script>
-{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=15"></script>
-{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=15"></script>
-{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=15"></script>
-{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=15"></script>
-{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=15"></script>
-{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="15"></script>
+    <script src="{{ url_for('static', filename='js/i18n/en.js') }}?v=16"></script>
+{% if lang == 'vi' %}    <script src="{{ url_for('static', filename='js/i18n/vi.js') }}?v=16"></script>
+{% elif lang == 'de' %}    <script src="{{ url_for('static', filename='js/i18n/de.js') }}?v=16"></script>
+{% elif lang == 'fr' %}    <script src="{{ url_for('static', filename='js/i18n/fr.js') }}?v=16"></script>
+{% elif lang == 'es' %}    <script src="{{ url_for('static', filename='js/i18n/es.js') }}?v=16"></script>
+{% elif lang == 'zh' %}    <script src="{{ url_for('static', filename='js/i18n/zh.js') }}?v=16"></script>
+{% endif %}    <script src="{{ url_for('static', filename='js/i18n.js') }}?v=52" data-i18n-version="16"></script>
 
     <!-- Data, not code: the policy (app/__init__.py) runs no inline script. app.js shows them. -->
     <script type="application/json" id="flashedMessages">{{ get_flashed_messages(with_categories=true) | tojson }}</script>
@@ -1961,16 +1968,17 @@
     <script src="{{ url_for('static', filename='js/browser-filesystem.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/files-browser.js') }}?v=4"></script>
     <script src="{{ url_for('static', filename='js/sftp-file-manager.js') }}?v=23"></script>
-    <script src="{{ url_for('static', filename='js/app.js') }}?v=114"></script>
+    <script src="{{ url_for('static', filename='js/app.js') }}?v=115"></script>
     <script src="{{ url_for('static', filename='js/perf-probe.js') }}?v=3"></script>
     <script src="{{ url_for('static', filename='js/header-menus.js') }}?v=14"></script>
     <!-- After header-menus.js and app.js: Settings opens from the account menu
          and reads the scrollback app.js has set (settings-view.js). -->
-    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=3"></script>
-    <!-- The administration sections: an administrator's page only, after the
+    <script src="{{ url_for('static', filename='js/settings-view.js') }}?v=4"></script>
+{% if own_tailscale_offered %}    <script src="{{ url_for('static', filename='js/settings-tailscale.js') }}?v=1"></script>
+{% endif %}    <!-- The administration sections: an administrator's page only, after the
          view whose events they follow. The server refuses /admin/api/* to
          anyone else regardless. -->
-{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=3"></script>
+{% if current_user.is_admin %}    <script src="{{ url_for('static', filename='js/settings-admin.js') }}?v=4"></script>
 {% endif %}    <!-- After header-menus.js: it owns #mobileMoreBtn's listeners, and this
          module MOVES that button into the touch action row. Binding first means
          the listener travels with the node. -->

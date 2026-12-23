@@ -1,11 +1,63 @@
-# Tailscale SSH deployment and security
+# Tailscale
+
+There are two, and they have nothing to do with each other:
+
+- [**A Tailscale of one's own**](#a-tailscale-of-ones-own): any account connects its own
+  Tailscale in Settings and reaches the machines in it. Nothing to set up on the
+  server.
+- [**The server's Tailscale**](#the-servers-tailscale): the machine SSHDeck runs on
+  is in a tailnet, and administrators and allowed accounts use its identity.
+
+## A Tailscale of one's own
+
+*Settings → Tailscale → Connect Tailscale* opens Tailscale's own login page. After
+the login SSHDeck is a machine in that account's tailnet, named
+`sshdeck-<username>`, and the page lists the others. A connection to one of them,
+by its name, its full name or its address, goes through that tailnet: terminals,
+Files, file transfers and jump hosts, with a password, a key or *Tailscale SSH*.
+
+- **Only that account uses it.** Each connected account has a `tailscaled` of its
+  own, with its files in `DATA_DIR/users/user_<id>/tailscale`. Another account
+  cannot reach through it, and the account gets nothing of the server's networks
+  by it: a host that is not in its tailnet is decided by the
+  [usual rule](hosting.md#security-boundary).
+- **Nobody in the tailnet reaches the server.** The machine refuses every incoming
+  connection, and Tailscale's remote configuration is off.
+- **It speaks Tailscale's protocols only.** `tailscaled` connects to the
+  addresses the tailnet names for its machines and relays, and the tailnet's owner
+  can name one in the server's network. Nothing but WireGuard and relay traffic
+  goes there. If that is too much, close those networks to the server's outgoing
+  traffic or set `USER_TAILSCALE_MAX=0`.
+- **Whoever runs the server can use the connection**, as they can use everything
+  else SSHDeck holds. The page says so before the login. To limit it, give
+  `sshdeck-<username>` few rights in the tailnet's access controls; SSH to the
+  machines is all it needs.
+- It runs while a connection uses it, rests five minutes after the last one, and
+  starts again by itself, which takes a few seconds.
+- *Disconnect* closes what goes through it, signs the machine out of the tailnet
+  and deletes its files. Deleting the account does the same; locking it stops the
+  connection and keeps the login.
+- A tailnet's rules can want each Tailscale SSH login confirmed in a browser
+  (`check`, as a new tailnet's do). SSHDeck then shows a button that opens the
+  page, and waits three minutes.
+- When the login ends (Tailscale's key expiry, 180 days by default, or the machine
+  was removed there), the page asks to sign in again.
+
+It runs on Linux and needs `tailscaled` on the `PATH`, no privileges and no
+network device. The Docker image has it. `USER_TAILSCALE_MAX`
+([configuration](configuration.md)), also in *Settings → System*, sets how many
+accounts may be connected at once, and `0` turns it off. The server must reach
+`controlplane.tailscale.com` and Tailscale's relays over HTTPS; `HTTPS_PROXY` is
+passed on.
+
+## The server's Tailscale
 
 SSHDeck can authenticate to a target with the Tailscale identity of the machine
 or container running SSHDeck. The browser user does not provide a password or a
 private SSH key. The target must have Tailscale SSH enabled with
 `tailscale set --ssh`, and the tailnet policy must authorize the SSHDeck node.
 
-## Shared identity security model
+### Shared identity security model
 
 Tailscale sees the SSHDeck node, not the individual SSHDeck account that clicked
 Connect. Therefore every SSHDeck user authorized for this feature shares the
@@ -39,7 +91,7 @@ audit log with the SSHDeck username, target, remote username, client IP, and the
 `shared-node` identity marker. An attempt recognised only when the server
 answered has no client IP in its entry.
 
-## SSHDeck configuration
+### SSHDeck configuration
 
 Tailscale SSH is off by default. Enable it explicitly:
 
@@ -56,7 +108,7 @@ usernames. Empty target or remote-user allowlists add no extra restriction;
 they do not bypass Tailscale policy. Target matching is exact and
 case-insensitive, while remote OS usernames are exact and case-sensitive.
 
-## Example tailnet policy
+### Example tailnet policy
 
 Adapt tags, targets, and users to the deployment. This intentionally grants the
 SSHDeck tag only SSH access to tagged servers:
@@ -85,7 +137,7 @@ SSHDeck tag only SSH access to tagged servers:
 }
 ```
 
-## Docker sidecar with persistent state
+### Docker sidecar with persistent state
 
 The sidecar is a separate Tailscale container that shares its network namespace
 with SSHDeck. Its `/var/lib/tailscale` volume preserves node registration across
@@ -93,7 +145,7 @@ container updates and restarts. Publish the SSHDeck port on the Tailscale servic
 because `network_mode: service:tailscale` gives both containers one network
 namespace.
 
-### Safe first-time setup
+#### Safe first-time setup
 
 Do not enable Tailscale SSH on a fresh, publicly reachable SSHDeck database. The
 first SSHDeck account ever registered becomes an administrator, and administrators
@@ -116,7 +168,7 @@ Do not set `REGISTRATION_ENABLED=False` before the first account exists. If you
 want an environment-level fallback in addition to the saved Admin Panel
 setting, add it only after the administrator bootstrap is complete.
 
-### Homelab Compose example
+#### Homelab Compose example
 
 This example follows the repository's existing homelab defaults: it permits
 browser origins with `CORS_ORIGINS=*` and allows non-TLS HTTP cookies. Use it

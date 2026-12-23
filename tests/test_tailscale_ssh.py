@@ -76,7 +76,7 @@ def test_profile_launch_authorization_tracks_target_policy(monkeypatch):
         targets=('tiny-server',),
         remote_users=('root',),
     )
-    user = SimpleNamespace(is_admin=True, username='admin')
+    user = SimpleNamespace(id=1, is_admin=True, username='admin')
 
     assert profile_is_authorized_for_launch(user, {
         'auth_type': 'tailscale',

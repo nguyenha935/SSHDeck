@@ -45,6 +45,7 @@ Admin settings can override registration, capacity, timeout and rate-limit defau
 | `TAILSCALE_SSH_ALLOWED_SSHDECK_USERS` | No | - | Comma-separated non-admin SSHDeck usernames allowed to use Tailscale SSH |
 | `TAILSCALE_SSH_ALLOWED_TARGETS` | No | - | Optional comma-separated exact host/IP allowlist for Tailscale SSH targets |
 | `TAILSCALE_SSH_ALLOWED_REMOTE_USERS` | No | - | Optional comma-separated exact remote OS username allowlist for Tailscale SSH |
+| `USER_TAILSCALE_MAX` | No | `10` | Accounts that may be connected to a [Tailscale of their own](tailscale-ssh.md#a-tailscale-of-ones-own) at once, about 40 MB of memory each. `0` offers none. Also in Settings → System. Needs Linux and `tailscaled` on the `PATH`; the Docker image has it |
 | `MAX_DOWNLOAD_SIZE` | No | `104857600` | Maximum file download size in bytes (100 MB) |
 | `MAX_ZIP_DOWNLOAD_SIZE` | No | `524288000` | Maximum size of the files in one ZIP folder download, in bytes, before compression (500 MB) |
 | `MAX_DOWNLOADS_PER_USER` | No | `4` | Downloads one account may have running at once |

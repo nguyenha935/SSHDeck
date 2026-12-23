@@ -25,7 +25,7 @@ from .ssh_target import (Account, ErrorText, address_refusal,
 from .page_queue import keep_within_limit
 from .storage_utils import LimitExceeded, check_text, storage_lock
 from .transfer_registry import TransferLimitExceeded, transfer_registry
-from . import connection_pool, downloads
+from . import connection_pool, downloads, user_lifecycle, user_tailscale
 import json
 import os
 import posixpath
@@ -34,6 +34,22 @@ import threading
 from datetime import datetime, timezone
 from pathlib import Path
 import config
+
+
+def _shared_login_refusal(user, host, port, username, via_jump=False):
+    """Why a Tailscale login may not use the server's own identity; every answer
+    goes to the audit log.
+
+    None also for a host that can be in the account's own tailnet. The
+    connection finds out which of the two it is, and asks the same rule before
+    it uses the server's (ssh_manager._build_transport).
+    """
+    if not via_jump and user_tailscale.may_have(user.id, host):
+        return None
+    error = validate_tailscale_ssh_access(user, host, username)
+    log_tailscale_ssh_usage(user.username, host, port, username, request.remote_addr,
+                            allowed=error is None, error=error)
+    return error
 
 
 def _validate_ssh_params(account, host, port, username, allow_internal=False):
@@ -661,11 +677,8 @@ def handle_ssh_connect(data, current_user=None):
             return
 
         if auth_type == 'tailscale':
-            access_error = validate_tailscale_ssh_access(current_user, host, username)
-            log_tailscale_ssh_usage(
-                current_user.username, host, port, username, request.remote_addr,
-                allowed=access_error is None, error=access_error
-            )
+            access_error = _shared_login_refusal(
+                current_user, host, port, username, via_jump=bool(proxy_jump))
             if access_error:
                 emit_error(access_error)
                 return
@@ -861,6 +874,14 @@ def handle_ssh_connect(data, current_user=None):
         # current_user after it takes a connection again
         # (models.release_db_connection).
         release_db_connection()
+
+        # A host without tmux may get one first, which can take a while, and
+        # Tailscale can want the login confirmed: the page shows that instead
+        # of a bare connect counter.
+        def on_progress(stage, **details):
+            emit('ssh_connect_progress', {
+                'client_request_id': client_request_id, 'stage': stage, **details})
+
         transport_params = dict(
             account=account,
             host=host,
@@ -881,7 +902,7 @@ def handle_ssh_connect(data, current_user=None):
             session_id = reattach_session_id
             _swapped, error = ssh_manager.reconnect_live_session(
                 session_id, socketio, current_app._get_current_object(),
-                **transport_params)
+                on_progress=on_progress, **transport_params)
         else:
             session_id, error = ssh_manager.create_ssh_connection(
                 **transport_params,
@@ -890,10 +911,7 @@ def handle_ssh_connect(data, current_user=None):
                 startup_commands='' if reconnect_tmux_name else startup_commands,
                 display_name=display_name,
                 session_id=reattach_session_id,
-                # A host without tmux may get one first, which can take a while;
-                # the page shows that instead of a bare connect counter.
-                on_progress=lambda stage: emit('ssh_connect_progress', {
-                    'client_request_id': client_request_id, 'stage': stage}),
+                on_progress=on_progress,
             )
 
         if password:
@@ -1147,13 +1165,8 @@ def handle_ssh_reconnect(data, current_user=None):
                 emit_failure(f'SSH key error: {key_error}', 'key_error')
                 return
         elif auth_type == 'tailscale':
-            access_error = validate_tailscale_ssh_access(
-                current_user, db_session.host, db_session.username)
-            log_tailscale_ssh_usage(
-                current_user.username, db_session.host, db_session.port,
-                db_session.username, request.remote_addr,
-                allowed=access_error is None, error=access_error
-            )
+            access_error = _shared_login_refusal(
+                current_user, db_session.host, db_session.port, db_session.username)
             if access_error:
                 emit_failure(access_error, 'unauthorized')
                 return
@@ -1214,6 +1227,10 @@ def handle_ssh_reconnect(data, current_user=None):
                     # the session it replaces used; a None keeps the shipped
                     # invoke_shell fallback.
                     login_shell=live.get('login_shell'),
+                    on_progress=lambda stage, **details: socketio.emit(
+                        'ssh_connect_progress',
+                        {'session_id': session_id, 'stage': stage, **details},
+                        to=client_sid),
                 )
                 local_key_content = local_password = None
                 if not swapped:
@@ -2008,7 +2025,8 @@ def handle_save_profile(data, current_user=None):
         host = data.get('host')
         username = data.get('username')
 
-        if auth_type == 'tailscale':
+        if auth_type == 'tailscale' and not user_tailscale.may_have(
+                current_user.id, str(host)):
             access_error = validate_tailscale_ssh_access(current_user, host, username)
             if access_error:
                 return {'success': False, 'error': access_error}
@@ -3759,3 +3777,79 @@ def handle_cancel_transfer(data, current_user=None):
         }, room=owner_sid or f'user_{current_user.id}')
 
     return {'success': bool(cancelled)}
+
+
+# ── Settings → Tailscale: the account's own tailnet (user_tailscale.py) ──────
+
+# Each of these can start a process.
+TAILSCALE_RATELIMIT = '20 per minute'
+
+
+def _own_tailscale(current_user, act):
+    """Do one thing with the account's own Tailscale. The answer is what the
+    page then shows, with the `error` if it did not work out."""
+    user_id = current_user.id
+    if check_socket_rate_limit(user_id, 'tailscale', TAILSCALE_RATELIMIT):
+        return {**user_tailscale.describe(user_id),
+                'error': 'Too many attempts. Please wait a minute.', 'code': 'rate_limited'}
+    username = current_user.username
+    release_db_connection()
+    try:
+        act(user_id, username)
+        return user_tailscale.describe(user_id)
+    except user_tailscale.NotReached as failure:
+        return {**user_tailscale.describe(user_id),
+                'error': failure.error, **failure.error.details}
+    except Exception as error:
+        log_error("Own Tailscale failed", user=username, error=str(error))
+        return {**user_tailscale.describe(user_id),
+                'error': user_tailscale.NO_ANSWER, **user_tailscale.NO_ANSWER.details}
+
+
+@socketio.on('tailscale_state')
+@socket_login_required
+def handle_tailscale_state(data=None, current_user=None):
+    """The account's own Tailscale as last seen; starts nothing."""
+    return user_tailscale.describe(current_user.id)
+
+
+@socketio.on('tailscale_refresh')
+@socket_login_required
+def handle_tailscale_refresh(data=None, current_user=None):
+    """The machines in the account's own tailnet, as they are now."""
+    return _own_tailscale(current_user, lambda user_id, _name: user_tailscale.refresh(user_id))
+
+
+@socketio.on('tailscale_sign_in')
+@socket_login_required
+def handle_tailscale_sign_in(data=None, current_user=None):
+    """Begin to connect the account's own tailnet: answers with the login page."""
+    return _own_tailscale(current_user, user_tailscale.sign_in)
+
+
+@socketio.on('tailscale_cancel')
+@socket_login_required
+def handle_tailscale_cancel(data=None, current_user=None):
+    """Stop waiting for that login."""
+    return _own_tailscale(current_user,
+                          lambda user_id, _name: user_tailscale.cancel_sign_in(user_id))
+
+
+@socketio.on('tailscale_sign_out')
+@socket_login_required
+def handle_tailscale_sign_out(data=None, current_user=None):
+    """Disconnect the account's own tailnet and what is open through it.
+    `still_listed` when Tailscale could not be told and goes on showing SSHDeck
+    among the account's machines."""
+    left = []
+
+    def leave(user_id, username):
+        left.append(user_lifecycle.leave_own_tailnet(user_id, socketio))
+        log_info("An account disconnected its own Tailscale", user=username)
+
+    answer = _own_tailscale(current_user, leave)
+    if left:
+        socketio.emit('tailscale_changed', answer, room=f'user_{current_user.id}',
+                      skip_sid=request.sid)
+        answer = {**answer, 'still_listed': not left[0]}
+    return answer

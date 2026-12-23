@@ -49,4 +49,4 @@ Source installations default to a `data` directory beside `config.py`; Docker us
 4. Optionally save a profile and select a post-connect action.
 5. Connect. Persistence keeps the session in tmux on the remote host; if the host has no tmux, SSHDeck provides one when you connect (see [persistent sessions](workflows.md#persistent-sessions)).
 
-Tailscale SSH has separate authorization and deployment requirements: follow the [Tailscale guide](tailscale-ssh.md) before enabling it.
+To reach the machines in your own Tailscale, connect it in *Settings → Tailscale*. Tailscale SSH with the server's identity has separate authorization and deployment requirements: follow the [Tailscale guide](tailscale-ssh.md) before enabling it.

@@ -4,6 +4,9 @@ Every account's connections leave from this server, so they arrive with the
 server's place in its private networks: its LAN, its own loopback, its tailnet.
 That place belongs to the operator. An account has it when an administrator
 gave it (`private_network`); every other account reaches public addresses only.
+
+An account can also have a tailnet of its own (user_tailscale.py). A host in that
+one is reached through it, whatever the account may do in the server's networks.
 """
 
 import ipaddress
@@ -139,6 +142,12 @@ def _carried_ipv4(address):
     return address.ipv4_mapped or address.sixtofour or (address.teredo or (0, None))[1]
 
 
+def is_tailnet_address(host):
+    """Whether `host` is written as an address of Tailscale's."""
+    address = _address(host)
+    return address is not None and any(address in network for network in _TAILNET)
+
+
 def ip_is_internal(address, allow_tailnet=False):
     """True if an IP address is not a public one.
 
@@ -198,6 +207,14 @@ def address_refusal(account, host, allow_tailnet=False):
     """Why `account` may not connect to `host`, or None as far as that shows
     without a lookup: the caller holds a database connection, and a name server
     may take its time. open_checked_socket gives the full answer."""
+    from . import user_tailscale
+    if user_tailscale.may_have(account.id, host):
+        return None
+    return _server_refusal(account, host, allow_tailnet)
+
+
+def _server_refusal(account, host, allow_tailnet):
+    """address_refusal for a connection from the server's own networks."""
     if not account.public_only:
         return None
     address = _address(host)
@@ -206,19 +223,31 @@ def address_refusal(account, host, allow_tailnet=False):
     return account.refusal if refused else None
 
 
-def open_checked_socket(account, host, port, timeout, allow_tailnet=False):
-    """A TCP connection to `host` for an account that may reach public addresses
+def open_checked_socket(account, host, port, timeout, allow_tailnet=False,
+                        shared_login_refusal=None):
+    """A connection to `host`: through the account's own tailnet when the host is
+    in it, else a TCP connection for an account that may reach public addresses
     only, or None for one that may go anywhere (the SSH client then connects by
     itself).
+
+    `shared_login_refusal` is why a Tailscale login may not use the server's own
+    identity: then only the account's own tailnet is left.
 
     The name is resolved once, and refused if ANY of its addresses is internal.
     The next address is tried when one does not answer.
     """
-    if not account.public_only:
-        return None
-    refusal = address_refusal(account, host, allow_tailnet)
+    from . import user_tailscale
+    refusal = shared_login_refusal or _server_refusal(account, host, allow_tailnet)
+    if user_tailscale.may_have(account.id, host):
+        try:
+            return user_tailscale.connect(account.id, host, port, timeout)
+        except user_tailscale.NotReached as failure:
+            if failure.known or refusal:
+                raise
     if refusal:
         raise TargetRefused(refusal)
+    if not account.public_only:
+        return None
     if _address(host) is None and not account.trusted and not allow_tailnet:
         # As a full name: the server's own search domain is the operator's.
         host = host.strip().rstrip('.') + '.'

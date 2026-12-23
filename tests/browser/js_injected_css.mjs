@@ -112,7 +112,7 @@ const base = `http://127.0.0.1:${server.address().port}`;
     console.log('--- the CSS no longer ships from JavaScript ---');
     const files = ['sftp-file-manager.js', 'files-browser.js', 'perf-probe.js', 'session-manager.js',
                    'header-menus.js', 'app.js', 'device-settings.js', 'settings-view.js',
-                   'settings-admin.js'];
+                   'settings-admin.js', 'settings-tailscale.js'];
     for (const f of files) {
         const src = fs.readFileSync(path.join(ROOT, 'static/js', f), 'utf8');
         check(`${f}: no <style> element built at runtime`,
@@ -220,7 +220,8 @@ const base = `http://127.0.0.1:${server.address().port}`;
         ['css/files-browser.css', 2],
         // New: Settings (owner ruling 2026-10-05).
         // v2: the administration sections.
-        ['css/settings.css', 2],
+        // v3: two buttons of a row wrap (Tailscale).
+        ['css/settings.css', 3],
         // v28: owner batch (terminal-manager untouched by P1 D1-D3,
         // re-pinned to the served version).
         // v29: P1 steps S1/S3-S8 -- strict scrollback sanitizer, wheel sign fix,
@@ -456,9 +457,12 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v2: the dialog binding moved to settings-view.js.
         ['js/device-settings.js', 2],
         // v2: it announces open / section / close for settings-admin.js.
-        ['js/settings-view.js', 3],
+        // v4: it shares the two builders settings-admin.js had to itself.
+        ['js/settings-view.js', 4],
+        // New: a tailnet of the account's own.
+        ['js/settings-tailscale.js', 1],
         // New: the administration sections; an administrator's page only.
-        ['js/settings-admin.js', 3],
+        ['js/settings-admin.js', 4],
         // v11: S17 FIX 4d completion -- the insert-at-prompt write routes through
         // window.emitTerminalInput, so it is no longer swallowed by tmux copy
         // mode. v10 is RELEASED, so the pin must move or the fix ships invisibly.
@@ -662,7 +666,9 @@ const base = `http://127.0.0.1:${server.address().port}`;
         // v107: the connect counter says when tmux is being installed.
         // v108: the drop overlay leaves with a file drag that was not dropped.
         // v109: Send never focuses the composer.
-        ['js/app.js', 114],
+        // v115: hosts in the account's own tailnet; a Tailscale login that wants
+        // confirming.
+        ['js/app.js', 115],
         // v9: 0209f10 raise. v10: P1 D2 trigger-anchored More-sheet position
         // (top = trigger.bottom+1, bottom auto, measured maxHeight) — Entry 27 R4.
         // v14: the theme and language pickers moved to Settings.

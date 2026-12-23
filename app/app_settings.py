@@ -33,6 +33,8 @@ SETTINGS = {
                               'min': 1, 'max': 1000},
     'max_views_per_session': {'type': 'int', 'config': 'MAX_VIEWS_PER_SESSION',
                               'min': 1, 'max': 64},
+    'user_tailscale_max': {'type': 'int', 'config': 'USER_TAILSCALE_MAX',
+                           'min': 0, 'max': 1000},
     'session_timeout': {'type': 'int', 'config': 'SESSION_TIMEOUT',
                         'min': 120, 'max': 7 * 24 * 3600, 'unit': 'seconds'},
     'ssh_connect_ratelimit': {'type': 'rate', 'config': 'RATELIMIT_SSH_CONNECT'},

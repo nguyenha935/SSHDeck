@@ -6,6 +6,9 @@ from cryptography.hazmat.primitives.asymmetric import dsa, ec, ed25519, rsa
 
 os.environ.setdefault('SECRET_KEY', 'test-secret-key-for-unit-tests-only')
 os.environ['DEBUG'] = 'True'
+# Not the machine's own tailscaled, if it has one; tests/test_user_tailscale.py
+# brings a stand-in.
+os.environ['USER_TAILSCALE_MAX'] = '0'
 
 
 @pytest.fixture

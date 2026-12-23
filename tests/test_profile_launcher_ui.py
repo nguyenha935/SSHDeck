@@ -95,7 +95,8 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         "filename='css/files-browser.css'": '?v=2',
         # New: Settings, every setting in one place (owner ruling 2026-10-05).
         # v2: the administration sections (users, sessions, audit, system).
-        "filename='css/settings.css'": '?v=2',
+        # v3: two buttons of a row wrap (Tailscale).
+        "filename='css/settings.css'": '?v=3',
         # v36: W13-A4 session.legacyTmuxLocale / .legacyTmuxLocaleShort keys
         # in all six locales.
         # v37: W13-B5 session.reconnectRetainBody key in all six locales.
@@ -263,7 +264,7 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # v105: the keypad, Notes and its splitter are chrome, not a resize.
         # v108: the drop overlay leaves with a file drag that was not dropped.
         # v109: Send never focuses the composer.
-        "filename='js/app.js'": '?v=114',
+        "filename='js/app.js'": '?v=115',
         # v18: the Files browser hooks (expand, delegated render and menu, the
         # selection kept by name across a relist, one toast per error).
         # v19: the [SFTP]/[FM] console lines are gone.
@@ -286,9 +287,12 @@ def test_merged_profile_frontend_assets_have_distinct_cache_versions():
         # New: Settings (owner ruling 2026-10-05). After header-menus.js and
         # app.js, whose scrollback it reads.
         # v2: it announces open / section / close for settings-admin.js.
-        "filename='js/settings-view.js'": '?v=3',
+        # v4: it shares the two builders settings-admin.js had to itself.
+        "filename='js/settings-view.js'": '?v=4',
+        # New: a tailnet of the account's own; where the server offers one.
+        "filename='js/settings-tailscale.js'": '?v=1',
         # New: the administration sections; an administrator's page only.
-        "filename='js/settings-admin.js'": '?v=3',
+        "filename='js/settings-admin.js'": '?v=4',
         # Extracted from a 146-line inline <script> in index.html. Inline script
         # cannot be cache-busted at all -- it ships inside the cached HTML -- so
         # pinning it is the point of moving it out.
