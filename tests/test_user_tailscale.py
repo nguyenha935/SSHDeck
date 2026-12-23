@@ -157,8 +157,9 @@ def test_the_tailnet_cannot_come_back_through_it(tailscale, monkeypatch):
     assert name['Hostname'] == 'sshdeck-user2'
     for environment in tailscale.log(2, 'environment'):
         assert set(environment) <= {'HOME', 'PATH', 'LC_CTYPE', 'TS_PARENT_DEATH_FD',
-                                    'TS_DISABLE_PORTMAPPER', 'http_proxy', 'https_proxy',
-                                    'no_proxy', 'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
+                                    'TS_DISABLE_PORTMAPPER', 'TS_USE_CACHED_NETMAP',
+                                    'http_proxy', 'https_proxy', 'no_proxy',
+                                    'HTTP_PROXY', 'HTTPS_PROXY', 'NO_PROXY'}
     assert all('--tun=userspace-networking' in started
                for started in tailscale.log(2, 'started'))
 

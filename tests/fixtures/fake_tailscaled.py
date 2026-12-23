@@ -8,6 +8,9 @@ runs:
 
 A connection to 100.101.4.7 goes to this machine's own port 40022, whatever port
 was asked for. What it was started with and told goes to log.jsonl.
+
+Started again it needs a moment to learn the tailnet from Tailscale. Until then
+it has no state or, with its cache, is running in a tailnet without machines.
 """
 import argparse
 import http.server
@@ -17,6 +20,7 @@ import socket
 import socketserver
 import sys
 import threading
+import time
 from pathlib import Path
 
 HERE = Path(__file__).parent
@@ -30,6 +34,9 @@ options = options.parse_args()
 state_file = Path(options.statedir) / 'tailscaled.state'
 account = Path(options.statedir).parent.name.removeprefix('user_')
 asked_to_sign_in = []
+knows_the_tailnet = time.monotonic() + (0.3 if state_file.exists() else 0)
+has_cache = os.environ.get('TS_USE_CACHED_NETMAP') != 'false'
+connected = threading.Event()
 
 
 def note(**entry):
@@ -48,19 +55,23 @@ def backend_state():
         asked_to_sign_in.clear()
     if tailnet.get('ended') or not state_file.exists():
         return 'NeedsLogin'
-    return 'NeedsMachineAuth' if tailnet.get('unapproved') else 'Running'
+    if time.monotonic() < knows_the_tailnet:
+        return 'Running' if has_cache else 'NoState'
+    if tailnet.get('unapproved'):
+        return 'NeedsMachineAuth'
+    return 'Running' if connected.is_set() else 'Starting'
 
 
 def status():
     state = backend_state()
     answer = {'BackendState': state, 'MagicDNSSuffix': '', 'Self': {}, 'Peer': None, 'User': None,
               'AuthURL': 'https://login.tailscale.com/a/0123' if asked_to_sign_in else ''}
-    if state == 'Running':
+    if state in ('Starting', 'Running'):
         answer.update(
             MagicDNSSuffix=SUFFIX, User={'7': {'LoginName': 'an@example.com'}},
-            Self={'UserID': 7, 'DNSName': f'sshdeck-an.{SUFFIX}.',
+            Self={'UserID': 7, 'DNSName': f'sshdeck-an.{SUFFIX}.', 'InNetworkMap': True,
                   'TailscaleIPs': ['100.101.4.1']},
-            Peer={f'nodekey:{name}': {
+            Peer=None if time.monotonic() < knows_the_tailnet else {f'nodekey:{name}': {
                 'DNSName': f"{name if '.' in name else f'{name}.{SUFFIX}'}.",
                 'TailscaleIPs': [machine['ip']], 'Online': machine.get('online', True),
                 **({'sshHostKeys': ['ssh-ed25519 AAAA']} if machine.get('ssh') else {}),
@@ -100,6 +111,7 @@ class Answer(http.server.BaseHTTPRequestHandler):
 
     def dial(self, address, port):
         self.close_connection = True
+        connected.set()
         tailnet = world()
         machine = next((machine for machine in tailnet.get('machines', {}).values()
                         if machine['ip'] == address and not machine.get('gone')), None)

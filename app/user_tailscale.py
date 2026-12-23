@@ -118,8 +118,12 @@ class _Node:
             self.process = subprocess.Popen(
                 [shutil.which('tailscaled'), '--tun=userspace-networking', '--port=0',
                  f'--statedir={self.folder}', f'--socket={self.api}', '--no-logs-no-support'],
+                # Without its cache of the tailnet: started from that, it says
+                # it is running before Tailscale has told it which machines
+                # there are.
                 env={**environment, 'HOME': str(self.folder),
-                     'TS_PARENT_DEATH_FD': str(held), 'TS_DISABLE_PORTMAPPER': 'true'},
+                     'TS_PARENT_DEATH_FD': str(held), 'TS_DISABLE_PORTMAPPER': 'true',
+                     'TS_USE_CACHED_NETMAP': 'false'},
                 cwd=self.folder, pass_fds=(held,), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         finally:
@@ -166,11 +170,11 @@ class _Node:
         self.ask('PATCH', 'prefs', {**settings, **{f'{name}Set': True for name in settings}})
 
     def status(self):
-        """Its status, once it knows whether it is signed in."""
+        """Its status, once it knows the tailnet or that it is in none."""
         deadline = time.monotonic() + START_SECONDS
         while True:
             status = self.ask('GET', 'status')
-            if status['BackendState'] in ('Running', 'NeedsLogin', 'NeedsMachineAuth'):
+            if _joined(status) or status['BackendState'] in ('NeedsLogin', 'NeedsMachineAuth'):
                 return status
             if time.monotonic() > deadline:
                 raise NotReached(NO_ANSWER)
@@ -342,10 +346,17 @@ def _saved(user_id):
         return None
 
 
+def _joined(status):
+    """Whether tailscaled is in a tailnet and knows its machines. It is
+    'Starting' until something connects through it, which works by then."""
+    return (status['BackendState'] in ('Starting', 'Running')
+            and (status.get('Self') or {}).get('InNetworkMap', False))
+
+
 def _save(node, status):
     """Keep what the pages show of the tailnet, for while tailscaled rests."""
     before = _saved(node.user_id)
-    if status['BackendState'] == 'Running':
+    if _joined(status):
         own = status['Self']
         user = (status.get('User') or {}).get(str(own.get('UserID'))) or {}
         suffix = (status.get('MagicDNSSuffix') or '').lower()
@@ -418,7 +429,7 @@ def connect(user_id, host, port, timeout):
         with _in_use(user_id) as node:
             status = node.status()
             _save(node, status)
-            if status['BackendState'] != 'Running':
+            if not _joined(status):
                 raise NotReached(SIGNED_OUT)
             machine = _find(_saved(user_id), host)
             known = machine is not None
@@ -475,12 +486,12 @@ def sign_in(user_id, username):
             if status['BackendState'] == 'NeedsLogin':
                 node.ask('POST', 'login-interactive')
             deadline = time.monotonic() + START_SECONDS
-            while status['BackendState'] != 'Running' and _progress(status) is None:
+            while not _joined(status) and _progress(status) is None:
                 if time.monotonic() > deadline:
                     raise NotReached(NO_ANSWER)
                 time.sleep(0.2)
                 status = node.ask('GET', 'status')
-            if status['BackendState'] == 'Running':
+            if _joined(status):
                 _save(node, status)
             else:
                 node.waiting = _progress(status)
@@ -506,7 +517,7 @@ def _await_sign_in(node, username):
             return  # done, called off or ended
         try:
             status = node.ask('GET', 'status')
-            if status['BackendState'] == 'Running':
+            if _joined(status):
                 _save(node, status)
                 node.waiting = None
                 log_info("An account connected its own Tailscale", user=username)
