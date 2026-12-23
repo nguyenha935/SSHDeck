@@ -12,6 +12,10 @@ This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   encrypted on the server and never sent back to the browser. Such a profile
   connects in one tap, and its sessions reconnect (and come back after a
   restart) without asking again.
+- **A Tailscale of one's own.** Settings → Tailscale connects the account's own
+  tailnet; the machines in it are listed and reached through it, by that account
+  only. The Docker image brings `tailscaled` (about 40 MB); `USER_TAILSCALE_MAX`,
+  also in Settings → System, limits how many accounts are connected at once.
 - **Allow private network** in Settings → Users, for an account that is not an
   administrator.
 - **Sign out other devices** in Settings → Account ends every other login of the

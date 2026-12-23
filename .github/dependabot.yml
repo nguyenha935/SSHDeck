@@ -88,6 +88,35 @@ updates:
         update-types:
           - "version-update:semver-major"
 
+  # The images the Dockerfile is built from: Tailscale's, pinned by digest, from
+  # which it takes tailscaled. Python's tag moves by itself within 3.11, and
+  # another Python is a decision, not an update.
+  - package-ecosystem: "docker"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+      time: "09:30"
+      timezone: "Asia/Ho_Chi_Minh"
+
+    open-pull-requests-limit: 2
+
+    labels:
+      - "dependencies"
+      - "docker"
+
+    commit-message:
+      prefix: "deps(docker)"
+
+    ignore:
+      - dependency-name: "python"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
+      - dependency-name: "*"
+        update-types:
+          - "version-update:semver-major"
+
   # GitHub Actions. Every `uses:` is pinned to a commit SHA with its tag in a
   # trailing comment; Dependabot reads that comment and moves both together, so
   # pinning costs nothing in maintenance and a moved tag cannot change what CI

@@ -1,3 +1,7 @@
+# Each account can connect a Tailscale of its own (app/user_tailscale.py); it is
+# this one program, driven over its own API. The tag is for the reader.
+FROM tailscale/tailscale:v1.104.7@sha256:72c1e19e0aedca96b8533bbb0b4368564410ff20b17e53b804eb6c1f04a31be4 AS tailscale
+
 FROM python:3.11-slim
 
 LABEL org.opencontainers.image.source=https://github.com/nguyenha935/SSHDeck
@@ -13,6 +17,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 WORKDIR /app
 
 RUN adduser --disabled-password --gecos "" appuser
+
+COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
 
 COPY requirements.txt /app/
 RUN pip install --no-cache-dir -r requirements.txt

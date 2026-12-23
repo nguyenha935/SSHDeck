@@ -241,6 +241,11 @@ label.sv-row {
     color: var(--tw-muted);
 }
 
+/* Two buttons: one under the other where they do not fit side by side. */
+.sv-control.is-buttons {
+    flex-wrap: wrap;
+}
+
 .sv-value {
     color: var(--tw-muted);
     overflow-wrap: anywhere;
@@ -459,6 +464,14 @@ input.sv-switch {
     font-weight: 600;
     white-space: nowrap;
     cursor: pointer;
+}
+
+/* A link that looks like one: a button centres its words by itself. */
+a.sv-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    text-decoration: none;
 }
 
 .sv-btn-primary {

@@ -161,16 +161,23 @@ server knows only the container's addresses: if the SSH port of the host's
 public address is open to the container but closed to the Internet, protect that
 login with keys. `BLOCK_INTERNAL_SSH` closes the private network to everyone.
 
+An account can connect a Tailscale of its own and reach the machines in that one,
+whatever it may do in the server's networks. It is separate from the server's
+tailnet and from every other account's: see
+[the Tailscale guide](tailscale-ssh.md#a-tailscale-of-ones-own).
+
 #### Operator responsibilities
 
 - Terminate TLS at a trusted reverse proxy and configure `CORS_ORIGINS`,
   `TRUSTED_PROXIES`, and secure cookies for the public hostname.
 - Restrict and encrypt backups of `DATA_DIR`; they may contain logs, account
-  metadata, encrypted private keys, and the Docker-generated `SECRET_KEY`.
+  metadata, encrypted private keys, the Docker-generated `SECRET_KEY`, and in
+  `users/user_<id>/tailscale` the key of the machine SSHDeck is in that account's
+  tailnet, which is not encrypted.
 - Define a retention and secure-disposal policy for `DATA_DIR/deleted_users`.
   Account deletion quarantines those files to prevent numeric user-id reuse
-  from exposing them and deletes the SSH keys and saved passwords among them,
-  but does not wipe the rest automatically.
+  from exposing them and deletes the SSH keys, saved passwords and Tailscale
+  login among them, but does not wipe the rest automatically.
 - Configure log rotation and a retention policy. The application writes log
   files but does not rotate them itself.
 - Keep the service single-worker while SSH state remains in memory. Running

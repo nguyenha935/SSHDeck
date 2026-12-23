@@ -13,7 +13,8 @@ from .profile_manager import SECRET_FIELDS
 from .ssh_target import Account, note_revocation
 from .storage_utils import atomic_write_json
 from .tailscale_ssh import user_can_use_tailscale_ssh
-from . import connection_pool, jump_host_manager, profile_manager, ssh_manager
+from . import (connection_pool, jump_host_manager, profile_manager, ssh_manager,
+               user_tailscale)
 
 
 def disconnect_sockets(socket_sids, socketio_instance=None):
@@ -140,6 +141,8 @@ def revoke_user_access(user_id, socketio_instance=None):
             user_id=user_id,
             error=str(exc),
         )
+
+    user_tailscale.stop(user_id)
 
     try:
         SocketSession.query.filter_by(user_id=user_id).delete(synchronize_session=False)
@@ -339,19 +342,35 @@ def close_unreachable_connections(user, socketio_instance):
             connection.get('private_network') and account.public_only
             or connection.get('shared_identity') and not user_can_use_tailscale_ssh(account))
 
+    _close_connections(account.id, unreachable, socketio_instance,
+                       reason='Closed by an administrator', code='admin')
+
+
+def leave_own_tailnet(user_id, socketio_instance):
+    """Close what the account has open through its own Tailscale and sign SSHDeck
+    out of it. False when Tailscale could not be told. The tmux work on the hosts
+    stays."""
+    _close_connections(user_id, lambda connection: connection.get('own_tailnet'),
+                       socketio_instance,
+                       reason='Your Tailscale was disconnected', code='tailscale')
+    return user_tailscale.sign_out(user_id)
+
+
+def _close_connections(user_id, which, socketio_instance, reason, code):
+    """Close the account's sessions and file connections that `which` says True
+    for, and drop the ones still being opened."""
     with ssh_manager.sessions_lock:
-        note_revocation(account.id)
+        note_revocation(user_id)
         entries = [
             (session_id, session)
             for session_id, session in ssh_manager.sessions.items()
-            if str(session.get('user_id')) == str(account.id) and unreachable(session)
+            if str(session.get('user_id')) == str(user_id) and which(session)
         ]
     for session_id, session in entries:
-        ssh_manager.retire_session(
-            session_id, session, socketio_instance,
-            reason='Closed by an administrator', code='admin', delete_row=False)
+        ssh_manager.retire_session(session_id, session, socketio_instance,
+                                   reason=reason, code=code, delete_row=False)
     connection_pool.temp_connection_pool.close_all_user_connections(
-        str(account.id), which=unreachable)
+        str(user_id), which=which)
 
 
 def quarantine_user_data(user_id):
@@ -377,13 +396,15 @@ def restore_quarantined_user_data(original, quarantined):
 
 
 def erase_quarantined_secrets(quarantined):
-    """Remove a deleted account's SSH keys and saved passwords. The rest of its
-    files stays for the operator; these would open the account's machines."""
+    """Remove a deleted account's SSH keys, saved passwords and Tailscale login.
+    The rest of its files stays for the operator; these would open the account's
+    machines."""
     if quarantined is None:
         return
     try:
-        if (quarantined / 'keys').exists():
-            shutil.rmtree(quarantined / 'keys')
+        for folder in ('keys', 'tailscale'):
+            if (quarantined / folder).exists():
+                shutil.rmtree(quarantined / folder)
         profiles_file = quarantined / 'profiles.json'
         if profiles_file.exists():
             data = json.loads(profiles_file.read_text(encoding='utf-8'))
@@ -417,10 +438,14 @@ def delete_user_account(user, socketio_instance=None):
             f"Refusing to delete user {user_id}: revocation ran outside the "
             f"serving worker ({'; '.join(locality_errors)}). Live resources "
             "were not revoked.")
+    user_tailscale.sign_out(user_id)
     original = quarantined = None
 
     try:
         original, quarantined = quarantine_user_data(user_id)
+        # Once more, now that its folder is gone and it cannot start again: the
+        # next account gets the same id.
+        user_tailscale.stop(user_id)
         db.session.delete(user)
         db.session.commit()
     except Exception:

@@ -4644,9 +4644,11 @@ textarea.form-control {
     box-shadow: 0 4px 20px var(--error-glow);
 }
 
-/* The one button a notice can carry (showNotification's `action`). */
-.notification-action {
+/* What a notice can offer to do (showNotification's `action`). */
+.notification-actions {
     display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-8);
     margin-top: var(--sp-12);
 }
 

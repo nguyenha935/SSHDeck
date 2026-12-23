@@ -87,6 +87,10 @@ TAILSCALE_SSH_ALLOWED_TARGETS = frozenset(
 )
 TAILSCALE_SSH_ALLOWED_REMOTE_USERS = _csv_env('TAILSCALE_SSH_ALLOWED_REMOTE_USERS')
 
+# How many accounts may be connected to a tailnet of their own at once
+# (app/user_tailscale.py): each takes a tailscaled, about 40 MB. 0 offers none.
+USER_TAILSCALE_MAX = int(os.environ.get('USER_TAILSCALE_MAX', '10'))
+
 DEBUG = os.environ.get('DEBUG', 'False') == 'True'
 
 _secret_key = os.environ.get('SECRET_KEY', '')

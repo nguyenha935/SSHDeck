@@ -20,30 +20,13 @@
     const LEVELS = { INFO: 'admin.levelInfo', WARNING: 'admin.levelWarning', ERROR: 'admin.levelError' };
     const AUDIT_OWN_FIELDS = ['timestamp', 'level', 'logger', 'message'];
 
+    const { el, icon } = window.SettingsView;
     const byId = id => document.getElementById(id);
     const t = key => (window.i18n ? i18n.t(key) : key);
     const say = (key, values = {}) => t(key).replace(/\{(\w+)\}/g, (all, name) => (name in values ? values[name] : all));
     const locale = () => window.i18n?.getLanguage() || undefined;
     const fullScreen = () => window.matchMedia(window.SettingsView?.FULL_SCREEN_QUERY || '(max-width: 767px)').matches;
     const notify = (text, type) => window.showNotification?.(text, type);
-
-    function el(tag, className, text) {
-        const node = document.createElement(tag);
-        if (className) node.className = className;
-        if (text !== undefined && text !== null) node.textContent = text;
-        return node;
-    }
-
-    function icon(name) {
-        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-        svg.setAttribute('class', 'icon');
-        svg.setAttribute('aria-hidden', 'true');
-        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
-        const sprite = document.querySelector('meta[name="icon-sprite"]')?.content || '';
-        use.setAttribute('href', `${sprite}#icon-${name}`);
-        svg.append(use);
-        return svg;
-    }
 
     // What the phone's list shows beside a section.
     function showValue(section, text) {

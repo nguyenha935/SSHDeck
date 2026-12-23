@@ -526,7 +526,8 @@ await section('§11', async () => {
     const word = (key, values = {}) => page.evaluate(([key, values]) => Object.entries(values)
         .reduce((text, [name, value]) => text.replace(`{${name}}`, value), i18n.t(key)), [key, values]);
     check('§11 a private address is refused in the reader\'s words', await said({ code: 'private_network' }),
-        [`SSH: ${await word('connection.privateNetwork')}`]);
+        // This page's account has no tailnet of its own yet, and could.
+        [`SSH: ${await word('connection.privateNetwork')} ${await word('ownTailscale.couldHelp')}`]);
     check('§11 a Tailscale SSH host is named', await said({ code: 'tailscale_identity', host: 'nas' }),
         [`SSH: ${await word('connection.tailscaleIdentity', { host: 'nas' })}`]);
     const [key] = await said({ code: 'host_key_changed', host: 'web', port: 22, stored: 'AAA',

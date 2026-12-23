@@ -45,24 +45,32 @@
     });
 
     // `action` ({ label, run }) adds one button that closes the notice and runs
-    // inside its click or tap. Returns the notice.
+    // inside its click or tap; with `canClose` a second one only closes it, for a
+    // notice that stays long. Returns the notice.
     window.showNotification = function(message, type = 'info', duration, action) {
         const container = document.getElementById('notificationContainer');
         const notification = document.createElement('div');
         notification.className = `notification notification-${type}`;
         notification.textContent = message;
-        if (action) {
+        const buttons = document.createElement('div');
+        buttons.className = 'notification-actions';
+        const addButton = (label, look, run) => {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'notification-action btn btn-primary btn-sm';
-            button.textContent = action.label;
+            button.className = `notification-action btn ${look} btn-sm`;
+            button.textContent = label;
             // Focus stays in the terminal, or in a phone's composer.
             button.addEventListener('mousedown', event => event.preventDefault());
             button.addEventListener('click', () => {
                 notification.remove();
-                action.run();
+                run?.();
             });
-            notification.append(button);
+            buttons.append(button);
+        };
+        if (action) {
+            addButton(action.label, 'btn-primary', action.run);
+            if (action.canClose) addButton(i18n.t('common.close'), 'btn-secondary');
+            notification.append(buttons);
         }
         container.appendChild(notification);
 
@@ -86,8 +94,17 @@
             const refused = {
                 private_network: 'connection.privateNetwork',
                 tailscale_identity: 'connection.tailscaleIdentity',
+                tailscale_absent: 'ownTailscale.error.tailscale_absent',
+                tailscale_busy: 'ownTailscale.error.tailscale_busy',
+                tailscale_no_answer: 'ownTailscale.error.tailscale_no_answer',
+                tailscale_signed_out: 'ownTailscale.error.tailscale_signed_out',
+                tailscale_refused: 'connection.tailscaleRefused',
             }[data.code];
-            const text = refused ? say(refused, data.error).replace('{host}', data.host) : data.error;
+            let text = refused ? say(refused, data.error).replace('{host}', data.host)
+                .replace('{said}', data.said || '').trim() : data.error;
+            if (data.code === 'private_network' && window.OwnTailscale?.couldHelp) {
+                text += ` ${say('ownTailscale.couldHelp', '')}`;
+            }
             showNotification(`${prefix}: ${text || ''}`.trim(), 'error', refused ? 12000 : undefined);
             return;
         }
@@ -1395,8 +1412,36 @@
 
     // Installing tmux on a host that has none can take a while (a package
     // manager may refresh its lists first); the counter says so meanwhile.
+    /*
+     * Tailscale on the host wants this login confirmed on its own page (the
+     * `check` of a tailnet's rules). The host waits a few minutes, and so does
+     * the notice: its button opens the page, which only a press may do.
+     */
+    const confirmNotices = new Map();
+    const dropConfirmNotice = (data) => {
+        const key = data?.client_request_id || data?.session_id;
+        confirmNotices.get(key)?.remove();
+        confirmNotices.delete(key);
+    };
+    ['ssh_connected', 'ssh_error', 'ssh_reconnected', 'ssh_reconnect_failed'].forEach(
+        event => socket.on(event, dropConfirmNotice));
+
     socket.on('ssh_connect_progress', (data) => {
-        if (!data || data.client_request_id !== currentConnectRequestId) return;
+        if (!data) return;
+        if (data.stage === 'tailscale_confirm') {
+            if (!String(data.page).startsWith('https://login.tailscale.com/')) return;
+            dropConfirmNotice(data);
+            confirmNotices.set(data.client_request_id || data.session_id, showNotification(
+                i18n.t('connect.tailscaleConfirm').replace('{host}', data.host), 'warning', 180000, {
+                    label: i18n.t('connect.tailscaleConfirmOpen'),
+                    run: () => window.open(data.page, '_blank', 'noopener'),
+                    canClose: true,
+                }));
+        }
+        if (!data.client_request_id || data.client_request_id !== currentConnectRequestId) return;
+        if (data.stage === 'tailscale_confirm') {
+            connectStageText = i18n.t('connect.tailscaleConfirming');
+        }
         if (data.stage === 'installing_tmux') {
             connectStageText = window.i18n ? i18n.t('connect.installingTmux') : 'Installing tmux...';
         }
@@ -2355,7 +2400,10 @@
         hostInput.addEventListener('input', () => {
             const value = hostInput.value.trim();
             const isValid = value && (hostnamePattern.test(value) || ipPattern.test(value));
-            setFieldState(hostInput, hostHint, i18n.t(isValid ? 'field.hostOk' : 'field.hostBad'), isValid);
+            const own = window.OwnTailscale?.find(value);
+            setFieldState(hostInput, hostHint, own
+                ? i18n.t('ownTailscale.through').replace('{address}', own.address)
+                : i18n.t(isValid ? 'field.hostOk' : 'field.hostBad'), isValid);
         });
 
         portInput.addEventListener('input', () => {

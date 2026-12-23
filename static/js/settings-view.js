@@ -42,6 +42,25 @@
     const t = (key, fallback) => (window.i18n ? i18n.t(key) : null) || fallback;
     const byId = id => document.getElementById(id);
 
+    // For the sections other files fill.
+    function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = text;
+        return node;
+    }
+
+    function icon(name) {
+        const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+        svg.setAttribute('class', 'icon');
+        svg.setAttribute('aria-hidden', 'true');
+        const use = document.createElementNS('http://www.w3.org/2000/svg', 'use');
+        const sprite = document.querySelector('meta[name="icon-sprite"]')?.content || '';
+        use.setAttribute('href', `${sprite}#icon-${name}`);
+        svg.append(use);
+        return svg;
+    }
+
     function readStore(key) {
         try {
             return localStorage.getItem(key);
@@ -563,6 +582,8 @@
         },
         THEMES,
         FULL_SCREEN_QUERY,
+        el,
+        icon,
     };
 
     if (document.readyState === 'loading') {

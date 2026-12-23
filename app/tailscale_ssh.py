@@ -4,6 +4,7 @@ import config
 
 from .audit_logger import log_tailscale_ssh_usage
 from .ssh_target import ErrorText, TargetRefused
+from .user_tailscale import may_have
 
 
 def user_can_use_tailscale_ssh(user):
@@ -35,6 +36,8 @@ def validate_tailscale_ssh_access(user, host, remote_username):
 def profile_is_authorized_for_launch(user, profile):
     """Return whether a saved profile is still allowed by current policy."""
     if not isinstance(profile, dict) or profile.get('auth_type') != 'tailscale':
+        return True
+    if may_have(user.id, str(profile.get('host'))):
         return True
     return validate_tailscale_ssh_access(
         user,

@@ -4,6 +4,7 @@ from functools import partial
 import ipaddress
 import os
 import paramiko
+from paramiko.auth_handler import AuthHandler
 from paramiko.auth_strategy import AuthStrategy, NoneAuth
 from paramiko.common import OPEN_FAILED_CONNECT_FAILED, cMSG_CHANNEL_CLOSE
 from paramiko.hostkeys import HostKeyEntry, InvalidHostKey
@@ -13,18 +14,21 @@ import time
 from collections import Counter, OrderedDict
 import uuid
 import socket
-from threading import Condition, Lock, Thread, Timer
+from threading import Condition, Event, Lock, Thread, Timer
 import config
 from pathlib import Path
-from .audit_logger import log_info, log_warning, log_error, log_debug
+from .audit_logger import (log_info, log_warning, log_error, log_debug,
+                           log_tailscale_ssh_usage)
 from .page_queue import close_page
 from .ssh_key_loader import load_private_key as _load_private_key
-from .ssh_target import (TargetRefused, is_inside, note_revocation,
+from .ssh_target import (ErrorText, TargetRefused, is_inside, note_revocation,
                          open_checked_socket)
 from .startup_commands import to_terminal_input
 from .storage_utils import storage_lock
-from .tailscale_ssh import check_shared_identity, is_tailscale_ssh
-from . import tmux_control
+from .tailscale_ssh import (check_shared_identity, is_tailscale_ssh,
+                            validate_tailscale_ssh_access)
+from .user_tailscale import TailnetSocket
+from . import tmux_control, user_tailscale
 
 sessions = {}
 sessions_lock = Lock()
@@ -1478,15 +1482,61 @@ def tmux_session_exists(transport, tmux_session_name, tmux_bin=None):
     return False if status is not None and _TMUX_NO_SESSION_RE.search(output) else None
 
 
+# How long a Tailscale login waits for its user to confirm it in a browser.
+TAILSCALE_CONFIRM_SECONDS = 180
+_TAILSCALE_PAGE_RE = re.compile(r'https://login\.tailscale\.com/[\w/?=&%.-]+')
+
+
+class TailscaleLogin(NoneAuth):
+    """A login without credentials, which Tailscale on the host decides.
+
+    The tailnet's rules can want it confirmed in a browser (`check`, as a new
+    tailnet's do): the host then sends the address of the page as a banner and
+    answers once somebody confirmed there. `on_confirm` gets that address. A
+    refusal is explained in a banner too: `said` has the last one.
+    """
+
+    def __init__(self, username, on_confirm=None):
+        super().__init__(username)
+        self.on_confirm = on_confirm
+        self.said = ''
+
+    def authenticate(self, transport):
+        handler = transport.auth_handler = AuthHandler(transport)
+        answered = Event()
+        handler.auth_none(self.username, answered)
+        deadline = time.monotonic() + config.SSH_CONNECT_TIMEOUT
+        page = None
+        while transport.is_active() and not answered.wait(0.1):
+            self.said = _one_line(handler.banner)
+            asked = _TAILSCALE_PAGE_RE.search(self.said)
+            if asked and asked.group() != page:
+                page = asked.group()
+                deadline = time.monotonic() + TAILSCALE_CONFIRM_SECONDS
+                if self.on_confirm is not None:
+                    self.on_confirm(page)
+            if time.monotonic() > deadline:
+                raise paramiko.AuthenticationException('Authentication timeout.')
+        self.said = _one_line(handler.banner)
+        return handler.wait_for_response(answered)
+
+
+def _one_line(banner):
+    """What a host said during the login, fit to be shown to the reader."""
+    text = banner.decode('utf-8', 'replace') if isinstance(banner, bytes) else banner or ''
+    return ''.join(c if c.isprintable() else ' ' for c in ' '.join(text.split()))[:300]
+
+
 class TailscaleSSHAuthStrategy(AuthStrategy):
     """Authenticate through Tailscale SSH without user-managed credentials."""
 
-    def __init__(self, username):
+    def __init__(self, username, on_confirm=None):
         super().__init__(ssh_config=None)
         self.username = username
+        self.login = TailscaleLogin(username, on_confirm)
 
     def get_sources(self):
-        yield NoneAuth(self.username)
+        yield self.login
 
 
 class SSHTransport(paramiko.Transport):
@@ -1501,7 +1551,8 @@ class SSHTransport(paramiko.Transport):
     and tmux command until the connection was rebuilt.
 
     `on_server` is called with the server's version line once it is known,
-    before the login; what it raises ends the connection there.
+    before the login; what it raises ends the connection there. Not through an
+    account's own tailnet: the server's identity does not count there.
     """
 
     def __init__(self, *args, on_server=None, **kwargs):
@@ -1511,7 +1562,7 @@ class SSHTransport(paramiko.Transport):
 
     def start_client(self, *args, **kwargs):
         super().start_client(*args, **kwargs)
-        if self._on_server is not None:
+        if self._on_server is not None and not isinstance(self.sock, TailnetSocket):
             self._on_server(self.remote_version)
 
     def _parse_channel_open_success(self, m):
@@ -1544,9 +1595,16 @@ def _ends(client):
             ipaddress.ip_address(sock.getpeername()[0]))
 
 
+def in_own_tailnet(client):
+    """Whether a client's connection goes through its account's own tailnet."""
+    return isinstance(getattr(client.get_transport(), 'sock', None), TailnetSocket)
+
+
 def leads_back_here(jump_client):
     """Whether a jump host is this machine itself, so that what is reached
     through it is still called by this machine."""
+    if in_own_tailnet(jump_client):
+        return False
     try:
         own, address = _ends(jump_client)
     except (AttributeError, OSError, ValueError):
@@ -1555,8 +1613,11 @@ def leads_back_here(jump_client):
 
 
 def server_position_used(client, tailscale_login=False):
-    """What a connection from this server owes to the server's own place in the
-    network, for user_lifecycle.close_unreachable_connections."""
+    """What a connection owes to the server's own place in the network, and
+    whether to the account's own tailnet instead: user_lifecycle closes by it
+    what an account may no longer use."""
+    if in_own_tailnet(client):
+        return {'private_network': False, 'shared_identity': False, 'own_tailnet': True}
     try:
         own, address = _ends(client)
         private = is_inside(address, own, allow_tailnet=tailscale_login)
@@ -1564,6 +1625,7 @@ def server_position_used(client, tailscale_login=False):
         private = True
     return {
         'private_network': private,
+        'own_tailnet': False,
         'shared_identity': tailscale_login or is_tailscale_ssh(
             getattr(client.get_transport(), 'remote_version', '')),
     }
@@ -1696,13 +1758,14 @@ def tune_transport(client):
     Returns its transport. Without TCP_NODELAY, Nagle holds the tail of every
     SFTP request until the segment before it is acknowledged, up to 40 ms each
     time. Behind a jump host `sock` is a channel of the bastion's transport and
-    has no socket options; the bastion's own socket gets them.
+    has no socket options; the bastion's own socket gets them. Through an
+    account's own tailnet it is a Unix socket, which has none of TCP's.
     """
     transport = client.get_transport()
     if transport:
         transport.set_keepalive(30)
         sock = getattr(transport, 'sock', None)
-        if hasattr(sock, 'setsockopt'):
+        if hasattr(sock, 'setsockopt') and not isinstance(sock, TailnetSocket):
             sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
     return transport
 
@@ -1816,10 +1879,12 @@ def _build_transport(host, port, username, *, account,
     whose stored host keys count.
 
     `on_progress`, when given, is called with the name of a step the user
-    waits on before it starts: 'installing_tmux'.
+    waits on before it starts: 'installing_tmux', or 'tailscale_confirm' with
+    `host` and the `page` on which the user has to confirm the login.
     """
     global _pending_connections
 
+    tailscale = None
     bastion_client = None
     client = None
     slot_reserved = False
@@ -1912,14 +1977,16 @@ def _build_transport(host, port, username, *, account,
             'transport_factory': SSHTransport
         }
 
-        # A target behind a jump host sees the jump host, not this server. A
-        # Tailscale login has been through the same check in its handler.
+        # A target behind a jump host sees the jump host, not this server. For a
+        # Tailscale login the same rule has decided below or in its handler.
         if called_from_here and auth_type != 'tailscale':
             auth_kwargs['transport_factory'] = login_transport(
                 account, host, port, username)
 
         if auth_type == 'tailscale':
-            auth_kwargs['auth_strategy'] = TailscaleSSHAuthStrategy(username)
+            tailscale = auth_kwargs['auth_strategy'] = TailscaleSSHAuthStrategy(
+                username, on_confirm=on_progress and (lambda page: on_progress(
+                    'tailscale_confirm', host=host, page=page)))
         else:
             auth_kwargs['look_for_keys'] = False
             auth_kwargs['allow_agent'] = False
@@ -1933,8 +2000,12 @@ def _build_transport(host, port, username, *, account,
                 return None, "No authentication method provided"
 
         if sock is None:
+            tailscale_login = auth_type == 'tailscale'
+            shared_login_refusal = (validate_tailscale_ssh_access(account, host, username)
+                                    if tailscale_login else None)
             sock = open_checked_socket(account, host, port, config.SSH_CONNECT_TIMEOUT,
-                                       allow_tailnet=auth_type == 'tailscale')
+                                       allow_tailnet=tailscale_login,
+                                       shared_login_refusal=shared_login_refusal)
         if sock:
             auth_kwargs['sock'] = sock
         client.connect(**auth_kwargs)
@@ -1943,8 +2014,14 @@ def _build_transport(host, port, username, *, account,
         position = server_position_used(
             bastion_client or client,
             tailscale_login=bastion_client is None and auth_type == 'tailscale')
-        if called_from_here and is_tailscale_ssh(getattr(transport, 'remote_version', '')):
+        if (called_from_here and not position['own_tailnet']
+                and is_tailscale_ssh(getattr(transport, 'remote_version', ''))):
             position['shared_identity'] = True
+        if (position['shared_identity'] and auth_type == 'tailscale'
+                and user_tailscale.may_have(account.id, host)):
+            # Its handler left the choice between two tailnets to this connection.
+            log_tailscale_ssh_usage(account.username, host, port, username, None,
+                                    allowed=True)
 
         # ONE probe round trip for EVERY session, tmux or not. The `locale -a`
         # half decides whether multi-byte input survives, and that question is
@@ -2209,6 +2286,10 @@ def _build_transport(host, port, username, *, account,
     except paramiko.AuthenticationException as e:
         log_warning("SSH authentication failed", host=f"{host}:{port}",
                     username=username, error=str(e))
+        if tailscale is not None:
+            said = tailscale.login.said
+            return None, ErrorText(f'Tailscale on {host} refused this login. {said}'.strip(),
+                                   code='tailscale_refused', host=host, said=said)
         return None, "Authentication failed - invalid credentials"
     except paramiko.BadHostKeyException as e:
         # `client` is made only once the jump host has let us in.
@@ -2385,6 +2466,7 @@ def create_ssh_connection(host, port, username, *, account,
                 # See server_position_used.
                 'private_network': transport_result.get('private_network'),
                 'shared_identity': transport_result.get('shared_identity'),
+                'own_tailnet': transport_result.get('own_tailnet'),
                 'use_tmux': use_tmux,
                 'tmux_session_name': tmux_session_name,
                 'display_name': display_name,
@@ -2567,6 +2649,7 @@ def swap_session_transport(session_id, transport_result, socketio_instance=None,
             session['tmux_version'] = transport_result.get('tmux_version')
             session['private_network'] = transport_result.get('private_network')
             session['shared_identity'] = transport_result.get('shared_identity')
+            session['own_tailnet'] = transport_result.get('own_tailnet')
             session['last_activity'] = time.time()
             new_generation = retiring_generation + 1
             session['transport_generation'] = new_generation

@@ -179,7 +179,7 @@ external service is required. Command sets are stored per user in the existing
 - **Password, SSH key or [Tailscale SSH](docs/tailscale-ssh.md)**, directly or through a **jump host**.
 - **Keys**: import RSA (up to 4096 bits), Ed25519 or ECDSA private keys; they are stored encrypted at rest. Passphrase-protected imported keys and DSA keys are not supported.
 - **Profiles** save host, user, authentication choice, jump host and what to run after connecting. A password profile can also save its password (and its jump host's), encrypted on the server with the account's key and never sent back to the browser, so it connects and reconnects in one tap. Leave the password blank to type it each time.
-- Tailscale SSH uses the SSHDeck node's shared identity and is limited to administrators and explicitly allowed users.
+- **Your own Tailscale**: each account can connect its own tailnet in Settings and reach the machines in it, separate from every other account's and from the server's ([guide](docs/tailscale-ssh.md)). Tailscale SSH with the server's identity is limited to administrators and explicitly allowed users.
 
 <details>
 <summary>Screenshots: connection dialog and keys</summary>
@@ -225,7 +225,7 @@ For deployment under `/sshdeck`, see [Subfolder Deployment](docs/configuration.m
 | [Workflows](docs/workflows.md) | Sessions, terminal interaction and both file surfaces |
 | [Configuration](docs/configuration.md) | Environment variables, runtime overrides and reverse proxies |
 | [Hosting and data protection](docs/hosting.md) | Trust boundaries, backups and SSH compatibility |
-| [Tailscale SSH](docs/tailscale-ssh.md) | Shared identity, authorization and deployment |
+| [Tailscale](docs/tailscale-ssh.md) | A tailnet of one's own, and the server's shared identity |
 | [Contributing](CONTRIBUTING.md) | Development setup, tests and the contribution workflow |
 | [Changelog](CHANGELOG.md) | Release history |
 
