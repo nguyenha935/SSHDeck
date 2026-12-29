@@ -1,348 +1,214 @@
-# AGENTS.md — operating rules for AI agents in this repository
+# AGENTS.md — working on SSHDeck
 
-**Read this file first, and re-read it after every context compaction.**
+Read this before you start, and again after your context has been compacted.
+Section numbers are cited from code, tests and scripts, so they stay put.
 
-Every rule below exists because it was already violated at least once in this
-project. None of them are hypothetical. Where a rule has a recurrence count,
-that count is real.
+## What must always be true
 
----
+Code, tests, plans and documents follow these, never the other way round. How
+any of it is built is free to change.
 
-## 1. The UI specification — the single most important thing in this file
+1. **What a person sends reaches the terminals they can see it is going to,
+   once and in order, or they are told it may not have.** Nothing is typed
+   there in their name that they did not send or set up.
+2. **What a host prints reaches the people watching as it is printed,
+   unaltered.** Where earlier output was not kept, the app does not pretend it
+   is all there.
+3. **SSHDeck never ends a session sooner than its owner was told, and never
+   leaves running one its owner ended.** When something else ends it, the
+   owner is told.
+4. **A person reaches only what is theirs or was given to them.** A secret
+   SSHDeck holds goes to nobody else and into no log, message or error.
+5. **What a person saved or moved stays as they left it until they change it.**
+6. **A person can do their work from the device in their hand, with what that
+   device has.** Something left out on one device is left out because the owner
+   decided so, not because it was hard to fit.
+7. **The screen says what is so, and does not leave unsaid what happened to a
+   person's work.**
+8. **Trouble with one session, host or person does not stop the others.**
 
-There are exactly **two** files with authority over the user interface:
-
-```
-docs/spec/sshdeck-ui-plan-v5.html      (469 lines) — the approved v5 mockup
-docs/spec/webssh-plan-amendment-v5.md  (119 lines) — amendment v5
-```
-
-**These two files are the ONLY authority on UI.** They are the approved spec.
-The mockup governs layout, icons, buttons and behaviour **exactly**.
-
-They live **in the repository** since 2026-09-20. Until then they sat outside
-it at `/opt/sshdeck-spec/`, which meant a fresh clone could not satisfy this
-section at all -- the rule named files the reader did not have. The amendment
-keeps its original filename so that every citation already written in the CSS,
-the gates and `docs/DECISIONS.md` still resolves.
-
-> **This has already gone wrong.** An agent searched `docs/` for a mockup, found
-> none (they were outside the repo then), reported "no mockup file exists", and
-> began reasoning about UI layout from first principles. The user had to correct it. In the user's own words,
-> losing the path to the spec "is the single most damaging thing that can happen
-> in this session — it is how earlier work drifted into something the user
-> rejected outright."
-
-Therefore:
-
-- **Re-read both files after every compact.** Not "check they exist" — read them.
-- **Every UI change must cite a mockup or amendment line number.** If you cannot
-  cite a line, you are inferring. Say so explicitly and label the inference
-  (the established convention is `[INF-n]`) so the user can approve or reject it
-  individually.
-- If the spec is silent on something, **say it is silent**. Do not present an
-  inference as if it were specified. Do look for the nearest governing
-  convention in the spec and cite that instead — e.g. the spec never mentions
-  toasts, but mockup lines 264–268 anchor every floating surface *below* the row
-  that owns it, and amendment line 94 requires the keypad to shrink the terminal
-  rather than overlay it. That is a real, citable convention.
-- **The mockup wins over both the agent's and the user's preferences.**
+A defect is a place where one of these is broken. Find where it is first
+broken and correct it there, for every path with the same cause, rather than
+adding something that only covers the case that was reported.
 
 ---
 
-## 2. Tests prove a minimum, never an appearance
+## 1. Who decides the interface
 
-**Any UI change must be verified by rendering a PNG and looking at the image.**
-Test counts are not visual verification.
+The owner does. Where two decisions disagree, the later one holds. They are in:
 
-A geometry/floor assertion set — `min-height >= 44px`, "does not overflow",
-"still a table" — proves a **lower bound**. It structurally cannot see:
+- `docs/DECISIONS.md`. Most rulings are marked `OWNER RULING`; others say
+  "owner chose", "ruled" or "approved", so search by subject, not by the mark;
+- `docs/spec/shell-balance.md`;
+- `docs/spec/webssh-plan-amendment-v5.md`;
+- `docs/spec/sshdeck-ui-plan-v5.html`, the mockup.
 
-- an element that is too **LARGE** (an unsized `<svg>` painting at its default
-  300×150 across the card — missed by **1,470 passing assertions**)
-- elements that are **wrongly stacked** (a toast covering the only control that
-  leaves the admin page — 147×36px of cover, the link genuinely unclickable,
-  while every floor assertion stayed green)
-- something that is merely **ugly, bland or unfinished**
+The mockup and the amendment date from August 2026 and later rulings replaced
+parts of them: the on-screen keyboard now pushes the terminal up, where the
+amendment has the keypad shrink it. So look for a later ruling before relying
+on a line of the mockup.
 
-> **This has happened four times.** Four separate occasions where a fully green
-> suite hid a grossly visible bug. Green is not acceptance. **Eyes are the
-> acceptance gate.**
+`DECISIONS.md` is not in the published tree (section 9). Without it, say that
+you could not check for a later ruling.
 
-Practical consequences:
+Before changing the interface, say what the change rests on: a ruling, a line
+of the spec, or your own judgement. Where nothing covers it, say so and
+propose. List each point that is your own judgement separately, so the owner
+can accept one and refuse another.
 
-- Render the page, `Read` the PNG, and state a verdict per image.
-- Do not grade on a curve. If a page is acceptable but bland or unfinished, say
-  so plainly.
-- When you add an assertion, **also add the companion that guards it.** A
-  ceiling needs a floor beside it: `iconCount > 0` next to "no icon exceeds N
-  px", or a toast would-be-vacuous check ("a toast really was raised", "the
-  toast is inside the viewport") next to "the toast does not overlap".
-- **Verify the assertion actually bites**: mutate the fix, confirm the suite goes
-  red with the expected count, restore byte-exact, and prove the restore with
-  `cmp`. An assertion that passes with the fix removed is not an assertion.
-- Beware measuring a **transient** state. `.notification` animates in over
-  0.4s; measuring at 300ms reads an off-screen pre-animation rect and every
-  overlap check passes vacuously. Let animations settle before asserting.
-- Beware measuring the **wrong element**. A `<input>` at 18px inside a
-  `<label min-height:44px>` is not a touch-target violation — the label is the
-  target. A clipped `thead` (`1×1`, `overflow:hidden`, `clip-path:inset(50%)`)
-  has a wide rect that paints nowhere; use `documentElement.scrollWidth` vs
-  `clientWidth` to test real horizontal scroll, not raw rects.
+## 2. Checking
 
----
+Write a check from what must always be true, not from how the code happens to
+do it. Look for every way the statement could be broken, including ones no
+report has mentioned.
 
-## 3. The CSS cascade rule
+- A check that fails because the statement is broken has found a defect:
+  correct the app. Never loosen, skip, force or delay a check to make it pass.
+- A check that fails only because the implementation changed was checking the
+  implementation. Say which statement it protected, or that it protected none,
+  and why the failure is not a defect; then rewrite it from that statement or
+  remove it. What must always be true stays checked somewhere.
+- Where nothing checks the statement that was broken, write a check for the
+  statement. That is also the test `CONTRIBUTING.md` asks for.
+- A check that still passes when the thing it protects is taken out proves
+  nothing. The same goes for one that passes when there was nothing to
+  measure: "no icon is too big" needs "there are icons" beside it.
 
-Before adding a class or a rule, read the cascade **low-to-high** and know which
-existing declarations compete with yours at equal specificity.
+A passing suite is not acceptance. A change to the interface is accepted when
+it has been seen and used as a person would: look at the rendered picture for
+how it looks, operate it for how it behaves. Say what was not tried on a real
+device, and say plainly when a page works but looks unfinished.
 
-**At equal specificity, source order decides. Therefore:**
+Worth knowing when measuring a page:
 
-> **A corrected BASE rule goes BEFORE the media queries.**
-> **A corrected OVERRIDE goes AFTER them.**
+- Let animations settle first. A rectangle read mid-animation can be off
+  screen, and every overlap check then passes.
+- Measure what a finger hits: for an input inside a label, that is the label.
+- For horizontal scroll compare `documentElement.scrollWidth` with
+  `clientWidth`; a clipped element can have a wide rectangle and paint nothing.
 
-> **This trap has recurred four times**, including a second-order case where
-> putting the corrected rule *after* the media queries defeated the responsive
-> shrink it was supposed to preserve.
+## 3. How this stylesheet resolves
 
-Related, and also already encountered: a custom property is substituted against
-the element it is **declared** on, not the element it is **used** on. A token
-derived from a themed token must be declared at the same level the themes
-compete at (`body`, where the `body[data-theme=...]` blocks live), not in
-`:root` — otherwise it resolves against `:root` and silently takes one value in
-all ten themes.
+- At equal specificity, source order decides. A corrected base rule belongs
+  before the media queries, a corrected override after them.
+- A custom property is resolved on the element that declares it, not the one
+  that uses it. Themes are set on `body[data-theme=...]`, so a token derived
+  from a themed token has to be declared on `body` as well; on `:root` it takes
+  one value in every theme.
+- The text of a rule cannot tell you whether it wins. Read the computed value,
+  in each viewport and theme the change touches.
 
-Mechanical check to run **every time**, in order:
+## 4. Themes
 
-1. `grep` for the property/class across the whole stylesheet — every occurrence.
-2. Note which are inside `@media` blocks and at what line.
-3. Decide base-vs-override, and place accordingly per the rule above.
-4. **Measure the computed value** at each affected viewport and theme.
+There are ten: `glass`, `retro`, `solar`, `paper`, `noir`, `arctic-ice`,
+`rose-gold`, `cyberpunk-neon`, `emerald-matrix`, `obsidian`. `glass` is `:root`
+and has no `data-theme` block. Only `paper` is light.
 
-Step 4 is the one that actually catches it. Steps 1–3 have passed while the bug
-was still live. Grepping for the declaration text cannot distinguish "written
-correctly" from "resolving in the wrong scope" — only a computed read can.
+Every page works in all of them, so a colour you add comes from a theme token
+(`var()`, or `color-mix()` over a token), shadows and borders included. Some
+older literals remain. In `obsidian` the accent and the text are the same white
+by design: what is told apart from text only by the accent colour is invisible
+there, so give it a shape or an underline. Changing a theme's palette is the
+owner's decision.
 
----
+## 5. When two good things conflict
 
-## 4. Colours and themes
+The owner's order: touch on a phone first, then Vietnamese input, then seeing
+a command's output as it streams. Something that only works on hover does not
+work on a phone.
 
-- **Zero hardcoded colours.** Theme custom properties only — `var()` or
-  `color-mix()` over a theme token. Greys, shadows, overlays and borders
-  included.
-- **All 10 themes must render on every page.** They are:
-  `glass`, `retro`, `solar`, `paper`, `noir`, `arctic-ice`, `rose-gold`,
-  `cyberpunk-neon`, `emerald-matrix`, `obsidian`.
-- `glass` has **no** `body[data-theme]` block — it **is** `:root`. Counting only
-  `body[data-theme]` blocks gives 9 and silently drops a theme.
-- Only `paper` is actually a light theme. `solar`, `arctic-ice` and `rose-gold`
-  read as light-ish but are dark. Do not assume from the name.
-- Amendment **line 109**: every existing theme must keep working; do not
-  re-hardcode a theme or change tokens out of scope.
-- Some palettes are deliberately degenerate. `obsidian` is
-  `--accent-primary: #ffffff` **and** `--text-primary: #ffffff` on `#000000`
-  (mockup line 219) — accent equals primary text *by design*. So an affordance
-  that relies on colour alone cannot work there. Fix such issues
-  **structurally** and theme-agnostically (e.g. `text-decoration: underline`,
-  which carries no colour and cannot break a palette), never by hardcoding a
-  colour or editing a theme's palette. If no structural fix exists, escalate to
-  the user for a theme-level ruling.
-- Hover-only affordances do not exist on touch. See §5 — touch is priority #1.
+Dead code is removed, not kept in case.
 
----
+## 6. Talking with the owner
 
-## 5. The three non-negotiable priority axes
+Speak Vietnamese, in plain words. Say what you understood and what you think of
+it, and get agreement before starting. Keep apart what you measured, what you
+infer and what you did not check, and give the numbers. When you were wrong,
+say so and correct the record.
 
-In this order:
+## 7. What needs the owner's approval
 
-1. **Mobile touch support**
-2. **Vietnamese IME input**
-3. **Full command streaming**
+Reading needs none, nor do the checks that stay inside their own process.
+**Anything that changes something outside your own temporary files needs a
+clear yes first, for this change and not an earlier one.** Among those:
 
-When a trade-off arises, the higher axis wins. A design that is elegant on
-desktop but degrades touch is the wrong design. Concretely: a `:hover`-only
-affordance is not an affordance, because the primary target has no hover.
+- files in the repository, and any git command that changes state, `git stash`
+  included; commits, pushes, and anything on GitHub;
+- installing, building, deploying, rolling back, and starting, restarting or
+  stopping a container or service. The live gates (`--live`) start containers
+  on the Docker that also runs production, so they are included;
+- live data, server settings, and tmux sessions, leftovers included;
+- the session you run in: its model, settings and permissions, and `/compact`.
+  Never pick an allow-all permission.
 
-Dead code that causes lag must be removed.
+**Deploying.** The suites have passed on the exact commit being deployed. A
+deploy cuts the connection of every open session: one in tmux goes on and can be
+reattached, one without tmux ends with whatever it was running. Before asking,
+look up who is connected and say what each would lose.
 
----
+**Leftover tmux sessions.** Only one whose name carries SSHDeck's own prefix and
+that no `ssh_sessions` row of any user points at. It may still hold running
+work. Any other belongs to somebody.
 
-## 6. Communication
+**Secrets.** Never read or print a secret value: any env file, a container's
+environment or credential labels, tokens, cookies, credentials, identity files,
+or a full resolved config. Masking the output does not make it allowed: a
+filter hides only the keys it knows. Names are fine; take them from
+`docker-compose.yml` or `.env.example`.
 
-- **Respond to the user in Vietnamese.** Internal reasoning, code, comments,
-  commit messages and test output may be English.
-- Report **real numbers**, never rounded into words. "All green" is not a
-  report; `2681 passed, 0 failed` is.
-- Never present work as finished when it is not. Be blunt about what is broken,
-  unverified, or still an un-ruled inference.
-- Flag provenance: distinguish what came from the spec files (cite the line)
-  from what came from a user message from what is your own inference.
-- When you are wrong, say so plainly and correct the record — including in code
-  comments that captured the wrong reasoning.
+**Exit status.** Report the status of the command itself. A trailing `echo` or
+`grep` replaces it with its own, so capture it first, and run each suite on
+its own.
 
----
+**Probes.** A one-off script goes in the tree as `tests/browser/_probe_*.mjs`,
+because Node cannot resolve `playwright` from `/tmp`. What it produces goes to
+`/tmp`. Never stage it, and delete it once it has answered.
 
-## 7. Ask before changing code
+## 8. The project
 
-**Request approval before editing files and before running commands.** This is a
-strictly supervised workflow.
+SSHDeck stands on its own; the project it grew out of is only inspiration. A
+leftover reference to that project in the app is a defect, except where a
+licence requires the notice.
 
-- Never choose an allow-all permission option.
-- **Forbidden without explicit, current approval:** commit, push, PR, rebuild,
-  deploy, deleting files outside `/tmp`, any state-changing git command
-  (including `git stash`), `/compact`, changing the session/model/settings.
-- **Read-only git only.** Remotes belong to the user: list them, never touch them.
-- The user decides when to deploy. PR only on explicit say-so.
-- Before a deploy, read the live registry and say who has a session open. A
-  deploy cuts the transport of every open session (the tmux sessions survive,
-  their owners must re-attach). A tmux session of the owner's own is NOT
-  rubbish; rubbish is a tmux session with no `ssh_sessions` row pointing at it.
+## 9. Where decisions are kept
 
-> A deployment is recorded by the git log and by the decision log described in
-> section 9.
+`docs/DECISIONS.md` holds what was decided and what was measured. It is large:
+search it for your subject before deciding something that looks new, and add an
+entry when a decision is made. It describes one deployment and is not
+published, like the runbook and the deploy scripts, so a fresh clone has none
+of them.
 
-### Test integrity
-
-- **Do not skip or ignore any test.** Do not weaken, remove or force an
-  assertion; no force-clicks, no suppressed failures, no increased timing
-  constants to make something pass.
-- Never modify a test to hide a defect. **Net meaningful coverage must not
-  decrease**, and do not pad it with duplicate coverage either.
-- Classify every failure as **(a)** the test asserts old, pre-v5 behaviour, or
-  **(b)** a real app defect. Report the (a)/(b) counts **before** editing
-  anything. For (b), **fix the app** — never the test.
-- "Not yet classified" and "not yet diagnosed" are acceptable; leaving a red
-  suite without a written (a)/(b) verdict is not.
-- Report failures as they are. Do not fit expectations to output.
-
-### Command output must not be masked
-
-Wrap commands so a non-zero exit cannot be swallowed by a later success:
+## 10. Running the checks
 
 ```bash
-out=$(<cmd> 2>&1)
-ec=$?
-printf '%s\n' "$out"
-echo "X_RC=$ec"
-exit "$ec"
-```
-
-Never end with a bare `echo` that becomes the final status, and never pipe test
-output through `grep` as the last stage — that reports grep's exit code, not the
-test's. Redirect the suite to a log, capture `$?` immediately, then grep the log.
-Run each suite **separately** so one failure cannot mask the rest.
-
-### Secrets
-
-Never read or print secret values, `.env` contents (not even through a redacting
-filter), container `Env`, auth labels, tokens, cookies, credentials, or identity
-files. For container facts use output-whitelisted commands with explicit
-non-secret format fields — never a full resolved config, which can leak unknown
-keys. Determine variable *names* from `compose.yaml` literals or
-`docker compose config --no-interpolate`.
-
-### Probe files
-
-A probe **script** lives INSIDE the tree, next to the gates it borrows from --
-`tests/browser/_probe_*.mjs` -- and is deleted the moment it has answered.
-Measured 2026-09-18: node cannot resolve `playwright` from `/tmp`, so a probe
-parked there fails before it runs, and a copy of a gate additionally needs its
-`ROOT` rewritten. What a probe *produces* -- screenshots, logs, captures --
-still goes outside the tree, under `/tmp`.
-
-Either way: delete the script afterwards and confirm `git status` is clean.
-Never add a probe to staging.
-
----
-
-## 8. Project identity
-
-SSHDeck is a **standalone project**, not a PR against its historical upstream.
-The predecessor backend is **inspiration only**.
-
-The infra cutover is **done** (2026-09-19): the predecessor's container, images,
-compose stack, data directory and backups were deleted, and the app runs under
-its own name. The project is in its **packaging** phase, so a remaining
-predecessor reference is now a defect to clear rather than a deferred item --
-clear it when you touch the file, and say so.
-
-Working name rationale is amendment §2 (lines 15–24): `SSH` states the scope,
-`Deck` describes collecting and arranging many sessions/panes. Do not change
-package, namespace, endpoint or service names during a UI phase (amendment
-line 24).
-
----
-
-## 9. Where the reasoning is written down
-
-`docs/DECISIONS.md` is the running log of decisions and the measurements behind
-them. Read it before making a decision that looks novel; it is likely already
-ruled on. Add an entry when a decision is made, and cite the spec lines behind
-it.
-
-It is **not part of the published tree** (see `.gitignore`): it belongs to the
-deployment it was written in, and it names that deployment. A working checkout
-has it; a fresh clone does not. The same applies to the operational runbook,
-the deploy and rollback scripts, the live gates and the one-off probes.
-
----
-
-## 10. Deploying and testing
-
-Two suites, both run from the repository root:
-
-```bash
+# inside the virtual environment
 python -m pytest tests --ignore=tests/integration --ignore=tests/browser -q
-node scripts/run_gates.mjs                 # every browser gate, 4 workers
-node tests/browser/<one gate>.mjs          # one gate on its own
+npm run test:js
+node scripts/run_gates.mjs                 # every headless gate, up to 4 workers
+node scripts/run_gates.mjs --live          # the live gates too; see section 7
+node tests/browser/<gate>.mjs              # one gate
 ```
 
-`run_gates.mjs` re-runs a red gate on its own before reporting it and says so
-when it passes alone -- that is a flaky gate, not a regression.
+`run_gates.mjs` runs a failed gate again on its own and says so when it then
+passes; that gate is unreliable, which is a finding too.
 
-Releasing is the Docker image described in README.md. A deployment may carry
-its own deploy and rollback scripts; those belong to that deployment and are
-not published (section 9).
+A browser may keep a static file for hours unless its `?v=` changes. Raise it
+with the file, in the templates and in the tests that record it
+(`tests/test_modal_shell_contract.py`, `tests/test_profile_launcher_ui.py`,
+`tests/test_header_menus.py`).
 
-Run the full pytest suite before every deploy: the `?v=` pins of the static
-files are asserted in `tests/test_modal_shell_contract.py` and
-`tests/test_profile_launcher_ui.py`, and a stale pin is invisible until a
-reader gets a cached file.
+## 11. Commits and pull requests carry a person's name
 
----
+No commit or pull request carries an AI tool's signature: no co-author trailer
+naming a model, no session link, no "Generated with" line, whatever the tool
+does by default. Commit as the person you are working for, with
+`git commit -s`; for the owner, `Nguyen Thanh Ha <nguyenthanhha935@gmail.com>`.
 
-## 11. Commits and pull requests carry a person's name, not a tool's
+`.claude/settings.json` turns the signature off in Claude Code, but it cannot
+set the commit author, so check `git config user.name` and `user.email` before
+the first commit.
 
-No commit and no pull request here carries an AI tool's signature: no
-`Co-Authored-By` trailer naming a model, no `Claude-Session` trailer or session
-link, no "Generated with" line -- whatever the tool's own defaults are.
-Working for the owner, commit as the owner, `Nguyen Thanh Ha
-<nguyenthanhha935@gmail.com>`; working for anyone else, as that person. Sign
-off with `git commit -s`, as CONTRIBUTING.md asks of every commit.
-
-> **This has already gone wrong.** On 2026-09-24 a cloud session merged PR #16
-> with three commits authored `Claude <noreply@anthropic.com>`, each with a
-> co-author trailer and a session link, under a description that ended in the
-> tool's attribution line. The rule existed, but only in notes outside the
-> repository, so the session that broke it could not have read it. `main` and
-> `dev` were rewritten on 2026-09-25 to the same trees under the owner's name
-> (`f390e81` became `8f0e30f`). The pull request's own commit list still shows
-> the originals: GitHub keeps `refs/pull/16/head`, and only GitHub Support can
-> remove it.
-
-Three layers hold the rule, and each covers what the one before cannot:
-
-1. `.claude/settings.json` switches the attribution off in every Claude Code
-   session that opens this repository; a cloud session reads the committed
-   file. It cannot change the commit **author** -- that is the git identity of
-   the environment the session runs in -- so in an environment whose identity
-   is a tool's, set `git config user.name` / `user.email` for the repository
-   before the first commit.
-2. This section.
-3. `.github/workflows/provenance.yml` runs `scripts/check_provenance.py` on
-   every push and pull request, and fails on a tool's address, trailer, session
-   link or attribution line, in the history and in the description. It is a
-   required check, so a pull request that carries one cannot be merged. It
-   looks for the forms the tools write, not for words, so a commit or a
-   description can still talk about this rule.
+Run `python3 scripts/check_provenance.py HEAD` before pushing. GitHub keeps the
+commits of a pull request even after its history is rewritten, and only GitHub
+Support can remove them. The same check runs on pull requests into `main`, the
+description included, and on pushes to `main`.
